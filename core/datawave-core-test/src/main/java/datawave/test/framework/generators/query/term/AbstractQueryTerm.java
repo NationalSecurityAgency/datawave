@@ -47,7 +47,7 @@ public abstract class AbstractQueryTerm implements QueryTerm {
         String planEq = metadata.getNormalizedFieldName() + " == '" + normalizedValue + "'";
         this.queryTerm = negate ? "!(" + eq + ")" : eq;
         this.planTerm = negate ? "!(" + planEq + ")" : planEq;
-        this.eventIds = metadata.getEventIdsForValue(value);
+        this.eventIds = metadata.getEventIdsForNormalizedValue(normalizedValue);
     }
 
     @Override
