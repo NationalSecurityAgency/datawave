@@ -72,8 +72,8 @@ public class AnnotationManagerBean implements AnnotationManager {
     private AccumuloConnectionRequestBean accumuloConnectionRequestBean;
 
     @Inject
-    @SpringBean(name = "AnnotationManagerConfig")
-    private AnnotationManagerConfig config;
+    @SpringBean(name = "AnnotationManagerProperties")
+    private AnnotationManagerProperties annotationManagerProperties;
 
     @Inject
     @SpringBean(name = "AnnotationResponseRewriter")
@@ -344,7 +344,7 @@ public class AnnotationManagerBean implements AnnotationManager {
         // If the idType is RECORD_ID or DOCUMENT, treat the id provided as an internal id and perform a direct lookup
         // against the annotations table, if that's enabled.
         if (idType.equals("DOCUMENT") || idType.equals("RECORD_ID")) {
-            if (!config.isEnableInternalIdLookup()) {
+            if (!annotationManagerProperties.isEnableInternalIdLookup()) {
                 final String message = String.format("Internal identifier lookup is disabled for '%s:%s' please use a valid document id type.", idType, id);
                 throw new QueryException(message);
             }
@@ -414,7 +414,7 @@ public class AnnotationManagerBean implements AnnotationManager {
      * @return a new source with masked fields removed, if no fields were found to remove, the original source.
      */
     protected final AnnotationSource maskSourceMetadata(AnnotationSource annotationSource) {
-        final List<String> fieldsToMask = config.getAnnotationConfig().getMaskSourceMetadata();
+        final List<String> fieldsToMask = annotationManagerProperties.getAnnotationConfig().getMaskSourceMetadata();
         if (fieldsToMask == null || fieldsToMask.isEmpty()) {
             // no fields to mask, make no changes.
             return annotationSource;
@@ -448,7 +448,7 @@ public class AnnotationManagerBean implements AnnotationManager {
             throw new IllegalArgumentException("Identifier does not specify all needed 3 parts. Identifier must be in the form 'shardId/datatype/eventUID'.");
         }
 
-        final Metadata md = new Metadata(config.getLookupUUIDQueryLogic().getTableName(), parts[0], parts[1], parts[2]);
+        final Metadata md = new Metadata(annotationManagerProperties.getLookupUUIDQueryLogic().getTableName(), parts[0], parts[1], parts[2]);
         return Collections.singletonList(md);
     }
 
@@ -530,12 +530,12 @@ public class AnnotationManagerBean implements AnnotationManager {
     }
 
     @VisibleForTesting
-    protected AnnotationManagerConfig getConfig() {
-        return config;
+    protected AnnotationManagerProperties getAnnotationManagerProperties() {
+        return annotationManagerProperties;
     }
 
     private AnnotationManagerRequestContext newRequestContext() {
-        return new AnnotationManagerRequestContext(config, ctx, connectionFactory, accumuloConnectionRequestBean, responseObjectFactory,
+        return new AnnotationManagerRequestContext(annotationManagerProperties, ctx, connectionFactory, accumuloConnectionRequestBean, responseObjectFactory,
                         annotationFederatedReadExecutor);
     }
 

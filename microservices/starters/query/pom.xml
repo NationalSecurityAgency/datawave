@@ -26,7 +26,7 @@
         <datawave.webservice.namespace>http://webservice.datawave/v1</datawave.webservice.namespace>
         <version.accumulo>2.1.5</version.accumulo>
         <version.commons-lang3>3.20.0</version.commons-lang3>
-        <version.datawave>8.0.0</version.datawave>
+        <version.datawave>8.5.0</version.datawave>
         <version.datawave.audit-api>4.0.5</version.datawave.audit-api>
         <version.datawave.authorization-api>4.0.5</version.datawave.authorization-api>
         <version.datawave.dictionary-api>4.0.11</version.datawave.dictionary-api>
@@ -65,6 +65,10 @@
                 <version>${version.datawave}</version>
                 <exclusions>
                     <exclusion>
+                        <groupId>gov.nsa.datawave.webservices</groupId>
+                        <artifactId>datawave-ws-cached-results</artifactId>
+                    </exclusion>
+                    <exclusion>
                         <groupId>org.apache.zookeeper</groupId>
                         <artifactId>*</artifactId>
                     </exclusion>
@@ -73,8 +77,12 @@
                         <artifactId>*</artifactId>
                     </exclusion>
                     <exclusion>
+                        <groupId>ch.qos.reload4j</groupId>
+                        <artifactId>reload4j</artifactId>
+                    </exclusion>
+                    <exclusion>
                         <groupId>org.slf4j</groupId>
-                        <artifactId>*</artifactId>
+                        <artifactId>slf4j-reload4j</artifactId>
                     </exclusion>
                     <exclusion>
                         <groupId>org.jboss.resteasy</groupId>
@@ -105,7 +113,7 @@
             <dependency>
                 <groupId>gov.nsa.datawave.commons</groupId>
                 <artifactId>datawave-commons-security</artifactId>
-                <version>${version.datawave-commons-security}</version>
+                <version>${version.datawave}</version>
             </dependency>
             <dependency>
                 <groupId>gov.nsa.datawave.core</groupId>
@@ -257,6 +265,11 @@
                 <groupId>org.locationtech.jts</groupId>
                 <artifactId>jts-core</artifactId>
                 <version>${version.jts}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.slf4j</groupId>
+                <artifactId>slf4j-api</artifactId>
+                <version>${version.slf4j}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

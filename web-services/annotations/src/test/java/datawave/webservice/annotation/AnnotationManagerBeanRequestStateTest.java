@@ -61,17 +61,17 @@ public class AnnotationManagerBeanRequestStateTest {
         annotationConfig.setVisibilityTransformer(new DefaultVisibilityTransformer());
         annotationConfig.setTimestampTransformer(new DefaultTimestampTransformer());
 
-        AnnotationManagerConfig config = new AnnotationManagerConfig();
-        config.setAnnotationConfig(annotationConfig);
-        config.setConnPoolName("default");
-        config.setPriority(AccumuloConnectionFactory.Priority.NORMAL);
-        config.setEnableInternalIdLookup(true);
+        AnnotationManagerProperties annotationManagerProperties = new AnnotationManagerProperties();
+        annotationManagerProperties.setAnnotationConfig(annotationConfig);
+        annotationManagerProperties.setConnPoolName("default");
+        annotationManagerProperties.setPriority(AccumuloConnectionFactory.Priority.NORMAL);
+        annotationManagerProperties.setEnableInternalIdLookup(true);
 
         // Inject mocks and config into private fields
         setField(bean, "ctx", ctx);
         setField(bean, "connectionFactory", connectionFactory);
         setField(bean, "accumuloConnectionRequestBean", accumuloConnectionRequestBean);
-        setField(bean, "config", config);
+        setField(bean, "annotationManagerProperties", annotationManagerProperties);
 
         // Set up the principal
         DatawaveUser user = new DatawaveUser(SubjectIssuerDNPair.of("testUser"), DatawaveUser.UserType.USER, List.of("ALL", "PUBLIC"), null, null, -1L);

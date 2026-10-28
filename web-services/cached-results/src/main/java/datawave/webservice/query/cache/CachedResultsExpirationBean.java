@@ -44,7 +44,7 @@ public class CachedResultsExpirationBean {
     // reference datawave/query/CachedResultsExpiration.xml
     @Inject
     @SpringBean(required = false, refreshable = true)
-    private CachedResultsExpirationConfiguration cachedResultsExpirationConfiguration;
+    private CachedResultsExpirationProperties cachedResultsExpirationProperties;
 
     @Inject
     private CachedResultsBean crb;
@@ -89,7 +89,7 @@ public class CachedResultsExpirationBean {
             if (log.isTraceEnabled()) {
                 log.trace("key: " + cacheId + ", now: " + now + ", last used: " + crq.getLastUsed() + " difference: " + difference);
             }
-            if ((difference > cachedResultsExpirationConfiguration.getEvictionTimeMs())) {
+            if ((difference > cachedResultsExpirationProperties.getEvictionTimeMs())) {
                 crq.closeConnection(log);
                 closeCount++;
                 evictionCount++;
@@ -104,7 +104,7 @@ public class CachedResultsExpirationBean {
                     }
                 }
                 log.debug("CachedRunningQuery " + cacheId + " connections returned and removed from cache");
-            } else if ((difference > cachedResultsExpirationConfiguration.getCloseConnectionsTimeMs())) {
+            } else if ((difference > cachedResultsExpirationProperties.getCloseConnectionsTimeMs())) {
                 crq.closeConnection(log);
                 closeCount++;
                 log.debug("CachedRunningQuery " + cacheId + " connections returned");
