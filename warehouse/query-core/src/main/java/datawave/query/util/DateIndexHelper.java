@@ -38,7 +38,9 @@ import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 
 import datawave.ingest.mapreduce.handler.dateindex.DateIndexUtil;
+import datawave.query.index.lookup.RangeStream.NumShardFinder;
 import datawave.security.util.ScannerHelper;
+import datawave.table.constants.TableName;
 import datawave.util.StringUtils;
 
 /**
@@ -81,8 +83,11 @@ public class DateIndexHelper implements ApplicationContextAware {
     protected AccumuloClient client;
 
     protected String dateIndexTableName;
+    protected String metadataTableName;
     protected Set<Authorizations> auths;
     protected int numQueryThreads;
+
+    private NumShardFinder numShardFinder;
 
     protected float collapseDatePercentThreshold;
     protected boolean timeTravel = false;
@@ -103,6 +108,10 @@ public class DateIndexHelper implements ApplicationContextAware {
 
     public String getDateIndexTableName() {
         return dateIndexTableName;
+    }
+
+    public String getMetadataTableName() {
+        return metadataTableName;
     }
 
     public AccumuloClient getClient() {
@@ -156,6 +165,14 @@ public class DateIndexHelper implements ApplicationContextAware {
      */
     public DateIndexHelper initialize(AccumuloClient client, String dateIndexTableName, Set<Authorizations> auths, int numQueryThreads,
                     float collapseDatePercentThreshold) {
+        return initialize(client, dateIndexTableName, TableName.METADATA, auths, numQueryThreads, collapseDatePercentThreshold);
+    }
+
+    /**
+     * Initialize using the configured metadata table to resolve the number of event shards for each day.
+     */
+    public DateIndexHelper initialize(AccumuloClient client, String dateIndexTableName, String metadataTableName, Set<Authorizations> auths,
+                    int numQueryThreads, float collapseDatePercentThreshold) {
         if (dateIndexTableName == null || dateIndexTableName.isEmpty()) {
             log.warn("Attempting to create a date index helper however the date index table name is empty");
             return null;
@@ -163,6 +180,8 @@ public class DateIndexHelper implements ApplicationContextAware {
 
         this.client = client;
         this.dateIndexTableName = dateIndexTableName;
+        this.metadataTableName = metadataTableName;
+        this.numShardFinder = null;
         this.auths = auths;
         this.numQueryThreads = numQueryThreads;
         this.collapseDatePercentThreshold = collapseDatePercentThreshold;
@@ -380,7 +399,7 @@ public class DateIndexHelper implements ApplicationContextAware {
      *             if the table is not found
      */
     @Cacheable(value = "getShardsAndDaysHint",
-                    key = "{#root.target.dateIndexTableName,#root.target.auths,#root.target.collapseDatePercentThreshold,#field,#begin,#end,#rangeBegin,#rangeEnd,#datatypeFilter}",
+                    key = "{#root.target.dateIndexTableName,#root.target.metadataTableName,#root.target.auths,#root.target.collapseDatePercentThreshold,#field,#begin,#end,#rangeBegin,#rangeEnd,#datatypeFilter}",
                     cacheManager = "dateIndexHelperCacheManager", sync = true)
     public String getShardsAndDaysHint(String field, Date begin, Date end, Date rangeBegin, Date rangeEnd, Set<String> datatypeFilter)
                     throws TableNotFoundException {
@@ -517,12 +536,25 @@ public class DateIndexHelper implements ApplicationContextAware {
         return new Range(DateIndexUtil.format(begin), DateIndexUtil.format(end) + '~');
     }
 
+    private synchronized NumShardFinder getNumShardFinder() {
+        if (numShardFinder == null) {
+            numShardFinder = new NumShardFinder(client, metadataTableName, null, null);
+        }
+        return numShardFinder;
+    }
+
     private void appendToShardsAndDays(StringBuilder builder, BitSet bits, String date) {
-        // If the shard density is near 100% (99% or more), then lets assume the entire day.
-        log.debug("bits.length():" + bits.length() + ", bits.cardinality():" + bits.cardinality());
-        if ((bits.length() > 1) && ((float) (bits.cardinality()) >= (collapseDatePercentThreshold * bits.length()))) {
+        if (bits.isEmpty()) {
+            return;
+        }
+
+        // BitSet.length() is the highest set shard plus one, not the number of shards in the day.
+        // Preserve explicit shards when the count is unknown or an indexed shard exceeds that count.
+        int numShards = getNumShardFinder().getNumShards(date);
+        log.debug("numShards:" + numShards + ", bits.cardinality():" + bits.cardinality());
+        if (numShards > 1 && bits.length() <= numShards && bits.cardinality() >= collapseDatePercentThreshold * numShards) {
             if (log.isDebugEnabled()) {
-                log.debug("Collapsing shards for " + date + " down to just the date with " + bits.cardinality() + " of " + bits.length() + " shards marked");
+                log.debug("Collapsing shards for " + date + " down to just the date with " + bits.cardinality() + " of " + numShards + " shards marked");
             }
             if (builder.length() > 0) {
                 builder.append(',');
@@ -530,7 +562,7 @@ public class DateIndexHelper implements ApplicationContextAware {
             builder.append(date);
         } else {
             if (log.isDebugEnabled()) {
-                log.debug("Appending " + bits.cardinality() + " of " + bits.length() + " shards for " + date);
+                log.debug("Appending " + bits.cardinality() + " shards for " + date);
             }
             StringBuilder shard = new StringBuilder();
             shard.append(date).append('_');

@@ -633,7 +633,7 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
 
     private DateIndexHelper prepareDateIndexHelper(AccumuloClient client, String dateIndexTableName, Set<Authorizations> auths) {
         DateIndexHelper dateIndexHelper = this.dateIndexHelperFactory.createDateIndexHelper();
-        return dateIndexHelper.initialize(client, dateIndexTableName, auths, getDateIndexThreads(), getCollapseDatePercentThreshold());
+        return dateIndexHelper.initialize(client, dateIndexTableName, getMetadataTableName(), auths, getDateIndexThreads(), getCollapseDatePercentThreshold());
     }
 
     @Override
