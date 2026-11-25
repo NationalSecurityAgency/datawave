@@ -1,6 +1,7 @@
 package datawave.ingest.table.aggregator;
 
 import java.util.Iterator;
+import java.util.Map;
 
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Value;
@@ -25,6 +26,22 @@ public abstract class PropogatingCombiner extends Combiner {
      * Flag to determine if we propogate the removals
      */
     protected boolean propogate = true;
+
+    /**
+     * Configure an aggregator nested in a table iterator or ingest reducer. Standalone iterator options such as {@code columns} and {@code all} are not
+     * required here. Implementations must reject unsupported options.
+     *
+     * For UID aggregators, {@link ScopedAggregatorOptions} consumes {@code maxUids} before calling this hook and assigns the limit only after the hook
+     * succeeds. An override receives the remaining options and observes the previous UID limit while it runs.
+     *
+     * @param options
+     *            options scoped to this aggregator
+     */
+    public void configure(Map<String,String> options) {
+        if (!options.isEmpty()) {
+            throw new IllegalArgumentException("Unsupported aggregator options: " + options.keySet());
+        }
+    }
 
     /**
      * Get the iterator of values to be combined
