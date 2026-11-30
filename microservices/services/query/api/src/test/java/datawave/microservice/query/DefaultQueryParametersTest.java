@@ -58,13 +58,13 @@ public class DefaultQueryParametersTest {
     @Test
     public void testParseStartDateWithMillis() throws ParseException {
         assertEquals(date("2024-01-01T12:34:56.000-05:00"), DefaultQueryParameters.parseStartDate("20240101 123456.000"));
-        assertEquals(date("2024-01-01T12:34:56.789-05:00"), DefaultQueryParameters.parseStartDate("20240101 123456.789"));
+        assertEquals(date("2024-01-01T12:34:56.999-05:00"), DefaultQueryParameters.parseStartDate("20240101 123456.789"));
     }
 
     @Test
     public void testParseEndDateWithMillis() throws ParseException {
         assertEquals(date("2024-01-01T12:34:56.000-05:00"), DefaultQueryParameters.parseEndDate("20240101 123456.000"));
-        assertEquals(date("2024-01-01T12:34:56.789-05:00"), DefaultQueryParameters.parseEndDate("20240101 123456.789"));
+        assertEquals(date("2024-01-01T12:34:56.999-05:00"), DefaultQueryParameters.parseEndDate("20240101 123456.789"));
     }
 
     @Test
@@ -75,20 +75,30 @@ public class DefaultQueryParametersTest {
 
     @Test
     public void testParseDateUsesDefaultTimeAndMillis() throws ParseException {
-        assertEquals(date("2024-02-29T08:15:30.250-05:00"), DefaultQueryParameters.parseDate("20240229", "081530", "250"));
+        assertEquals(date("2024-02-29T08:15:30.999-05:00"), DefaultQueryParameters.parseDate("20240229", "081530", "250"));
+        assertEquals(date("2024-02-29T08:15:30.000-05:00"), DefaultQueryParameters.parseDate("20240229", "081530", "000"));
     }
 
     @Test
     public void testParseDateIgnoresDefaultsWhenPresent() throws ParseException {
-        assertEquals(date("2024-02-29T10:11:12.013-05:00"), DefaultQueryParameters.parseDate("20240229 101112.013", "081530", "250"));
-        assertEquals(date("2024-02-29T10:11:12.250-05:00"), DefaultQueryParameters.parseDate("20240229 101112", "081530", "250"));
+        assertEquals(date("2024-02-29T10:11:12.000-05:00"), DefaultQueryParameters.parseDate("20240229 101112.000", "081530", "250"));
+        assertEquals(date("2024-02-29T10:11:12.000-05:00"), DefaultQueryParameters.parseDate("20240229 101112", "081530", "000"));
     }
 
     @Test
     public void testParseDateWithoutDefaults() throws ParseException {
-        assertEquals(date("2024-01-01T12:34:56.789-05:00"), DefaultQueryParameters.parseDate("20240101 123456.789", null, null));
-        assertEquals(date("2024-01-01T12:34:56.789-05:00"), DefaultQueryParameters.parseDate("20240101 123456.789", "", " "));
-        assertEquals(date("2024-01-01T12:34:56.500-05:00"), DefaultQueryParameters.parseDate("20240101 123456", null, "500"));
+        assertEquals(date("2024-01-01T12:34:56.000-05:00"), DefaultQueryParameters.parseDate("20240101 123456.000", null, null));
+        assertEquals(date("2024-01-01T12:34:56.000-05:00"), DefaultQueryParameters.parseDate("20240101 123456.000", "", " "));
+        assertEquals(date("2024-01-01T12:34:56.000-05:00"), DefaultQueryParameters.parseDate("20240101 123456", null, "000"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"001", "010", "500", "998", "999"})
+    public void testParseDateWithFractionOfSecondEndsAtMillis999(String millis) throws ParseException {
+        assertEquals(date("2024-01-01T00:00:00.999-05:00"), DefaultQueryParameters.parseStartDate("20240101 000000." + millis));
+        assertEquals(date("2024-01-01T12:34:56.999-05:00"), DefaultQueryParameters.parseEndDate("20240101 123456." + millis));
+        assertEquals(date("2024-01-01T12:34:56.999-05:00"), DefaultQueryParameters.parseDate("20240101 123456." + millis, null, null));
+        assertEquals(date("2024-01-01T12:34:56.999-05:00"), DefaultQueryParameters.parseDate("20240101 123456", null, millis));
     }
 
     @ParameterizedTest
@@ -153,8 +163,8 @@ public class DefaultQueryParametersTest {
 
     @Test
     public void testFormatDateRoundTrip() throws ParseException {
-        Date d = date("2024-07-04T13:14:15.016-04:00");
-        assertEquals("20240704 131415.016", DefaultQueryParameters.formatDate(d));
+        Date d = date("2024-07-04T13:14:15.999-04:00");
+        assertEquals("20240704 131415.999", DefaultQueryParameters.formatDate(d));
         assertEquals(d, DefaultQueryParameters.parseDate(DefaultQueryParameters.formatDate(d), null, null));
     }
 

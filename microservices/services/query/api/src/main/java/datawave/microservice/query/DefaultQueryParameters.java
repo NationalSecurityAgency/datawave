@@ -286,7 +286,7 @@ public class DefaultQueryParameters implements QueryParameters {
     }
 
     /**
-     * Parse a date in the JVM default time zone.
+     * Parse a date in the JVM default time zone. If the parsed date has a fraction of a second, its milliseconds are set to 999 to include all of that second.
      *
      * @param s
      *            the date to parse: either "+24Hours" for one day from now, or a date in the format yyyyMMdd, yyyyMMdd HHmmss or yyyyMMdd HHmmss.SSS
@@ -315,6 +315,9 @@ public class DefaultQueryParameters implements QueryParameters {
 
         try {
             LocalDateTime dateTime = LocalDateTime.parse(str, dateFormatter);
+            if (dateTime.getNano() > 0) {
+                dateTime = dateTime.withNano(999_000_000);
+            }
             // like a non-lenient SimpleDateFormat, use the later offset for a time of day that occurs twice and reject one that never occurs
             ZonedDateTime zonedDateTime = dateTime.atZone(zone).withLaterOffsetAtOverlap();
             if (!zonedDateTime.toLocalDateTime().equals(dateTime)) {
