@@ -102,17 +102,28 @@ public class HealthBean {
         health.connectionUsagePercent = accumuloConnectionFactoryBean.getConnectionUsagePercent();
         if (!tableCache.isAvailable()) {
             health.details = "Accumulo table cache is not ready yet";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else if (health.connectionUsagePercent >= maxUsedPercent) {
             health.details = health.connectionUsagePercent + " of connections used [>= max of " + maxUsedPercent + " allowed]";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else if (shutdownInProgress) {
             health.details = "Shutdown in progress -- no new query connections allowed.";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else {
             health.details = "System healthy";
             return logHealth(Response.ok().entity(health).build());
         }
+    }
+
+    /**
+     * Build a {@link Status#SERVICE_UNAVAILABLE} response. A server that cannot take new queries should not report itself as ready, so a "ready" status is
+     * reported as "drain" instead. Any other status set through {@link #updateStatus(String, HttpServletRequest)} is left as is.
+     */
+    private Response unavailable(ServerHealth health) {
+        if ("ready".equals(health.status)) {
+            health.status = "drain";
+        }
+        return Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build();
     }
 
     /**
