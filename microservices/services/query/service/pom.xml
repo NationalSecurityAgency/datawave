@@ -47,7 +47,7 @@
         <!-- dependency declared in datawave-microservice-parent, but the version can be overridden here -->
         <version.slf4j>2.0.17</version.slf4j>
         <version.springframework>5.3.39</version.springframework>
-        <version.swagger>2.2.42</version.swagger>
+        <version.swagger>2.2.55</version.swagger>
         <version.webjars.foundation>6.4.3-1</version.webjars.foundation>
         <version.webjars.jquery>3.3.1-1</version.webjars.jquery>
         <version.webjars.locator-core>1.0.1</version.webjars.locator-core>

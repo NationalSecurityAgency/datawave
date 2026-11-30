@@ -44,7 +44,7 @@
         <version.protobuf-java>3.25.5</version.protobuf-java>
         <!-- dependency declared in datawave-microservice-parent, but the version can be overridden here -->
         <version.slf4j>2.0.17</version.slf4j>
-        <version.swagger>2.2.42</version.swagger>
+        <version.swagger>2.2.55</version.swagger>
         <version.webjars.datatables>1.11.4</version.webjars.datatables>
         <version.webjars.jquery>3.6.0</version.webjars.jquery>
         <version.webjars.locator>1.0.1</version.webjars.locator>
