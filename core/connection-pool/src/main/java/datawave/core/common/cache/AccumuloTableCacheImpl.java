@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -35,6 +36,7 @@ public class AccumuloTableCacheImpl implements AccumuloTableCache {
     private final AccumuloTableCacheProperties accumuloTableCacheProperties;
     private InMemoryInstance instance;
     private Map<String,TableCache> details;
+    private final Map<String,Long> loadStartTimes = new HashMap<>();
     private List<SharedCacheCoordinator> cacheCoordinators;
     private boolean connectionFactoryProvided = false;
 
@@ -144,13 +146,31 @@ public class AccumuloTableCacheImpl implements AccumuloTableCache {
         }
 
         // Check results of running tasks. If complete, set the references to null
+        long maxLoadTime = accumuloTableCacheProperties.getTableCacheMaxLoadTimeMillis();
         for (Entry<String,TableCache> entry : details.entrySet()) {
             Future<Boolean> ref = entry.getValue().getReference();
             if (null != ref && (ref.isCancelled() || ref.isDone())) {
+                if (!ref.isCancelled()) {
+                    // surface any exception thrown by the task, otherwise the executor swallows it
+                    try {
+                        ref.get();
+                    } catch (ExecutionException e) {
+                        log.error("Reloading failed for table: {}", entry.getKey(), e.getCause());
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 log.info("Reloading complete for table: {}", entry.getKey());
                 entry.getValue().setReference(null);
+                loadStartTimes.remove(entry.getKey());
+            } else if (null != ref && maxLoadTime > 0 && loadStartTimes.containsKey(entry.getKey())
+                            && (System.currentTimeMillis() - loadStartTimes.get(entry.getKey())) > maxLoadTime) {
+                // the load is stuck, cancel it so that it gets resubmitted below
+                log.warn("Reloading table: {} did not complete within {} ms, cancelling and resubmitting", entry.getKey(), maxLoadTime);
+                ref.cancel(true);
+                entry.getValue().setReference(null);
+                loadStartTimes.remove(entry.getKey());
             }
-
         }
         // Start new tasks
         long now = System.currentTimeMillis();
@@ -164,6 +184,7 @@ public class AccumuloTableCacheImpl implements AccumuloTableCache {
                 try {
                     Future<Boolean> result = executorService.submit(entry.getValue());
                     entry.getValue().setReference(result);
+                    loadStartTimes.put(entry.getKey(), now);
                 } catch (Exception e) {
                     log.error("Error reloading table: {}", entry.getKey(), e);
                 }
