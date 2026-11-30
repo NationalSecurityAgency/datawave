@@ -120,7 +120,7 @@ public class ScannerSession extends AbstractExecutionThreadService implements It
 
     protected boolean isFair = true;
 
-    protected QueryUncaughtExceptionHandler uncaughtExceptionHandler = null;
+    protected volatile QueryUncaughtExceptionHandler uncaughtExceptionHandler = null;
 
     /**
      * Constructor
