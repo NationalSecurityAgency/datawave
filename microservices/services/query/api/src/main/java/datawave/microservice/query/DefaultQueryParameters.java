@@ -112,25 +112,13 @@ public class DefaultQueryParameters implements QueryParameters {
                 Splitter splitter = Splitter.on(',').omitEmptyStrings().trimResults();
                 this.auths = StringUtils.join(splitter.splitToList(values.get(0)), ",");
             } else if (QUERY_EXPIRATION.equals(param)) {
-                try {
-                    this.expirationDate = parseEndDate(values.get(0));
-                } catch (ParseException e) {
-                    throw new IllegalArgumentException("Error parsing expiration date", e);
-                }
+                this.expirationDate = parseEndDate(values.get(0));
             } else if (QUERY_TRACE.equals(param)) {
                 this.trace = Boolean.parseBoolean(values.get(0));
             } else if (QUERY_BEGIN.equals(param)) {
-                try {
-                    this.beginDate = values.get(0) == null ? null : parseStartDate(values.get(0));
-                } catch (ParseException e) {
-                    throw new IllegalArgumentException("Error parsing begin date", e);
-                }
+                this.beginDate = values.get(0) == null ? null : parseStartDate(values.get(0));
             } else if (QUERY_END.equals(param)) {
-                try {
-                    this.endDate = values.get(0) == null ? null : parseEndDate(values.get(0));
-                } catch (ParseException e) {
-                    throw new IllegalArgumentException("Error parsing end date", e);
-                }
+                this.endDate = values.get(0) == null ? null : parseEndDate(values.get(0));
             } else if (QUERY_VISIBILITY.equals(param)) {
                 this.visibility = values.get(0);
             } else if (QUERY_LOGIC_NAME.equals(param)) {
@@ -265,10 +253,10 @@ public class DefaultQueryParameters implements QueryParameters {
      * @param s
      *            the date to parse, see {@link #parseDate(String, String, String)}
      * @return the parsed date
-     * @throws ParseException
-     *             declared for compatibility, an unparseable date results in a {@link RuntimeException}
+     * @throws RuntimeException
+     *             if the date cannot be parsed
      */
-    public static Date parseStartDate(String s) throws ParseException {
+    public static Date parseStartDate(String s) {
         return parseDate(s, defaultStartTime, defaultStartMillisec);
     }
 
@@ -278,10 +266,10 @@ public class DefaultQueryParameters implements QueryParameters {
      * @param s
      *            the date to parse, see {@link #parseDate(String, String, String)}
      * @return the parsed date
-     * @throws ParseException
-     *             declared for compatibility, an unparseable date results in a {@link RuntimeException}
+     * @throws RuntimeException
+     *             if the date cannot be parsed
      */
-    public static Date parseEndDate(String s) throws ParseException {
+    public static Date parseEndDate(String s) {
         return parseDate(s, defaultEndTime, defaultEndMillisec);
     }
 
@@ -295,10 +283,10 @@ public class DefaultQueryParameters implements QueryParameters {
      * @param defaultMillisec
      *            the milliseconds in the format SSS to use if s has no milliseconds, may be null or blank
      * @return the parsed date
-     * @throws ParseException
-     *             declared for compatibility, an unparseable date results in a {@link RuntimeException}
+     * @throws RuntimeException
+     *             if the date cannot be parsed
      */
-    public static Date parseDate(String s, String defaultTime, String defaultMillisec) throws ParseException {
+    public static Date parseDate(String s, String defaultTime, String defaultMillisec) {
         ZoneId zone = ZoneId.systemDefault();
         if (s.equals("+24Hours")) {
             return Date.from(ZonedDateTime.now(zone).plusDays(1).toInstant());
@@ -318,7 +306,7 @@ public class DefaultQueryParameters implements QueryParameters {
             if (dateTime.getNano() > 0) {
                 dateTime = dateTime.withNano(999_000_000);
             }
-            // like a non-lenient SimpleDateFormat, use the later offset for a time of day that occurs twice and reject one that never occurs
+            // Use the later offset for a time of day that occurs twice and reject one that never occurs.
             ZonedDateTime zonedDateTime = dateTime.atZone(zone).withLaterOffsetAtOverlap();
             if (!zonedDateTime.toLocalDateTime().equals(dateTime)) {
                 throw new DateTimeException(dateTime + " does not exist in time zone " + zone);
