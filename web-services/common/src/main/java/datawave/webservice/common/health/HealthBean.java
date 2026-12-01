@@ -64,8 +64,30 @@ public class HealthBean {
     private static final String LOOPBACK_ADDRESS = "127.0.0.1";
 
     private static boolean shutdownInProgress = false;
-    private static String status = "ready";
+    private static volatile HealthState state = HealthState.HEALTHY;
     private static volatile String lastHealthMsg = null;
+
+    private enum HealthState {
+        HEALTHY("ready"), DRAIN("drain");
+
+        private final String status;
+
+        HealthState(String status) {
+            this.status = status;
+        }
+
+        private static HealthState parse(String value) {
+            if (value != null) {
+                String trimmed = value.trim();
+                for (HealthState state : values()) {
+                    if (state.status.equalsIgnoreCase(trimmed) || state.name().equalsIgnoreCase(trimmed)) {
+                        return state;
+                    }
+                }
+            }
+            throw new IllegalArgumentException("Status must be ready, healthy, or drain.");
+        }
+    }
 
     @EJB
     private AccumuloTableCache tableCache;
@@ -100,7 +122,7 @@ public class HealthBean {
     @JmxManaged
     public Response health() {
         ServerHealth health = new ServerHealth();
-        health.status = status;
+        health.status = state.status;
         health.connectionUsagePercent = accumuloConnectionFactoryBean.getConnectionUsagePercent();
         if (!tableCache.isAvailable()) {
             health.details = "Accumulo table cache is not ready yet";
@@ -118,13 +140,10 @@ public class HealthBean {
     }
 
     /**
-     * Build a {@link Status#SERVICE_UNAVAILABLE} response. A server that cannot take new queries should not report itself as ready, so a "ready" status is
-     * reported as "drain" instead. Any other status set through {@link #updateStatus(String, HttpServletRequest)} is left as is.
+     * Build a {@link Status#SERVICE_UNAVAILABLE} response with a drain status without changing the configured state, so temporary failures can recover.
      */
     private Response unavailable(ServerHealth health) {
-        if ("ready".equals(health.status)) {
-            health.status = "drain";
-        }
+        health.status = HealthState.DRAIN.status;
         return Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build();
     }
 
@@ -142,22 +161,21 @@ public class HealthBean {
     }
 
     /**
-     * Updates the status to be returned to {@code newStatus}.
+     * Updates the configured state. Accepts ready (or healthy) and drain, ignoring case and surrounding whitespace.
      *
      * @param newStatus
      *            the new status to return from {@link #health()}
      * @param request
      *            the servlet request
-     * @return the current/previous status
+     * @return the previous status, or an error if the status is invalid or the update is forbidden
      */
     @PUT
     @Path("/status")
     @Consumes(MediaType.TEXT_PLAIN)
     @JmxManaged
     public Response updateStatus(String newStatus, @Context HttpServletRequest request) {
-        newStatus = newStatus.trim();
         GenericResponse<String> response = new GenericResponse<>();
-        response.setResult(status);
+        response.setResult(state.status);
 
         // We're only allowed to call updateStatus from the loopback interface, when a shutdown is not in progress.
         if (!LOOPBACK_ADDRESS.equals(request.getRemoteAddr())) {
@@ -165,11 +183,16 @@ public class HealthBean {
             response.setResult("status update calls must be made on the local host.");
             return Response.status(Status.FORBIDDEN).entity(response).build();
         } else if (shutdownInProgress) {
-            LOG.error("Shutdown in progress. Status change from {} to {} is not allowed.", status, newStatus);
+            LOG.error("Shutdown in progress. Status change from {} to {} is not allowed.", state.status, newStatus);
             response.setResult("Cannot change status during a shutdown.");
             return Response.status(Status.FORBIDDEN).entity(response).build();
         } else {
-            status = newStatus;
+            try {
+                state = HealthState.parse(newStatus);
+            } catch (IllegalArgumentException e) {
+                response.setResult(e.getMessage());
+                return Response.status(Status.BAD_REQUEST).entity(response).build();
+            }
             return Response.ok(response).build();
         }
     }
@@ -206,7 +229,7 @@ public class HealthBean {
         // Wait for queries to complete
         long timeoutMillis = TimeUnit.MINUTES.toMillis(timeoutMinutes);
         shutdownInProgress = true;
-        status = "drain";
+        state = HealthState.DRAIN;
         long startTime = System.currentTimeMillis();
         int connectionUsage;
         while ((connectionUsage = accumuloConnectionFactoryBean.getConnectionUsagePercent()) > 0) {
