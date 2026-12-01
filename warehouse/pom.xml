@@ -413,7 +413,7 @@
             <dependency>
                 <groupId>org.infinispan</groupId>
                 <artifactId>infinispan-core</artifactId>
-                <version>9.4.21.Final</version>
+                <version>${version.infinispan}</version>
             </dependency>
             <dependency>
                 <groupId>org.javatuples</groupId>
