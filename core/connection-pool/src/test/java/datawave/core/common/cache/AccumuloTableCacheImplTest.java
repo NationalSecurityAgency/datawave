@@ -44,9 +44,17 @@ public class AccumuloTableCacheImplTest {
         testingZooKeeperServer.start();
 
         executorService = mock(ExecutorService.class);
-        AccumuloTableCacheProperties properties = new AccumuloTableCacheProperties().withZookeepers(spec.getConnectString())
-                        .withTableNames(Collections.singletonList(TABLE)).withPoolName("WAREHOUSE").withEvictionReaperIntervalInSeconds(30).withNumLocks(300)
-                        .withMaxRetries(10).withTableCacheMaxLoadTime(50).withTableCacheMaxLoadTimeTimeUnit(TimeUnit.MILLISECONDS);
+        // @formatter:off
+        AccumuloTableCacheProperties properties = new AccumuloTableCacheProperties()
+            .withZookeepers(spec.getConnectString())
+            .withTableNames(Collections.singletonList(TABLE))
+            .withPoolName("WAREHOUSE")
+            .withEvictionReaperIntervalInSeconds(30)
+            .withNumLocks(300)
+            .withMaxRetries(10)
+            .withTableCacheMaxLoadTime(50)
+            .withTableCacheMaxLoadTimeTimeUnit(TimeUnit.MILLISECONDS);
+        // @formatter:on
         tableCache = new AccumuloTableCacheImpl(executorService, properties);
         tableCache.setConnectionFactory(mock(AccumuloConnectionFactory.class));
     }
