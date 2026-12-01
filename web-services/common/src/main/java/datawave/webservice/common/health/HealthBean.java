@@ -2,8 +2,13 @@ package datawave.webservice.common.health;
 
 import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.annotation.security.PermitAll;
 import javax.annotation.security.RunAs;
@@ -68,6 +73,7 @@ public class HealthBean {
     private static volatile String lastHealthMsg = null;
 
     private enum HealthState {
+
         HEALTHY("ready"), DRAIN("drain");
 
         private final String status;
@@ -76,16 +82,23 @@ public class HealthBean {
             this.status = status;
         }
 
+        // @formatter:off
+        private static final Map<String, HealthState> parseMap = EnumSet.allOf(HealthState.class).stream()
+                        .flatMap((state) -> Stream.of(
+                                        Map.entry(state.name().toLowerCase(Locale.ENGLISH), state),
+                                        Map.entry(state.status.toLowerCase(Locale.ENGLISH), state)))
+                        .distinct()
+                        .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+        // @formatter:on
+
+        private static final String parseableValues = parseMap.keySet().stream().sorted().collect(Collectors.joining(", "));
+
         private static HealthState parse(String value) {
-            if (value != null) {
-                String trimmed = value.trim();
-                for (HealthState state : values()) {
-                    if (state.status.equalsIgnoreCase(trimmed) || state.name().equalsIgnoreCase(trimmed)) {
-                        return state;
-                    }
-                }
+            HealthState state = value != null ? parseMap.get(value.trim().toLowerCase(Locale.ENGLISH)) : null;
+            if (state == null) {
+                throw new IllegalArgumentException("Status must be one of: " + parseableValues);
             }
-            throw new IllegalArgumentException("Status must be ready, healthy, or drain.");
+            return state;
         }
     }
 
