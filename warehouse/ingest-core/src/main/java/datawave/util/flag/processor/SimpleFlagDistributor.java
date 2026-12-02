@@ -66,9 +66,10 @@ public class SimpleFlagDistributor implements FlagDistributor {
                                     maps, fc.getMaxFlags(), inFile.getFileName());
                 }
 
-                // update the count, and break out if this file would pass our threshold
+                // update the count, and break out if this file would pass our threshold. The first file is always
+                // taken, otherwise a file that exceeds maxFlags on its own would never be flagged.
                 count += maps;
-                if (count > fc.getMaxFlags()) {
+                if (count > fc.getMaxFlags() && !list.isEmpty()) {
                     break;
                 }
 
