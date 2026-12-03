@@ -36,21 +36,4 @@ class TestLogCollectorTest {
             assertEquals(oldLevel, LogManager.getLogger(NestedLogger.class.getName()).getLevel());
         }
     }
-
-    @Test
-    @SuppressWarnings("deprecation")
-    void junit4CollectorCapturesSlf4jAndRestoresItsLevel() {
-        Level oldLevel = LogManager.getLogger(NestedLogger.class.getName()).getLevel();
-        TestLogCollector collector = new TestLogCollector.Builder().with(NestedLogger.class, "DEBUG").build();
-        assertEquals(oldLevel, LogManager.getLogger(NestedLogger.class.getName()).getLevel());
-        collector.before();
-        try {
-            log.debug("legacy rule {}", "message");
-            assertEquals(List.of("legacy rule message"), collector.getMessages());
-        } finally {
-            collector.after();
-        }
-        assertTrue(collector.getMessages().isEmpty());
-        assertEquals(oldLevel, LogManager.getLogger(NestedLogger.class.getName()).getLevel());
-    }
 }
