@@ -10,14 +10,18 @@ import static datawave.annotation.projection.AnnotationProjectionTestCases.text;
 import static datawave.annotation.projection.AnnotationProjectionTestCases.unbound;
 import static datawave.annotation.projection.AnnotationProjectionTestCases.unicode;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Value;
@@ -64,7 +68,7 @@ class IngestAnnotationProjectionFixtureContractTest {
     @MethodSource("datawave.annotation.projection.AnnotationProjectionTestCases#scoreCases")
     void scoreLiteralNormalization(String id, Float score, String expectedText, String expectedResult, String normalized) {
         if (score == null) {
-            assertEquals(null, normalized);
+            assertNull(normalized);
         } else {
             assertEquals(normalized, new NumberType().normalize(expectedText));
         }
@@ -192,7 +196,7 @@ class IngestAnnotationProjectionFixtureContractTest {
         configuration.addResource(getClass().getResource("/config/test-annotation-ingest-config.xml"));
         TypeRegistry.reset();
         TypeRegistry.getInstance(configuration);
-        SimpleAnnotationRecordReader recordReader = new SimpleAnnotationRecordReader() {
+        try (SimpleAnnotationRecordReader recordReader = new SimpleAnnotationRecordReader() {
             @Override
             public synchronized void close() throws IOException {
                 try {
@@ -203,8 +207,7 @@ class IngestAnnotationProjectionFixtureContractTest {
                     super.close();
                 }
             }
-        };
-        try {
+        }) {
             FileSplit split = new FileSplit(new org.apache.hadoop.fs.Path(file.toUri()), 0, Files.size(file), null);
             TaskAttemptContextImpl context = new TaskAttemptContextImpl(configuration, new TaskAttemptID());
             if (framing.equals("malformed-root")) {
@@ -224,8 +227,48 @@ class IngestAnnotationProjectionFixtureContractTest {
             );
             //@formatter:on
         } finally {
-            recordReader.close();
             TypeRegistry.reset();
+        }
+    }
+
+    /**
+     * Checks that the authored event and index entries use terms from the independent logical-field answers. This catches stale labels in column qualifiers and
+     * reverse-index rows without running the future projector or indexing handler. Empty event and field-index payloads are intentional: their terms are stored
+     * in the key.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"binary-label", "extraction-single-region", "independent-value-routes"})
+    void eventAndIndexGoldenTermsMatchLogicalAnswers(String id) throws Exception {
+        String logicalId = id.equals("independent-value-routes") ? "extraction-single-region" : id;
+        Set<List<String>> eventTerms = new HashSet<>(), indexTerms = new HashSet<>(), reverseTerms = new HashSet<>();
+        for (JsonNode field : read("expected/" + logicalId + ".json").path("logicalFields")) {
+            eventTerms.add(List.of(field.path("field").asText(), field.path("value").asText()));
+            indexTerms.add(List.of(field.path("base").asText(), field.path("normalized").asText()));
+            reverseTerms.add(List.of(field.path("base").asText(), new StringBuilder(field.path("normalized").asText()).reverse().toString()));
+        }
+        for (JsonNode mutation : read("expected/" + id + "-mutations.json").path("mutations")) {
+            String family = mutation.path("columnFamily").asText();
+            String qualifier = mutation.path("columnQualifier").asText();
+            String row = mutation.path("row").asText();
+            switch (mutation.path("table").asText()) {
+                case "shard":
+                    if (family.startsWith("fi\0")) {
+                        assertTrue(indexTerms.contains(List.of(family.substring(3), qualifier.substring(0, qualifier.indexOf('\0')))), mutation.toString());
+                    } else {
+                        int separator = qualifier.indexOf('\0');
+                        assertTrue(eventTerms.contains(List.of(qualifier.substring(0, separator), qualifier.substring(separator + 1))), mutation.toString());
+                    }
+                    assertEquals("empty", mutation.path("value").path("kind").asText(), mutation.toString());
+                    break;
+                case "shardIndex":
+                    assertTrue(indexTerms.contains(List.of(family, row)), mutation.toString());
+                    break;
+                case "shardReverseIndex":
+                    assertTrue(reverseTerms.contains(List.of(family, row)), mutation.toString());
+                    break;
+                default:
+                    break;
+            }
         }
     }
 
