@@ -171,15 +171,13 @@ public class TypeAttribute<T extends Comparable<T>> extends Attribute<TypeAttrib
     public void read(Kryo kryo, Input input) {
         try {
             int typeIndex = input.readInt(true);
-            String clazzName;
-            if (typeIndex == 0) {
-                // Type was not in the TypeIndex, must read the class name
-                clazzName = input.readString();
+            Type<?> indexedType = DatawaveTypeIndex.createType(typeIndex);
+            if (indexedType == null) {
+                String clazzName = typeIndex == 0 ? input.readString() : DatawaveTypeIndex.getTypeNameForIndex(typeIndex);
+                setDatawaveType(clazzName);
             } else {
-                // Type was in the TypeIndex, grab the name from the utility
-                clazzName = DatawaveTypeIndex.getTypeNameForIndex(typeIndex);
+                this.datawaveType = (Type<T>) indexedType;
             }
-            setDatawaveType(clazzName);
         } catch (InstantiationException | IllegalAccessException | ClassNotFoundException | NoSuchMethodException | InvocationTargetException e) {
             log.warn("could not read DatawaveType from input: " + e);
         }

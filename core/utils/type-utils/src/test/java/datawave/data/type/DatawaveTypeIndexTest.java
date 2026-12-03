@@ -1,6 +1,7 @@
 package datawave.data.type;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import org.junit.jupiter.api.Test;
@@ -65,6 +66,23 @@ public class DatawaveTypeIndexTest {
         assertNull(DatawaveTypeIndex.getTypeNameForIndex(100));
         assertNull(DatawaveTypeIndex.getTypeNameForIndex(0));
         assertNull(DatawaveTypeIndex.getTypeNameForIndex(-3));
+    }
+
+    @Test
+    public void testFactoriesMatchWireIdsAndCreateIndependentTypes() {
+        for (int index = 1; index <= 20; index++) {
+            Type<?> first = DatawaveTypeIndex.createType(index);
+            Type<?> second = DatawaveTypeIndex.createType(index);
+            assertEquals(DatawaveTypeIndex.getTypeNameForIndex(index), first.getClass().getName());
+            assertNotSame(first, second);
+        }
+    }
+
+    @Test
+    public void testUnregisteredFactoryReturnsNullForFallback() {
+        assertNull(DatawaveTypeIndex.createType(0));
+        assertNull(DatawaveTypeIndex.createType(-3));
+        assertNull(DatawaveTypeIndex.createType(100));
     }
 
 }
