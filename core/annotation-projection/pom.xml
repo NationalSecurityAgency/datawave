@@ -8,9 +8,6 @@
     </parent>
     <artifactId>datawave-core-annotation-projection</artifactId>
     <name>${project.artifactId}</name>
-    <properties>
-        <maven.compiler.release>11</maven.compiler.release>
-    </properties>
     <dependencies>
         <dependency>
             <groupId>gov.nsa.datawave.core</groupId>
