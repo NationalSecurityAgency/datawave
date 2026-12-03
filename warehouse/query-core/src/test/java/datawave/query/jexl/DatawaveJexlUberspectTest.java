@@ -18,7 +18,6 @@ import org.apache.commons.jexl3.MapContext;
 import org.apache.commons.jexl3.internal.Engine;
 import org.apache.commons.jexl3.introspection.JexlPermissions;
 import org.apache.commons.jexl3.introspection.JexlUberspect;
-import org.apache.commons.logging.LogFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -74,7 +73,8 @@ public class DatawaveJexlUberspectTest {
     @Test
     void invalidatesTheDispatcherWhenTheClassLoaderChanges() {
         DefaultArithmetic arithmetic = new DefaultArithmetic();
-        DatawaveJexlEngine engine = new DatawaveJexlEngine(builder(arithmetic).logger(LogFactory.getLog(DatawaveJexlUberspectTest.class)));
+        // a non-default strategy makes JEXL build a private Uberspect, so setClassLoader below does not touch the shared instance
+        DatawaveJexlEngine engine = new DatawaveJexlEngine(builder(arithmetic).strategy(JexlUberspect.MAP_STRATEGY));
         JexlUberspect uberspect = engine.getUberspect();
         JexlOperator.Uberspect operators = uberspect.getOperator(arithmetic);
         ClassLoader loader = new ClassLoader(uberspect.getClassLoader()) {};

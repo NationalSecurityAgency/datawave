@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Random;
 import java.util.zip.GZIPOutputStream;
 
-import org.apache.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -22,7 +21,7 @@ import datawave.common.test.logging.TestLogCollectorJUnit5;
 public class ContentKeyValueFactoryTest {
 
     @RegisterExtension
-    public TestLogCollectorJUnit5 logCollector = new TestLogCollectorJUnit5.Builder().with(ContentKeyValueFactory.class, Level.ERROR).build();
+    public TestLogCollectorJUnit5 logCollector = new TestLogCollectorJUnit5.Builder().with(ContentKeyValueFactory.class, "ERROR").build();
 
     @Test
     public void decodedContentIsBoundedByCharactersRatherThanBytes() {

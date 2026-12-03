@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.ignoreStubs;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -35,10 +36,14 @@ import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.commons.collections4.iterators.TransformIterator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.MDC;
 
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.core.common.connection.AccumuloConnectionFactory;
+import datawave.core.common.logging.NestedDiagnosticContext;
 import datawave.core.query.cache.ResultsPage;
 import datawave.core.query.configuration.GenericQueryConfiguration;
 import datawave.core.query.exception.EmptyObjectException;
@@ -222,6 +227,29 @@ public class RunningQueryTest {
         RunningQuery query = new RunningQuery(client, connectionPriority, logic, settings, methodAuths, principal, new QueryMetricFactoryImpl());
 
         assertEquals(client, query.getClient());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void closeRestoresOuterDiagnosticContextWhenLogicThrows(boolean hasUserDn) throws Exception {
+        doReturn(false).when(logic).getCollectQueryMetrics();
+        doReturn(-1L).when(logic).getResultLimit(settings);
+        doReturn(-1L).when(logic).getMaxResults();
+        doReturn(null).when(logic).getUserOperations();
+        doThrow(new RuntimeException("close failure")).when(logic).close();
+
+        RunningQuery query = new RunningQuery(null, connectionPriority, logic, settings, methodAuths, null, new QueryMetricFactoryImpl());
+        settings.setUserDN(hasUserDn ? "userDn" : null);
+        NestedDiagnosticContext.push("outer");
+        try {
+            query.closeConnection(null);
+            assertEquals("outer", NestedDiagnosticContext.peek());
+            assertEquals("outer", MDC.get("NDC"));
+            verify(logic, times(1)).preInitialize(settings, AuthorizationsUtil.buildAuthorizations(null));
+            verify(logic, times(1)).close();
+        } finally {
+            NestedDiagnosticContext.pop();
+        }
     }
 
     @Test
