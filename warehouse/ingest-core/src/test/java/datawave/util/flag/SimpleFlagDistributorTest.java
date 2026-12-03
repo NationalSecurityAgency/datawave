@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Collections;
+import java.util.Set;
 
 import org.apache.hadoop.fs.Path;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,6 +54,29 @@ public class SimpleFlagDistributorTest {
 
         assertEquals(Collections.singleton(first), distributor.next(ANY_SIZE));
         assertEquals(Collections.singleton(second), distributor.next(ANY_SIZE));
+
+        assertTrue(distributor.hasNext(false));
+        assertEquals(3, distributor.next(ANY_SIZE).size());
+        assertFalse(distributor.hasNext(false));
+    }
+
+    @Test
+    public void testFileLargerThanMaxFlagsAfterSmallerFilesIsFlaggedNext() {
+        InputFile small0 = inputFile("small0", 1, 1);
+        InputFile small1 = inputFile("small1", 2, 1);
+        // estimated at 5 maps, which is more than maxFlags (4)
+        InputFile large = inputFile("large", 3, 5);
+        distributor.addInputFile(small0);
+        distributor.addInputFile(small1);
+        distributor.addInputFile(large);
+        // enough files stay queued after the first flag that the large file is not just taken with the rest
+        for (int i = 0; i < 3; i++) {
+            distributor.addInputFile(inputFile("later" + i, 4 + i, 1));
+        }
+
+        // the small files are flagged without the large file, which then gets a flag of its own
+        assertEquals(Set.of(small0, small1), distributor.next(ANY_SIZE));
+        assertEquals(Collections.singleton(large), distributor.next(ANY_SIZE));
 
         assertTrue(distributor.hasNext(false));
         assertEquals(3, distributor.next(ANY_SIZE).size());
