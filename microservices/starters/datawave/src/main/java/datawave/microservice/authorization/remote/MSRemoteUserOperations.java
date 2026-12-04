@@ -1,4 +1,4 @@
-package datawave.microservice.authorization.federation;
+package datawave.microservice.authorization.remote;
 
 import static datawave.microservice.authorization.preauth.ProxiedEntityX509Filter.ENTITIES_HEADER;
 import static datawave.microservice.authorization.preauth.ProxiedEntityX509Filter.ISSUERS_HEADER;
@@ -17,36 +17,36 @@ import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import datawave.microservice.authorization.config.AuthorizationsListSupplier;
-import datawave.microservice.authorization.federation.config.FederatedAuthorizationServiceProperties;
-import datawave.microservice.authorization.federation.config.FederatedAuthorizationServiceProperties.RetryTimeoutProperties;
 import datawave.security.authorization.AuthorizationException;
 import datawave.security.authorization.DatawaveUser;
 import datawave.security.authorization.ProxiedUserDetails;
+import datawave.security.authorization.RemoteUserOperationsProperties;
+import datawave.security.authorization.RemoteUserOperationsProperties.RetryTimeoutProperties;
 import datawave.security.authorization.UserOperations;
 import datawave.user.AuthorizationsListBase;
 import datawave.webservice.result.GenericResponse;
 import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
 
-public class FederatedAuthorizationService implements UserOperations {
-    private static final Logger log = LoggerFactory.getLogger(FederatedAuthorizationService.class);
+public class MSRemoteUserOperations implements UserOperations {
+    private static final Logger log = LoggerFactory.getLogger(MSRemoteUserOperations.class);
 
     public static final String INCLUDE_REMOTE_SERVICES = "includeRemoteServices";
 
-    private FederatedAuthorizationServiceProperties federatedAuthorizationProperties;
+    private RemoteUserOperationsProperties remoteUserOperationsProperties;
     private final WebClient webClient;
     private AuthorizationsListSupplier authorizationsListSupplier;
 
-    public FederatedAuthorizationService(FederatedAuthorizationServiceProperties federatedAuthorizationProperties, WebClient.Builder webClientBuilder,
+    public MSRemoteUserOperations(RemoteUserOperationsProperties remoteUserOperationsProperties, WebClient.Builder webClientBuilder,
                     AuthorizationsListSupplier authorizationsListSupplier) {
-        this.federatedAuthorizationProperties = federatedAuthorizationProperties;
+        this.remoteUserOperationsProperties = remoteUserOperationsProperties;
         // @formatter:off
         this.webClient = webClientBuilder
-                .baseUrl(federatedAuthorizationProperties.getFederatedAuthorizationUri())
+                .baseUrl(remoteUserOperationsProperties.getAuthorizationServiceUri())
                 .exchangeStrategies(ExchangeStrategies.builder()
                         .codecs(clientCodecConfigurer -> clientCodecConfigurer
                                 .defaultCodecs()
-                                .maxInMemorySize(federatedAuthorizationProperties.getMaxBytesToBuffer()))
+                                .maxInMemorySize(remoteUserOperationsProperties.getMaxBytesToBuffer()))
                         .build())
                 .build();
         // @formatter:on
@@ -90,7 +90,7 @@ public class FederatedAuthorizationService implements UserOperations {
             ResponseEntity<AuthorizationsListBase> authorizationsListBaseResponseEntity = (ResponseEntity<AuthorizationsListBase>) getResponseEntity(
                     currentUser,
                     federate,
-                    federatedAuthorizationProperties.getListEffectiveAuthorizationsRetry(),
+                    remoteUserOperationsProperties.getListEffectiveAuthorizationsRetry(),
                     "listEffectiveAuthorizations",
                     authorizationsListSupplier.get().getClass());
             // @formatter:on
@@ -130,7 +130,7 @@ public class FederatedAuthorizationService implements UserOperations {
             ResponseEntity<GenericResponse> genericResponseEntity = (ResponseEntity<GenericResponse>)getResponseEntity(
                     currentUser,
                     federate,
-                    federatedAuthorizationProperties.getFlushCachedCredentialsRetry(),
+                    remoteUserOperationsProperties.getFlushCachedCredentialsRetry(),
                     "flushCachedCredentials",
                     GenericResponse.class);
             // @formatter:on

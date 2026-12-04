@@ -1,4 +1,4 @@
-package datawave.microservice.authorization.federation;
+package datawave.microservice.authorization.remote;
 
 import static org.springframework.beans.factory.config.ConfigurableBeanFactory.SCOPE_PROTOTYPE;
 
@@ -16,29 +16,29 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
 
-import datawave.microservice.authorization.federation.config.FederatedAuthorizationServiceProperties;
+import datawave.security.authorization.RemoteUserOperationsProperties;
 
 /**
- * This class is used to dynamically create and register FederatedAuthorizationService beans via properties.
+ * This class is used to dynamically create and register RemoteUserOperations beans via properties.
  */
-public class DynamicFederatedAuthorizationServiceBeanDefinitionRegistrar implements BeanDefinitionRegistryPostProcessor, Ordered {
+public class DynamicMSRemoteUserOperationsBeanDefinitionRegistrar implements BeanDefinitionRegistryPostProcessor, Ordered {
 
-    public static final String FEDERATED_AUTHORIZATION_SERVICE_PREFIX = "datawave.authorization.federation.services";
-    private final Map<String,FederatedAuthorizationServiceProperties> federatedAuthorizationProperties;
+    public static final String REMOTE_AUTHORIZATION_SERVICE_PREFIX = "datawave.remote.user-operations.services";
+    private final Map<String,RemoteUserOperationsProperties> remoteUserOperationsPropertiesMap;
 
-    public DynamicFederatedAuthorizationServiceBeanDefinitionRegistrar(Environment environment) {
+    public DynamicMSRemoteUserOperationsBeanDefinitionRegistrar(Environment environment) {
         // @formatter:off
-        federatedAuthorizationProperties = Binder.get(environment)
-                .bind(FEDERATED_AUTHORIZATION_SERVICE_PREFIX, Bindable.mapOf(String.class, FederatedAuthorizationServiceProperties.class))
+        remoteUserOperationsPropertiesMap = Binder.get(environment)
+                .bind(REMOTE_AUTHORIZATION_SERVICE_PREFIX, Bindable.mapOf(String.class, RemoteUserOperationsProperties.class))
                 .orElse(new HashMap<>());
         // @formatter:off
     }
 
     @Override
     public void postProcessBeanDefinitionRegistry(BeanDefinitionRegistry beanDefinitionRegistry) throws BeansException {
-        federatedAuthorizationProperties.forEach((name, props) -> {
+        remoteUserOperationsPropertiesMap.forEach((name, props) -> {
             GenericBeanDefinition beanDefinition = new GenericBeanDefinition();
-            beanDefinition.setBeanClass(FederatedAuthorizationService.class);
+            beanDefinition.setBeanClass(MSRemoteUserOperations.class);
 
             ConstructorArgumentValues constructorArgValues = new ConstructorArgumentValues();
             constructorArgValues.addGenericArgumentValue(props);

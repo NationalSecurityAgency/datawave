@@ -1,12 +1,12 @@
-package datawave.microservice.authorization.federation.config;
+package datawave.microservice.authorization.remote.config;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-@ConfigurationProperties(prefix = "datawave.authorization.federation")
-public class FederatedAuthorizationProperties {
+@ConfigurationProperties(prefix = "datawave.remote.user-operations")
+public class MSRemoteUserOperationsProperties {
     private Set<String> registeredServices = new LinkedHashSet<>();
 
     public Set<String> getRegisteredServices() {

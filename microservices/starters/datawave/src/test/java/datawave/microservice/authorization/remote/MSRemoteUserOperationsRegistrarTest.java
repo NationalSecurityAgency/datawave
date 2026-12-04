@@ -1,4 +1,4 @@
-package datawave.microservice.authorization.federation;
+package datawave.microservice.authorization.remote;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
@@ -11,17 +11,16 @@ import org.springframework.test.context.ActiveProfiles;
 
 @ActiveProfiles({"federatedAuthorizationServiceTest"})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-public class FederatedAuthorizationServiceRegistrarTest {
+public class MSRemoteUserOperationsRegistrarTest {
 
     @Autowired
     private ApplicationContext applicationContext;
 
     @Test
     public void federatedAuthorizationServiceTest() {
-        FederatedAuthorizationService federatedAuthorizationService = (FederatedAuthorizationService) applicationContext
-                        .getBean("FederatedAuthorizationService");
+        MSRemoteUserOperations msRemoteUserOperations = (MSRemoteUserOperations) applicationContext.getBean("RemoteUserOperations");
 
-        assertNotNull(federatedAuthorizationService);
+        assertNotNull(msRemoteUserOperations);
     }
 
     @SpringBootApplication(scanBasePackages = "datawave.microservice")

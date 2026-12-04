@@ -1,4 +1,4 @@
-package datawave.microservice.authorization.federation.config;
+package datawave.microservice.authorization.remote.config;
 
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.EnableCaching;
@@ -9,14 +9,14 @@ import org.springframework.core.env.Environment;
 
 import com.github.benmanes.caffeine.cache.CaffeineSpec;
 
-import datawave.microservice.authorization.federation.DynamicFederatedAuthorizationServiceBeanDefinitionRegistrar;
+import datawave.microservice.authorization.remote.DynamicMSRemoteUserOperationsBeanDefinitionRegistrar;
 
 @EnableCaching
 @Configuration
-public class FederatedAuthorizationServiceRegistrarConfiguration {
+public class MSRemoteUserOperationsRegistrarConfiguration {
     @Bean
-    public static DynamicFederatedAuthorizationServiceBeanDefinitionRegistrar federatedAuthorizationServiceBeanDefinitionRegistrar(Environment environment) {
-        return new DynamicFederatedAuthorizationServiceBeanDefinitionRegistrar(environment);
+    public static DynamicMSRemoteUserOperationsBeanDefinitionRegistrar microserviceRemoteUserOperationsBeanDefinitionRegistrar(Environment environment) {
+        return new DynamicMSRemoteUserOperationsBeanDefinitionRegistrar(environment);
     }
 
     @Bean
