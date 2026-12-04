@@ -126,7 +126,7 @@ public class HealthBeanTest {
         healthBean.updateStatus("drain", request).close();
         try (Response response = healthBean.updateStatus(status, request)) {
             assertEquals(400, response.getStatus());
-            assertEquals("Status must be ready, healthy, or drain.", ((GenericResponse<?>) response.getEntity()).getResult());
+            assertEquals("Status must be one of: drain, healthy, ready", ((GenericResponse<?>) response.getEntity()).getResult());
         }
         when(tableCache.isAvailable()).thenReturn(true);
         try (Response response = healthBean.health()) {
