@@ -610,7 +610,7 @@ public class Document extends AttributeBag<Document> implements Serializable {
             // Get an instance of the concrete Attribute
             Attribute<?> attr;
             try {
-                attr = (Attribute<?>) clz.getDeclaredConstructor().newInstance();
+                attr = (Attribute<?>) SerializationConstructors.constructor(clz).newInstance();
             } catch (InstantiationException | IllegalAccessException | NoSuchMethodException | InvocationTargetException e) {
                 throw new IOException(e);
             }
@@ -868,7 +868,7 @@ public class Document extends AttributeBag<Document> implements Serializable {
         if (Attribute.class.isAssignableFrom(clz)) {
             // Get an instance of the concrete Attribute
             try {
-                attr = (Attribute<?>) clz.getDeclaredConstructor().newInstance();
+                attr = (Attribute<?>) SerializationConstructors.constructor(clz).newInstance();
             } catch (InstantiationException | IllegalAccessException | NoSuchMethodException | InvocationTargetException e) {
                 throw new RuntimeException(e);
             }
