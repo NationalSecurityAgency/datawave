@@ -2,6 +2,7 @@ package datawave.query.attributes;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import datawave.query.common.grouping.GroupingAttribute;
@@ -16,26 +17,34 @@ public class DatawaveAttributeIndex {
     }
 
     private static final Map<String,Integer> classNameIndex = new HashMap<>();
+    private static final Map<Integer,Supplier<Attribute<?>>> attributeFactories = new HashMap<>();
     static {
-        classNameIndex.put(AttributeBag.class.getTypeName(), 1);
-        classNameIndex.put(Attributes.class.getTypeName(), 2);
-        classNameIndex.put(Cardinality.class.getTypeName(), 3);
-        classNameIndex.put(Content.class.getTypeName(), 4);
-        classNameIndex.put(DiacriticContent.class.getTypeName(), 5);
+        register(1, AttributeBag.class, null);
+        register(2, Attributes.class, Attributes::new);
+        register(3, Cardinality.class, null);
+        register(4, Content.class, Content::new);
+        register(5, DiacriticContent.class, null);
         // skip Document
-        classNameIndex.put(DocumentKey.class.getTypeName(), 6);
-        classNameIndex.put(GeoPoint.class.getTypeName(), 7);
-        classNameIndex.put(Geometry.class.getTypeName(), 8);
-        classNameIndex.put(GroupingAttribute.class.getTypeName(), 9);
-        classNameIndex.put(IpAddress.class.getTypeName(), 10);
-        classNameIndex.put(Latitude.class.getTypeName(), 11);
-        classNameIndex.put(Longitude.class.getTypeName(), 12);
-        classNameIndex.put(Metadata.class.getTypeName(), 13);
-        classNameIndex.put(Numeric.class.getTypeName(), 14);
-        classNameIndex.put(PreNormalizedAttribute.class.getTypeName(), 15);
-        classNameIndex.put(TimingMetadata.class.getTypeName(), 16);
-        classNameIndex.put(TypeAttribute.class.getTypeName(), 17);
-        classNameIndex.put(WaitWindowExceededMetadata.class.getTypeName(), 18);
+        register(6, DocumentKey.class, DocumentKey::new);
+        register(7, GeoPoint.class, null);
+        register(8, Geometry.class, null);
+        register(9, GroupingAttribute.class, null);
+        register(10, IpAddress.class, null);
+        register(11, Latitude.class, null);
+        register(12, Longitude.class, null);
+        register(13, Metadata.class, null);
+        register(14, Numeric.class, Numeric::new);
+        register(15, PreNormalizedAttribute.class, PreNormalizedAttribute::new);
+        register(16, TimingMetadata.class, null);
+        register(17, TypeAttribute.class, TypeAttribute::new);
+        register(18, WaitWindowExceededMetadata.class, null);
+    }
+
+    private static void register(int index, Class<?> type, Supplier<Attribute<?>> factory) {
+        classNameIndex.put(type.getTypeName(), index);
+        if (factory != null) {
+            attributeFactories.put(index, factory);
+        }
     }
 
     private static final Map<Integer,String> indexToClassName;
@@ -63,5 +72,17 @@ public class DatawaveAttributeIndex {
      */
     public static String getAttributeClassName(int index) {
         return indexToClassName.get(index);
+    }
+
+    /**
+     * Construct a registered built-in value, or return null so the reader can use its existing class-name fallback.
+     *
+     * @param index
+     *            the existing wire index
+     * @return a new instance, or null when no direct factory is registered
+     */
+    public static Attribute<?> createAttribute(int index) {
+        Supplier<Attribute<?>> factory = attributeFactories.get(index);
+        return factory == null ? null : factory.get();
     }
 }
