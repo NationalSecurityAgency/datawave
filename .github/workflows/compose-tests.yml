@@ -165,6 +165,8 @@ jobs:
       # Ahead of the query tests, which pass whether or not the shard table is split.
       - name: Docker Compose Verify Shard Splits
         run: ./docker/scripts/verifySplits.sh
+      - name: Docker Compose Verify Aggregator Options
+        run: ./docker/scripts/verifyAggregators.sh
       - name: Docker Compose Microservice Query Integration Tests
         run: |
           cd docker/scripts
