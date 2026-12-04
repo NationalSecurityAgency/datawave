@@ -61,6 +61,8 @@ public class HealthBean {
     private static final Logger LOG = LoggerFactory.getLogger(HealthBean.class);
     private static final OperatingSystemMXBean OPERATING_SYSTEM_MX_BEAN = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
 
+    private static final String LOOPBACK_ADDRESS = "127.0.0.1";
+
     private static boolean shutdownInProgress = false;
     private static String status = "ready";
     private static volatile String lastHealthMsg = null;
@@ -102,17 +104,28 @@ public class HealthBean {
         health.connectionUsagePercent = accumuloConnectionFactoryBean.getConnectionUsagePercent();
         if (!tableCache.isAvailable()) {
             health.details = "Accumulo table cache is not ready yet";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else if (health.connectionUsagePercent >= maxUsedPercent) {
             health.details = health.connectionUsagePercent + " of connections used [>= max of " + maxUsedPercent + " allowed]";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else if (shutdownInProgress) {
             health.details = "Shutdown in progress -- no new query connections allowed.";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else {
             health.details = "System healthy";
             return logHealth(Response.ok().entity(health).build());
         }
+    }
+
+    /**
+     * Build a {@link Status#SERVICE_UNAVAILABLE} response. A server that cannot take new queries should not report itself as ready, so a "ready" status is
+     * reported as "drain" instead. Any other status set through {@link #updateStatus(String, HttpServletRequest)} is left as is.
+     */
+    private Response unavailable(ServerHealth health) {
+        if ("ready".equals(health.status)) {
+            health.status = "drain";
+        }
+        return Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build();
     }
 
     /**
@@ -147,7 +160,7 @@ public class HealthBean {
         response.setResult(status);
 
         // We're only allowed to call updateStatus from the loopback interface, when a shutdown is not in progress.
-        if (!"127.0.0.1".equals(request.getRemoteAddr())) {
+        if (!LOOPBACK_ADDRESS.equals(request.getRemoteAddr())) {
             LOG.error("Status update to {} requested from {}. Denying access since the request was not from localhost.", newStatus, request.getRemoteAddr());
             response.setResult("status update calls must be made on the local host.");
             return Response.status(Status.FORBIDDEN).entity(response).build();
@@ -183,7 +196,7 @@ public class HealthBean {
     public Response waitForQueryCompletion(@QueryParam("timeoutMinutes") @DefaultValue("75") int timeoutMinutes, @Context HttpServletRequest request) {
         GenericResponse<String> response = new GenericResponse<>();
         // We're only allowed to call shutdown from the loopback interface.
-        if (!"127.0.0.1".equals(request.getRemoteAddr())) {
+        if (!LOOPBACK_ADDRESS.equals(request.getRemoteAddr())) {
             LOG.error("Shutdown requested from {}. Denying access since the request was not from localhost.", request.getRemoteAddr());
             response.setResult("Shutdown calls must be made on the local host.");
             return Response.status(Status.FORBIDDEN).entity(response).build();
@@ -225,7 +238,7 @@ public class HealthBean {
             mBeanServer.invoke(objectName, "shutdown", new Object[] {false, 0, 0},
                             new String[] {boolean.class.getName(), int.class.getName(), int.class.getName()});
         } catch (MalformedObjectNameException | ReflectionException | InstanceNotFoundException | MBeanException e) {
-            LOG.warn("Error shutting down: {}", e);
+            LOG.warn("Error shutting down:", e);
         }
 
         return Response.ok().entity(response).build();
