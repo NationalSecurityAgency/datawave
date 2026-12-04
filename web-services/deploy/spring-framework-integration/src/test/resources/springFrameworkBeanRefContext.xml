@@ -9,15 +9,27 @@
         <constructor-arg>
             <list>
                 <value>classpath*:datawave/configuration/spring/CDIBeanPostProcessor.xml</value>
-                <value>classpath*:NoOpMarkingFunctionsContext.xml</value>
+                <value>classpath*:MarkingFunctionsContext.xml</value>
                 <value>classpath*:MetadataHelperContext.xml</value>
-                <value>classpath*:CacheContext.xml</value>
-                <value>classpath*:datawave/security/PrincipalFactory.xml</value>
+                <value>classpath*:datawave/annotation/AnnotationManagerFactory.xml</value>
+                <value>classpath*:datawave/metadata/MetadataHelperContext.xml</value>
+                <value>classpath*:datawave/modification/ModificationServices.xml</value>
+                <value>classpath*:datawave/query/CachedResults.xml</value>
+                <value>classpath*:datawave/query/EdgeQueryLogicFactory.xml</value>
+                <value>classpath*:datawave/query/KeywordExtractionQueryLogicFactory.xml</value>
                 <value>classpath*:datawave/query/QueryExpiration.xml</value>
-                <value>classpath*:datawave/query/*QueryLogicFactory.xml</value>
                 <value>classpath*:datawave/query/QueryLimiterFactory.xml</value>
-                <value>classpath*:datawave/query/CachedResults*.xml</value>
-                <value>classpath*:datawave/mapreduce/MapReduceJobs.xml</value>
+                <value>classpath*:datawave/query/QueryLogicFactory.xml</value>
+                <value>classpath*:datawave/query/QueryMetricsWriter.xml</value>
+                <value>classpath*:datawave/query/SSDeepQueryLogicFactory.xml</value>
+                <value>classpath*:datawave/query/ZookeeperFactory.xml</value>
+                <value>classpath*:datawave/security/SecurityProducer.xml</value>
+                <value>classpath*:datawave/security/TestDatawaveUserServiceConfiguration.xml</value>
+                <value>classpath*:datawave/AccumuloConnectionFactory.xml</value>
+                <value>classpath*:datawave/DropwizardMetrics.xml</value>
+                <value>classpath*:datawave/RemoteServices.xml</value>
+                <value>classpath*:org/apache/accumulo/operations/LookupBean.xml</value>
+                <value>classpath*:CacheContext.xml</value>
             </list>
         </constructor-arg>
     </bean>

@@ -58,10 +58,9 @@ public class CachedResultsCleanupBean {
     @Resource(lookup = "java:jboss/datasources/CachedResultsDS")
     private DataSource ds;
 
-    // reference "datawave/query/CachedResultsCleanup.xml"
     @Inject
     @SpringBean(refreshable = true)
-    protected CachedResultsCleanupConfiguration cachedResultsCleanupConfiguration;
+    protected CachedResultsCleanupProperties cachedResultsCleanupProperties;
 
     private RowSetFactory rowSetProvider;
 
@@ -86,7 +85,7 @@ public class CachedResultsCleanupBean {
                 throw new RuntimeException("Unable to determine schema from connection");
             try (Statement s = con.createStatement();
                             ResultSet rs = s.executeQuery(GET_TABLES_TO_REMOVE.replace("?", schema).replace("XYZ",
-                                            Integer.toString(cachedResultsCleanupConfiguration.getDaysToLive())))) {
+                                            Integer.toString(cachedResultsCleanupProperties.getDaysToLive())))) {
                 while (rs.next()) {
                     String objectName = CachedResultsQueryParameters.validate(rs.getString(1));
                     // Drop the table

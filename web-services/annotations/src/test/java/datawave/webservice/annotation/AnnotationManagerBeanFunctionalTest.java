@@ -132,14 +132,15 @@ public class AnnotationManagerBeanFunctionalTest {
     private static final ResponseObjectFactory responseObjectFactory = new DefaultResponseObjectFactory();
 
     @Inject
-    @SpringBean(name = "AnnotationManagerConfig")
-    protected AnnotationManagerConfig annotationManagerConfig;
+    @SpringBean(name = "AnnotationManagerProperties")
+    protected AnnotationManagerProperties annotationManagerProperties;
 
     protected AnnotationManager annotationManager;
     protected DatawavePrincipal defaultPrincipal;
 
     @Deployment
     public static JavaArchive createDeployment() {
+        System.setProperty("datawave.configuration.spring.use-bootstrap-context", "false");
         System.setProperty("cdi.bean.context", "annotationBeanRefContext.xml");
 
         //@formatter:off
@@ -313,7 +314,7 @@ public class AnnotationManagerBeanFunctionalTest {
         setField(annotationManager, "ctx", ctx);
         setField(annotationManager, "connectionFactory", connectionFactory);
         setField(annotationManager, "accumuloConnectionRequestBean", accumuloConnectionRequestBean);
-        setField(annotationManager, "config", annotationManagerConfig);
+        setField(annotationManager, "annotationManagerProperties", annotationManagerProperties);
         setField(annotationManager, "responseObjectFactory", responseObjectFactory);
         setField(annotationManager, "annotationFederatedReadExecutor", federatedReadExecutor);
 
@@ -680,7 +681,7 @@ public class AnnotationManagerBeanFunctionalTest {
     @Test
     public void testGetAnnotationInternalIdDisabled() {
         AnnotationManagerBean bean = (AnnotationManagerBean) annotationManager;
-        AnnotationManagerConfig config = bean.getConfig();
+        AnnotationManagerProperties config = bean.getAnnotationManagerProperties();
         config.setEnableInternalIdLookup(false);
 
         Annotation testAnnotation = generateTestAnnotation();

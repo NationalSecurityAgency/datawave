@@ -26,7 +26,7 @@
         </property>
     </bean>
     
-    <bean id="AnnotationManagerConfig" scope="prototype"  class="datawave.webservice.annotation.AnnotationManagerConfig">
+    <bean id="AnnotationManagerProperties" scope="prototype"  class="datawave.webservice.annotation.AnnotationManagerProperties">
         <property name="annotationConfig" ref="AnnotationConfig"/>
         <property name="connPoolName" value="WAREHOUSE" />
         <property name="enableInternalIdLookup" value="true" />
@@ -42,8 +42,8 @@
                 <property name="connPoolName" value="UUID" />
             </bean>
         </property>
-        <property name="lookupUUIDServiceConfig">
-            <bean class="datawave.webservice.annotation.LookupUUIDServiceConfig"/>
+        <property name="lookupUUIDServiceProperties">
+            <bean class="datawave.webservice.annotation.LookupUUIDServiceProperties"/>
         </property>
     </bean>
 </beans>

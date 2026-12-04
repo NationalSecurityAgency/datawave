@@ -77,6 +77,19 @@ public class SpringCDIExtension implements Extension {
     @SuppressWarnings("unused")
     void beforeBeanDiscovery(@Observes BeforeBeanDiscovery bbd, BeanManager bm) {}
 
+    public static ClassPathXmlApplicationContext createApplicationContext() {
+        ClassPathXmlApplicationContext springContext;
+        String cdiSpringConfigs = System.getProperty("cdi.spring.configs");
+        if (cdiSpringConfigs != null) {
+            springContext = new ClassPathXmlApplicationContext(cdiSpringConfigs.split(","));
+        } else {
+            String beanRefContext = System.getProperty("cdi.bean.context", "beanRefContext.xml");
+            ClassPathXmlApplicationContext bootstrap = new ClassPathXmlApplicationContext("classpath*:" + beanRefContext);
+            springContext = bootstrap.getBean(ClassPathXmlApplicationContext.class);
+        }
+        return springContext;
+    }
+
     @SuppressWarnings("unused")
     void afterBeanDiscovery(@Observes AfterBeanDiscovery abd, BeanManager bm) {
         log.trace("afterBeanDiscovery({},{})", abd, bm);
@@ -86,14 +99,8 @@ public class SpringCDIExtension implements Extension {
         // are created as part of context initialization.
         BeanProvider.initializeBeanProvider(bm);
 
-        String cdiSpringConfigs = System.getProperty("cdi.spring.configs");
-        if (cdiSpringConfigs != null) {
-            springContext = new ClassPathXmlApplicationContext(cdiSpringConfigs.split(","));
-        } else {
-            String beanRefContext = System.getProperty("cdi.bean.context", "beanRefContext.xml");
-            ClassPathXmlApplicationContext bootstrap = new ClassPathXmlApplicationContext("classpath*:" + beanRefContext);
-            springContext = bootstrap.getBean(ClassPathXmlApplicationContext.class);
-        }
+        springContext = createApplicationContext();
+
         synchronized (springBeans) {
             log.trace("Setting application context on all SpringCDIBean instances.");
             for (SpringCDIBean sb : springBeans.values()) {

@@ -75,11 +75,11 @@ public class AnnotationManagerBeanTest {
         AnnotationConfig annotationConfig = new AnnotationConfig();
         annotationConfig.setMaskSourceMetadata(maskList);
 
-        AnnotationManagerConfig config = new AnnotationManagerConfig();
-        config.setAnnotationConfig(annotationConfig);
+        AnnotationManagerProperties annotationManagerProperties = new AnnotationManagerProperties();
+        annotationManagerProperties.setAnnotationConfig(annotationConfig);
 
         AnnotationManagerBean bean = new AnnotationManagerBean();
-        setField(bean, "config", config);
+        setField(bean, "annotationManagerProperties", annotationManagerProperties);
         return bean;
     }
 

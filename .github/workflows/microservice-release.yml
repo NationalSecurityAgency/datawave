@@ -16,7 +16,6 @@ on:
           - microservices/starters/metadata
           - microservices/starters/query
           - microservices/starters/query-metric
-          - microservices/configcheck
           - microservices/microservice-parent
           - microservices/microservice-service-parent
           - microservices/services/accumulo/api

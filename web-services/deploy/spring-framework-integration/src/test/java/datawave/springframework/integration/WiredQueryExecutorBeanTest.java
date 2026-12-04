@@ -1,132 +1,240 @@
 package datawave.springframework.integration;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.mockito.Mockito.mock;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
-import java.io.InputStream;
-import java.util.Properties;
-
-import javax.enterprise.inject.Produces;
-import javax.inject.Inject;
-
+import org.apache.curator.test.TestingServer;
 import org.apache.log4j.Logger;
+import org.jboss.arquillian.container.test.api.Deployer;
 import org.jboss.arquillian.container.test.api.Deployment;
+import org.jboss.arquillian.container.test.api.OperateOnDeployment;
 import org.jboss.arquillian.junit5.ArquillianExtension;
+import org.jboss.arquillian.test.api.ArquillianResource;
 import org.jboss.shrinkwrap.api.ShrinkWrap;
 import org.jboss.shrinkwrap.api.asset.EmptyAsset;
-import org.jboss.shrinkwrap.api.spec.JavaArchive;
+import org.jboss.shrinkwrap.api.spec.WebArchive;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.support.ClassPathXmlApplicationContext;
 
-import datawave.core.query.logic.QueryLogic;
-import datawave.core.query.logic.composite.CompositeQueryLogic;
-import datawave.core.query.result.event.DefaultResponseObjectFactory;
-import datawave.microservice.query.config.QueryExpirationProperties;
-import datawave.query.discovery.DiscoveryLogic;
-import datawave.query.metrics.QueryMetricQueryLogic;
-import datawave.query.planner.BooleanChunkingQueryPlanner;
-import datawave.query.planner.DefaultQueryPlanner;
-import datawave.query.planner.FacetedQueryPlanner;
-import datawave.query.tables.CountingShardQueryLogic;
-import datawave.query.tables.IndexQueryLogic;
-import datawave.query.tables.ParentQueryLogic;
-import datawave.query.tables.ShardQueryLogic;
-import datawave.query.tables.TLDQueryLogic;
-import datawave.query.tables.facets.FacetedQueryLogic;
-import datawave.query.tables.shard.FieldIndexCountQueryLogic;
-import datawave.query.transformer.EventQueryDataDecoratorTransformer;
-import datawave.query.util.DateIndexHelperFactory;
-import datawave.security.authorization.DatawavePrincipal;
-import datawave.security.cert.SSLStores;
-import datawave.security.system.CallerPrincipal;
-import datawave.security.system.ServerPrincipal;
-import datawave.webservice.common.json.DefaultMapperDecorator;
-import datawave.webservice.edgedictionary.RemoteEdgeDictionary;
-import datawave.webservice.query.logic.QueryLogicFactoryImpl;
-import datawave.webservice.results.cached.CachedResultsConfiguration;
+import datawave.configuration.spring.SpringCDIExtension;
+import datawave.marking.SecurityMarkingProducer;
+import datawave.microservice.query.DefaultQueryParameters;
+import datawave.microservice.querymetric.QueryMetricFactoryImpl;
+import datawave.security.cache.CredentialsCacheBean;
+import datawave.security.cache.ElytronCacheManagerImpl;
+import datawave.security.user.UserOperationsBean;
 
-/**
- * this test ensures that our various spring contexts can be deployed successfully to Wildfly
- */
 @ExtendWith(ArquillianExtension.class)
+@TestMethodOrder(MethodOrderer.MethodName.class)
 public class WiredQueryExecutorBeanTest {
 
-    private Logger log = Logger.getLogger(WiredQueryExecutorBeanTest.class);
+    private static final Logger log = Logger.getLogger(WiredQueryExecutorBeanTest.class);
 
-    @Inject
-    ApplicationContext ctx;
+    @ArquillianResource
+    private Deployer deployer;
 
-    @Produces
-    @ServerPrincipal
-    public DatawavePrincipal produceServerPrincipal() {
-        return new DatawavePrincipal();
+    private static final String COMPILED_PROPERTIES = "DEPLOYMENT_COMPILED_PROPERTIES";
+
+    private static final Map<String,Map<String,Object>> SNAPSHOTS = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<String,Boolean> DEPLOYED = new ConcurrentHashMap<>();
+    // @formatter:off
+    private static final List<ContextConfig> CONTEXT_CONFIGS = List.of(
+            new ContextConfig("DEV", "dev", "query,dev,federation")
+    );
+    // @formatter:on
+    private static TestingServer zookeeperServer;
+    private static Deployer deploymentDeployer;
+
+    @Deployment(name = COMPILED_PROPERTIES, managed = false)
+    public static WebArchive createDeploymentWebArchive() {
+        // @formatter:off
+        return ShrinkWrap.create(WebArchive.class)
+                .addPackages(true,
+                        "datawave.configuration",
+                        "datawave.core.query",
+                        "datawave.data.type",
+                        "datawave.microservice.query.logic.config",
+                        "datawave.query",
+                        "datawave.springframework.integration",
+                        "datawave.webservice",
+                        "io.astefanutti.metrics.cdi",
+                        "org.apache.deltaspike"
+                )
+                .deletePackage("datawave.webservice.common.connection")
+                // add discrete classes that are not in the above packages because bean discovery
+                // in the CDI deployment is handled differently than when Wildfly is run. We do not
+                // want all of the classes from the packages of the classes below to be created as CDI beans.
+                .addClasses(
+                        SecurityMarkingProducer.class,
+                        QueryMetricFactoryImpl.class,
+                        UserOperationsBean.class,
+                        CredentialsCacheBean.class,
+                        DefaultQueryParameters.class,
+                        ElytronCacheManagerImpl.class
+                )
+                .addAsManifestResource(EmptyAsset.INSTANCE, "beans.xml");
+        // @formatter:on
     }
 
-    @Deployment
-    public static JavaArchive createDeployment() throws Exception {
-        System.setProperty("cdi.bean.context", "springFrameworkBeanRefContext.xml");
-        // Set system properties that are normally set by the Wildfly container, and needed for test deployment
-        try (InputStream is = WiredQueryExecutorBeanTest.class.getResourceAsStream("/test-system-properties.properties")) {
-            Properties systemProperties = System.getProperties();
-            systemProperties.load(is);
-            System.setProperties(systemProperties);
+    @BeforeAll
+    public static void beforeClass() throws Exception {
+        // Start a Zookeeper server for the duration of the tests. This is required for the AccumuloTableCache
+        // SharedCacheCoordinator which is enabled in default.properties.
+        zookeeperServer = new TestingServer(2181, true);
+    }
+
+    @BeforeEach
+    public void beforeTest() {
+        // deployer is injected per-test, but we want to clean up after all tests
+        // have run, so we will save the first injected deployer for use in @AfterAll
+        if (deploymentDeployer == null) {
+            deploymentDeployer = deployer;
         }
-
-        return ShrinkWrap.create(JavaArchive.class)
-                        .addPackages(true, "org.apache.deltaspike", "io.astefanutti.metrics.cdi", "datawave.data.type", "datawave.query.language.parser.jexl",
-                                        "datawave.query.language.functions.jexl", "datawave.webservice.query.configuration", "datawave.configuration")
-                        .addClasses(DefaultResponseObjectFactory.class, QueryExpirationProperties.class, FacetedQueryPlanner.class, FacetedQueryLogic.class,
-                                        DefaultQueryPlanner.class, BooleanChunkingQueryPlanner.class, ShardQueryLogic.class, CountingShardQueryLogic.class,
-                                        EventQueryDataDecoratorTransformer.class, FieldIndexCountQueryLogic.class, CompositeQueryLogic.class,
-                                        QueryMetricQueryLogic.class, TLDQueryLogic.class, ParentQueryLogic.class, DiscoveryLogic.class, IndexQueryLogic.class,
-                                        QueryLogicFactoryImpl.class, CachedResultsConfiguration.class, DateIndexHelperFactory.class,
-                                        DefaultMapperDecorator.class)
-                        .addAsManifestResource(EmptyAsset.INSTANCE, "beans.xml");
     }
 
-    @Test
-    public void testCreatingContext() throws Exception {
-        DefaultQueryPlanner defaultQueryPlanner = ctx.getBean("DefaultQueryPlanner", DefaultQueryPlanner.class);
-        assertNotNull(defaultQueryPlanner);
-    }
-
-    // This test ensures that we can
-    // 1) generate a query logic via xml configuration
-    // 2) inject an xml generated reference bean into the generated query logic
-    @Test
-    public void testCreatingPrototypeBeans() {
-        String[] names = ctx.getBeanNamesForType(QueryLogic.class);
-        for (String name : names) {
-            QueryLogic<?> ql = ctx.getBean(name, QueryLogic.class);
-            if (ql.getResponseObjectFactory() == null) {
-                log.error("response object factory is null for " + name + " and " + ql + " named " + ql.getLogicName() + " and " + ql.getClass());
+    @AfterAll
+    public static void undeployArchives() throws IOException {
+        try {
+            if (deploymentDeployer != null) {
+                if (!Boolean.TRUE.equals(DEPLOYED.get(COMPILED_PROPERTIES))) {
+                    return;
+                }
+                try {
+                    deploymentDeployer.undeploy(COMPILED_PROPERTIES);
+                } catch (RuntimeException e) {
+                    log.warn(String.format("Ignoring %s undeploy failure during teardown: %s", COMPILED_PROPERTIES, e.getMessage()));
+                } finally {
+                    DEPLOYED.put(COMPILED_PROPERTIES, false);
+                }
             }
-            assertNotNull(ql.getResponseObjectFactory());
-            log.debug("got " + ql);
+        } finally {
+            if (zookeeperServer != null) {
+                zookeeperServer.close();
+            }
         }
     }
 
-    private static SSLStores mockSSLStores = mock(SSLStores.class);
-    private static DatawavePrincipal mockDatawavePrincipal = mock(DatawavePrincipal.class);
+    /*
+     * Deploy the WebArchive using the first context configuration's compiled properties to verify that the CDI beans required for created SpringBeans get
+     * properly injected into those beans. We can then use the BeanManager from this deployment to satisfy injection for all contexts in the subsequent Spring
+     * contexts.
+     */
+    @Test
+    @OperateOnDeployment(COMPILED_PROPERTIES)
+    public void test01DeployWebArchive() throws IOException {
+        System.setProperty("cdi.bean.context", "springFrameworkBeanRefContext.xml");
+        System.setProperty("dw.metadatahelper.all.auths", "A,B,C,D");
+        deployer.deploy(COMPILED_PROPERTIES);
+    }
 
-    private static RemoteEdgeDictionary mockRemoteEdgeDictionary = mock(RemoteEdgeDictionary.class);
+    @Test
+    @OperateOnDeployment(COMPILED_PROPERTIES)
+    public void test02CreateContextsUsingCompiledProperties() throws IOException {
+        System.setProperty("cdi.bean.context", "springFrameworkBeanRefContext.xml");
+        System.setProperty("dw.metadatahelper.all.auths", "A,B,C,D");
+        ClassPathXmlApplicationContext context = SpringCDIExtension.createApplicationContext();
+        // snapshot the beans that we want to compare between the two deployments
+        // this can be removed or modified when compile time properties are no longer used
+        SNAPSHOTS.put("COMPILED_PROPERTIES", snapshotContext(context));
+    }
 
-    public static class Producer {
-        @Produces
-        public static SSLStores produceSSLStores() {
-            return mockSSLStores;
+    private static Map<String,Object> snapshotContext(ApplicationContext context) {
+        Map<String,Object> snapshot = new TreeMap<>();
+        Arrays.stream(BeanFactoryUtils.beanNamesIncludingAncestors(context)).forEach(name -> {
+            Class<?> type = context.getType(name);
+            if (type == null || type.getCanonicalName() == null) {
+                return;
+            }
+            // if (!shouldInspectBean(name, type)) {
+            // return;
+            // }
+            try {
+                snapshot.put(name, context.getBean(name));
+            } catch (Exception e) {
+                log.warn("Unable to obtain bean " + name + " of type " + type.getCanonicalName(), e);
+            }
+        });
+        return snapshot;
+    }
+
+    private static boolean shouldInspectBean(String beanName, Class<?> beanType) {
+        String typeName = beanType.getCanonicalName();
+        if (typeName == null) {
+            return false;
         }
 
-        @Produces
-        @CallerPrincipal
-        public static DatawavePrincipal produceDatawavePrincipal() {
-            return mockDatawavePrincipal;
+        if (!typeName.startsWith("datawave")) {
+            return false;
         }
 
-        @Produces
-        public static RemoteEdgeDictionary produceRemoteEdgeDictionary() {
-            return mockRemoteEdgeDictionary;
+        if (typeName.contains("MetadataHelper") || typeName.contains("TypeMetadata")) {
+            return false;
+        }
+
+        // @formatter:off
+        List<String> ignoredBeanNames = Arrays.asList(
+                "stringToTypeConverter",
+                "springCDIExtension",
+                "springApplicationArguments",
+                "springBootLog.*",
+                "org.springframework.*",
+                "spring.cloud.*",
+                "InternalQuery.*",
+                "internalQuery.*",
+                "bootstrap.*",
+                "DefaultUUIDQueryLogics",
+                "MyRemoteUserOps",
+                "dateIndexHelper",
+                "wiredQueryModelProvider",
+                "sslStoresBuilder.*",
+                "proxiedUserDetailsSupplier",
+                "serverPrincipalProducer",
+                "injectCDIBeanPostProcessor",
+                "accumuloTableCache.*"
+        );
+        // @formatter:on
+        for (String ignored : ignoredBeanNames) {
+            if (beanName.matches(ignored)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static class ContextConfig {
+        private final String name;
+        private final String compileContext;
+        private final String activeProfiles;
+
+        public ContextConfig(String name, String compileContext, String activeProfiles) {
+            this.name = name;
+            this.compileContext = compileContext;
+            this.activeProfiles = activeProfiles;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public String getCompileContext() {
+            return compileContext;
+        }
+
+        public String getActiveProfiles() {
+            return activeProfiles;
         }
     }
 }

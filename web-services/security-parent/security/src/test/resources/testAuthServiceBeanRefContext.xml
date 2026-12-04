@@ -10,6 +10,7 @@
             <list>
                 <value>classpath*:datawave/configuration/spring/CDIBeanPostProcessor.xml</value>
                 <value>classpath*:TestAuthServiceTestUsers.xml</value>
+                <value>classpath*:TestRemoteServices.xml</value>
             </list>
         </constructor-arg>
     </bean>

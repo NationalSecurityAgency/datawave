@@ -15,6 +15,7 @@
         <module>common-util</module>
         <module>common</module>
         <module>query</module>
+        <module>spring</module>
         <module>client</module>
         <module>cached-results</module>
         <module>metrics</module>
@@ -44,6 +45,9 @@
         <version.commons-digester>3.2</version.commons-digester>
         <version.commons-lang3>3.20.0</version.commons-lang3>
         <version.commons-net>3.9.0</version.commons-net>
+        <version.datawave.starter>4.0.13</version.datawave.starter>
+        <version.datawave.starter-metadata>3.0.7</version.datawave.starter-metadata>
+        <version.datawave.starter-query>1.0.15-SNAPSHOT</version.datawave.starter-query>
         <version.dnsjava>3.6.3</version.dnsjava>
         <version.geronimo-activation>1.1</version.geronimo-activation>
         <version.geronimo-stax>1.0.1</version.geronimo-stax>
@@ -129,8 +133,29 @@
                 <version>${project.version}</version>
             </dependency>
             <dependency>
+                <groupId>gov.nsa.datawave</groupId>
+                <artifactId>datawave-query-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
                 <groupId>gov.nsa.datawave.core</groupId>
                 <artifactId>datawave-core-annotation</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>gov.nsa.datawave.webservices</groupId>
+                <artifactId>datawave-ws-common-util</artifactId>
+                <version>${project.version}</version>
+                <exclusions>
+                    <exclusion>
+                        <groupId>gov.nsa.datawave.core</groupId>
+                        <artifactId>datawave-core-common-util</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+            <dependency>
+                <groupId>gov.nsa.datawave.webservices</groupId>
+                <artifactId>datawave-ws-spring</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
