@@ -196,7 +196,7 @@ public class TypeAttribute<T extends Comparable<T>> extends Attribute<TypeAttrib
     private void setDatawaveType(String datawaveTypeString)
                     throws InstantiationException, IllegalAccessException, ClassNotFoundException, NoSuchMethodException, InvocationTargetException {
         Class<?> clazz = classCache.get().get(datawaveTypeString);
-        Constructor<Type<T>> constructor = (Constructor<Type<T>>) clazz.getDeclaredConstructor();
+        Constructor<Type<T>> constructor = (Constructor<Type<T>>) SerializationConstructors.constructor(clazz);
         this.datawaveType = constructor.newInstance();
     }
 
