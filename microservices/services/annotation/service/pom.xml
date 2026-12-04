@@ -40,7 +40,7 @@
         <version.protobuf-java>3.16.3</version.protobuf-java>
         <version.protostuff>1.7.4</version.protostuff>
         <version.rabbitmq-http-client>5.7.0</version.rabbitmq-http-client>
-        <version.swagger>2.2.42</version.swagger>
+        <version.swagger>2.2.55</version.swagger>
         <version.zookeeper>3.8.4</version.zookeeper>
     </properties>
     <dependencyManagement>

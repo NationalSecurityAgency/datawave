@@ -43,7 +43,7 @@
         <version.jakarta>3.0.1</version.jakarta>
         <version.jaxb-api>3.0.1</version.jaxb-api>
         <version.protobuf-java>3.25.5</version.protobuf-java>
-        <version.swagger>2.2.42</version.swagger>
+        <version.swagger>2.2.55</version.swagger>
         <version.webjars.bootstrap>5.3.8</version.webjars.bootstrap>
         <version.webjars.jquery>3.7.1</version.webjars.jquery>
         <version.webjars.leaflet>1.8.0</version.webjars.leaflet>
