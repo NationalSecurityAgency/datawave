@@ -18,7 +18,7 @@ Information about active queries is tracked and managed in Zookeeper where the f
 
 ## Configuration
 
-The `QueryLimiterImpl` bean requires the following beans to be configured. See [QueryLimiterFactory.xml](../../../../../../../../deploy/configuration/src/main/resources/datawave/query/QueryLimiterFactory.xml) and [ZookeeperFactory.xml](../../../../../../../../deploy/configuration/src/main/resources/datawave/query/ZookeeperFactory.xml) for example configurations.
+The `QueryLimiterImpl` bean requires the following beans to be configured. See [QueryLimiterFactory.xml](../../../../../../../../deploy/configuration/src/main/resources/datawave/query/QueryLimiterFactory.xml) and [ZookeeperFactory.xml](../../../../../../../../deploy/configuration/src/main/resources/datawave-new/query/ZookeeperFactory.xml) for example configurations.
 - A [ZkClientBuilder](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/ZkClientBuilder.java) instance with the bean id `defaultZkClientBuilder`. This configures the Zookeeper client that will be used for Zookeeper operations.
 - A single [QueryLimitConfiguration](QueryLimitConfiguration.java) instance. This contains the configured limits used by the `QueryLimiter` instance.
 - A [QueryLimiterImplConfiguration](QueryLimiterImplConfiguration.java) bean named `queryLimiterConfig`, referencing the client builder and limit configuration. The heartbeat cache is created internally.

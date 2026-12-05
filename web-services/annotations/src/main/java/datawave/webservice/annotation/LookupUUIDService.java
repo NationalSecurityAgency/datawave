@@ -31,7 +31,7 @@ public class LookupUUIDService {
 
     private static final Logger log = LoggerFactory.getLogger(LookupUUIDService.class);
 
-    private final LookupUUIDServiceConfig config;
+    private final LookupUUIDServiceProperties lookupUUIDServiceProperties;
     private final AccumuloClient client;
     private final ResponseObjectFactory responseObjectFactory;
     private final ShardQueryLogic lookupUUIDQueryLogic;
@@ -39,7 +39,7 @@ public class LookupUUIDService {
 
     /**
      *
-     * @param config
+     * @param lookupUUIDServiceProperties
      *            the configuration
      * @param client
      *            an accumulo client to use for lookups
@@ -50,9 +50,9 @@ public class LookupUUIDService {
      * @param lookupUUIDQueryLogic
      *            the underlying query logic we'll call to perform the lookups.
      */
-    public LookupUUIDService(LookupUUIDServiceConfig config, AccumuloClient client, Set<Authorizations> authorizations,
+    public LookupUUIDService(LookupUUIDServiceProperties lookupUUIDServiceProperties, AccumuloClient client, Set<Authorizations> authorizations,
                     ResponseObjectFactory responseObjectFactory, ShardQueryLogic lookupUUIDQueryLogic) {
-        this.config = config;
+        this.lookupUUIDServiceProperties = lookupUUIDServiceProperties;
         this.client = client;
         this.authorizations = authorizations;
         this.responseObjectFactory = responseObjectFactory;
@@ -79,8 +79,8 @@ public class LookupUUIDService {
         // TODO: setup other parameters?
 
         Query settings = responseObjectFactory.getQueryImpl();
-        settings.setBeginDate(config.getBeginAsDate());
-        settings.setEndDate(config.getEndAsDate());
+        settings.setBeginDate(lookupUUIDServiceProperties.getBeginAsDate());
+        settings.setEndDate(lookupUUIDServiceProperties.getEndAsDate());
         settings.setPagesize(Integer.MAX_VALUE);
         settings.setQueryAuthorizations(getAuthorizationString(authorizations));
         settings.setQuery(query);

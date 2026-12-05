@@ -39,7 +39,7 @@ public final class AnnotationManagerRequestContext implements ResponseRewriterCo
 
     private static final Logger log = LoggerFactory.getLogger(AnnotationManagerRequestContext.class);
 
-    private final AnnotationManagerConfig config;
+    private final AnnotationManagerProperties annotationManagerProperties;
     private final AccumuloConnectionFactory connectionFactory;
     private final AccumuloConnectionRequestBean accumuloConnectionRequestBean;
     private final ResponseObjectFactory responseObjectFactory;
@@ -81,7 +81,7 @@ public final class AnnotationManagerRequestContext implements ResponseRewriterCo
      * Initialize the request context with the objects needed to perform various request state initialization. Validation of the objects provided is performed
      * in the various initialize methods exposed by this class. Each of the objects provided as parameters are expected to be shared across many requests.
      *
-     * @param config
+     * @param annotationManagerProperties
      *            the annotation manager configuration
      * @param ctx
      *            the ejb context - used for retrieving the principal for the request
@@ -94,10 +94,10 @@ public final class AnnotationManagerRequestContext implements ResponseRewriterCo
      * @param annotationFederatedReadExecutor
      *            the executor service used for federated reads
      */
-    public AnnotationManagerRequestContext(AnnotationManagerConfig config, EJBContext ctx, AccumuloConnectionFactory connectionFactory,
+    public AnnotationManagerRequestContext(AnnotationManagerProperties annotationManagerProperties, EJBContext ctx, AccumuloConnectionFactory connectionFactory,
                     AccumuloConnectionRequestBean accumuloConnectionRequestBean, ResponseObjectFactory responseObjectFactory,
                     ExecutorService annotationFederatedReadExecutor) {
-        this.config = config;
+        this.annotationManagerProperties = annotationManagerProperties;
         this.connectionFactory = connectionFactory;
         this.accumuloConnectionRequestBean = accumuloConnectionRequestBean;
         this.responseObjectFactory = responseObjectFactory;
@@ -177,7 +177,8 @@ public final class AnnotationManagerRequestContext implements ResponseRewriterCo
 
             accumuloConnectionRequestBean.requestBegin(transactionUUID.toString(), userDn, trackingMap);
             try {
-                client = connectionFactory.getClient(userDn, proxyServers, config.getConnPoolName(), config.getPriority(), trackingMap);
+                client = connectionFactory.getClient(userDn, proxyServers, annotationManagerProperties.getConnPoolName(),
+                                annotationManagerProperties.getPriority(), trackingMap);
             } catch (Exception e) {
                 throw new QueryException("Unable to get Accumulo client, exception encountered: ", e);
             } finally {
@@ -199,7 +200,7 @@ public final class AnnotationManagerRequestContext implements ResponseRewriterCo
     public LookupUUIDService initializeLookupUUIDService() throws QueryException {
         if (lookupUUIDService == null) {
 
-            if (config == null) {
+            if (annotationManagerProperties == null) {
                 throw new QueryException("The lookup uuid service configuration isn't present, unable to proceed");
             }
 
@@ -210,8 +211,8 @@ public final class AnnotationManagerRequestContext implements ResponseRewriterCo
             log.trace("Initializing lookupUUIDService");
             final Set<Authorizations> authorizations = initializeAuthorizations();
             final AccumuloClient client = initializeAccumuloClient();
-            lookupUUIDService = new LookupUUIDService(config.getLookupUUIDServiceConfig(), client, authorizations, responseObjectFactory,
-                            config.getLookupUUIDQueryLogic());
+            lookupUUIDService = new LookupUUIDService(annotationManagerProperties.getLookupUUIDServiceProperties(), client, authorizations, responseObjectFactory,
+                            annotationManagerProperties.getLookupUUIDQueryLogic());
             log.debug("LookupUUID service initialized successfully");
         }
         return lookupUUIDService;
@@ -229,15 +230,19 @@ public final class AnnotationManagerRequestContext implements ResponseRewriterCo
             log.trace("Initializing annotation data access layer");
             final Set<Authorizations> authorizations = initializeAuthorizations();
             final AccumuloClient client = initializeAccumuloClient();
-            final AccumuloAnnotationSerializer annotationSerializer = new AccumuloAnnotationSerializer(config.getAnnotationConfig().getVisibilityTransformer(),
-                            config.getAnnotationConfig().getTimestampTransformer());
+            final AccumuloAnnotationSerializer annotationSerializer = new AccumuloAnnotationSerializer(
+                            annotationManagerProperties.getAnnotationConfig().getVisibilityTransformer(),
+                            annotationManagerProperties.getAnnotationConfig().getTimestampTransformer());
             final AccumuloAnnotationSourceSerializer annotationSourceSerializer = new AccumuloAnnotationSourceSerializer(
-                            config.getAnnotationConfig().getVisibilityTransformer(), config.getAnnotationConfig().getTimestampTransformer());
+                            annotationManagerProperties.getAnnotationConfig().getVisibilityTransformer(),
+                            annotationManagerProperties.getAnnotationConfig().getTimestampTransformer());
 
-            final AnnotationReader annotationReader = new AnnotationDataAccess(client, authorizations, config.getAnnotationConfig().getAnnotationTableName(),
-                            config.getAnnotationConfig().getAnnotationSourceTableName(), annotationSerializer, annotationSourceSerializer);
-            final AnnotationReader truthmarkReader = new AnnotationDataAccess(client, authorizations, config.getAnnotationConfig().getTruthmarkTableName(),
-                            config.getAnnotationConfig().getTruthmarkSourceTableName(), annotationSerializer, annotationSourceSerializer);
+            final AnnotationReader annotationReader = new AnnotationDataAccess(client, authorizations,
+                            annotationManagerProperties.getAnnotationConfig().getAnnotationTableName(),
+                            annotationManagerProperties.getAnnotationConfig().getAnnotationSourceTableName(), annotationSerializer, annotationSourceSerializer);
+            final AnnotationReader truthmarkReader = new AnnotationDataAccess(client, authorizations,
+                            annotationManagerProperties.getAnnotationConfig().getTruthmarkTableName(),
+                            annotationManagerProperties.getAnnotationConfig().getTruthmarkSourceTableName(), annotationSerializer, annotationSourceSerializer);
             Map<String,AnnotationReader> annotationReaderMap = Map.of("annotation", annotationReader, "truthmark", truthmarkReader);
             annotationDataAccess = new FederatedAnnotationReader(annotationReaderMap, annotationFederatedReadExecutor);
 
