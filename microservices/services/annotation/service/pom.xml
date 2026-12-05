@@ -8,7 +8,7 @@
         <relativePath>../../../microservice-service-parent/pom.xml</relativePath>
     </parent>
     <artifactId>annotation-service</artifactId>
-    <version>1.0.1-SNAPSHOT</version>
+    <version>1.0.2-SNAPSHOT</version>
     <description>DATAWAVE Annotation Microservice</description>
     <url>https://code.nsa.gov/datawave-annotation-service</url>
     <scm>
@@ -20,15 +20,15 @@
     <properties>
         <start-class>datawave.microservice.annotation.AnnotationService</start-class>
         <version.accumulo>2.1.5</version.accumulo>
-        <version.annotation-api>1.0.0</version.annotation-api>
-        <version.annotation-messaging>1.0.0</version.annotation-messaging>
+        <version.annotation-api>1.0.1</version.annotation-api>
+        <version.annotation-messaging>1.0.1</version.annotation-messaging>
         <version.commons-io>2.18.0</version.commons-io>
         <version.commons-lang3>3.20.0</version.commons-lang3>
         <version.commons-pool>2.11.1</version.commons-pool>
         <version.commons-text>1.11.0</version.commons-text>
         <version.curator>5.9.0</version.curator>
-        <version.datawave-commons-security>${version.datawave}</version.datawave-commons-security>
         <version.datawave>8.2.0</version.datawave>
+        <version.datawave-commons-security>${version.datawave}</version.datawave-commons-security>
         <version.datawave.hazelcast-client>4.0.7</version.datawave.hazelcast-client>
         <version.datawave.hazelcast-common>4.0.7</version.datawave.hazelcast-common>
         <version.datawave.starter>4.0.13</version.datawave.starter>
