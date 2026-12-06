@@ -1,0 +1,105 @@
+package datawave.ingest.mapreduce.job.count;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.apache.accumulo.core.conf.DefaultConfiguration;
+import org.apache.accumulo.core.crypto.CryptoFactoryLoader;
+import org.apache.accumulo.core.data.ArrayByteSequence;
+import org.apache.accumulo.core.data.ByteSequence;
+import org.apache.accumulo.core.data.Key;
+import org.apache.accumulo.core.data.Range;
+import org.apache.accumulo.core.data.Value;
+import org.apache.accumulo.core.file.FileOperations;
+import org.apache.accumulo.core.file.FileSKVIterator;
+import org.apache.accumulo.core.iterators.SortedKeyValueIterator;
+import org.apache.accumulo.core.iteratorsImpl.system.MultiIterator;
+import org.apache.accumulo.core.iteratorsImpl.system.SystemIteratorUtil;
+import org.apache.accumulo.core.iteratorsImpl.system.TimeSettingIterator;
+import org.apache.accumulo.core.security.Authorizations;
+import org.apache.accumulo.core.spi.crypto.CryptoEnvironment;
+import org.apache.accumulo.core.spi.crypto.CryptoService;
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.io.LongWritable;
+import org.apache.hadoop.io.NullWritable;
+import org.apache.hadoop.io.Text;
+import org.apache.hadoop.mapreduce.Mapper;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.io.Closer;
+
+/** Each manifest line describes the active files of one tablet and its exclusive lower and inclusive upper row bounds. */
+public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,NullWritable> {
+    static final String PREFIX = "datawave.field.count.";
+    static final Text CRYPTO_PROPERTIES = new Text(PREFIX + "cryptoProperties");
+    static final ObjectMapper JSON = new ObjectMapper();
+
+    public static class Tablet {
+        public byte[] previous;
+        public byte[] end;
+        // Accumulo bulk imports can assign a logical timestamp to all keys in an RFile.
+        public Map<String,Long> files = new LinkedHashMap<>();
+    }
+
+    @Override
+    protected void map(LongWritable offset, Text line, Context context) throws IOException, InterruptedException {
+        Tablet tablet = JSON.readValue(line.getBytes(), 0, line.getLength(), Tablet.class);
+        Configuration conf = context.getConfiguration();
+        Range bounds = new Range(tablet.previous == null ? null : new Text(tablet.previous), false, tablet.end == null ? null : new Text(tablet.end), true);
+        Map<String,String> properties = JSON.readValue(context.getCredentials().getSecretKey(CRYPTO_PROPERTIES), new TypeReference<Map<String,String>>() {});
+        CryptoService crypto = CryptoFactoryLoader.getServiceForClient(CryptoEnvironment.Scope.TABLE, properties);
+        byte[] defaultVisibility = conf.get(PREFIX + "defaultVisibility", "").getBytes(StandardCharsets.UTF_8);
+        Authorizations auths = new Authorizations(conf.get(PREFIX + "auths").getBytes(StandardCharsets.UTF_8));
+        ByteSequence family = new ArrayByteSequence("fi\0" + conf.get(PREFIX + "field"));
+        try (Closer resources = Closer.create()) {
+            List<SortedKeyValueIterator<Key,Value>> files = new ArrayList<>();
+            for (Map.Entry<String,Long> file : tablet.files.entrySet()) {
+                Path path = new Path(file.getKey());
+                FileSKVIterator reader = FileOperations.getInstance().newReaderBuilder().forFile(path.toString(), path.getFileSystem(conf), conf, crypto)
+                                .withTableConfiguration(DefaultConfiguration.getInstance()).build();
+                resources.register(reader::close);
+                files.add(file.getValue() == null ? reader : new TimeSettingIterator(reader, file.getValue()));
+            }
+            // Apply deletes across files and enforce visibility before counting distinct event identities.
+            SortedKeyValueIterator<Key,Value> entries = SystemIteratorUtil.setupSystemScanIterators(new MultiIterator(files, false), Set.of(), auths,
+                            defaultVisibility, DefaultConfiguration.getInstance());
+            entries.seek(bounds, Set.of(family), true);
+            Text event = new Text();
+            while (entries.hasTop()) {
+                eventIdentity(entries.getTopKey(), event);
+                context.write(event, NullWritable.get());
+                entries.next();
+            }
+        }
+    }
+
+    // FI qualifiers end in NUL datatype NUL uid. The indexed value may itself contain NUL.
+    static void eventIdentity(Key key, Text event) throws IOException {
+        ByteSequence cq = key.getColumnQualifierData();
+        int uidSeparator = cq.length() - 1;
+        while (uidSeparator >= 0 && cq.byteAt(uidSeparator) != 0) {
+            uidSeparator--;
+        }
+        int typeSeparator = uidSeparator - 1;
+        while (typeSeparator >= 0 && cq.byteAt(typeSeparator) != 0) {
+            typeSeparator--;
+        }
+        if (typeSeparator < 0 || uidSeparator == typeSeparator + 1 || uidSeparator == cq.length() - 1) {
+            throw new IOException("Missing datatype or UID in field index qualifier");
+        }
+
+        key.getRow(event);
+        if (event.getLength() < 10 || event.getBytes()[8] != '_') {
+            throw new IOException("Expected a dated shard row");
+        }
+        // Include the leading NUL so that different shard, datatype and UID tuples cannot collide.
+        event.append(cq.getBackingArray(), cq.offset() + typeSeparator, cq.length() - typeSeparator);
+    }
+}

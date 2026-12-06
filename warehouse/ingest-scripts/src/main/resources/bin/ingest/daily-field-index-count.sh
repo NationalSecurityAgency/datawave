@@ -1,0 +1,23 @@
+#!/bin/bash
+# Hadoop generic options may precede the six positional job arguments.
+if [[ $# -lt 6 ]]; then
+    echo "Usage: $0 [Hadoop options] <client.properties> <shard table> <indexed field> <counts table> <HDFS work dir> <reducers>" >&2
+    exit 2
+fi
+
+this_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+. "$this_dir/ingest-libs.sh" || exit 1
+. "$this_dir/job-cache-env.sh" || exit 1
+
+# Use the same preloaded dependency jars as the ingest jobs.
+IFS=, read -r -a dependencies <<< "$DISTRIBUTED_CACHE_JARS"
+jars=()
+for dependency in "${dependencies[@]}"; do
+    if [[ $dependency == *.jar ]]; then
+        jars+=("${INGEST_HDFS_NAME_NODE}${JOB_CACHE_DIR}/${dependency##*/}")
+    fi
+done
+libjars=$(IFS=,; echo "${jars[*]}")
+export HADOOP_CLASSPATH=$CLASSPATH
+exec "$INGEST_HADOOP_HOME/bin/hadoop" jar "$DATAWAVE_INGEST_CORE_JAR" \
+    datawave.ingest.mapreduce.job.count.FieldIndexCountJob -libjars "$libjars" "$@"
