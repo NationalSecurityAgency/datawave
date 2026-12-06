@@ -32,3 +32,34 @@ Compare the same event day across two completed rows. If the earlier count is 1,
 The driver streams tablet extents and active file references from Accumulo metadata. Each worker merges its tablet's RFiles directly from the filesystem, bounded to that tablet's rows, and applies delete markers and visibility checks. This measures data persisted to RFiles. In-memory writes enter the count after a flush, and TTL-expired entries can remain counted until compaction removes them. Keep the service account's authorizations stable when comparing dates.
 
 Metadata is collected across the table over time. Concurrent ingest, corrections and explicit deletions can all affect the difference between daily observations. Shared storage bandwidth and YARN capacity still matter. If compaction and garbage collection remove a planned file before a worker opens it, the job can fail. Rerun that day to build a fresh manifest. Failed attempts publish no partial counts.
+
+## Testing an age-off change
+
+Append `--compare-age-off OLD.properties NEW.properties AS_OF` to the daily command. Both policies evaluate the same FI entries in one pass, with the same UTC evaluation instant, using DataWave's `ConfigurableAgeOffFilter` in the context of a full, user-initiated major compaction. Use the literal `off` in either policy position to keep all stored entries on that side.
+
+Deploy the updated ingest distribution and refresh the ingest job cache so the workers receive the age-off jar. Each local Java properties file contains the iterator's options. For example, the old policy might contain:
+
+```properties
+ttl=365
+ttlUnits=d
+configurationFilePath=hdfs://warehouse/rules/v1/shard-ageoff.xml
+```
+
+A new properties file can use a different default TTL, a different XML ruleset, or both. Omit `configurationFilePath` for a default-TTL-only policy. The properties files are read by the launcher. Use versioned paths for the XML and any parent XML, readable by every worker. Keep those files immutable across runs using that version. The comparison ID includes the option values, XML paths and evaluation instant. Custom rule classes must be on the worker classpath.
+
+```sh
+daily-field-index-count.sh /etc/datawave/count-client.properties shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64 \
+    --compare-age-off /etc/datawave/old.properties /etc/datawave/new.properties 2026-12-05T02:00:00Z
+```
+
+The job logs the comparison ID. The result row is `sourceTable\0field\0observationDay\0ageoff\0comparisonId`. It contains the effective options in `policy:old` and `policy:new`, the evaluation time in `policy:asOf`, and the completion marker. The ordinary daily inventory has its own row. For a single event day, comparison cells could look like this:
+
+| Column family | Event day | Count |
+| --- | --- | ---: |
+| count | 20251101 | 1,250 |
+| oldRetained | 20251101 | 1,000 |
+| newRetained | 20251101 | 975 |
+| newlyExpired | 20251101 | 40 |
+| newlyRetained | 20251101 | 15 |
+
+Here, 40 events would lose their last surviving value for the selected field and 15 would gain one under the proposed rules, for a net decrease of 25. An event survives a policy when any visible FI entry for that field survives. Both policies apply to the RFiles that exist at job time. A longer TTL can only show additional retained events whose FI entries are still physically present.

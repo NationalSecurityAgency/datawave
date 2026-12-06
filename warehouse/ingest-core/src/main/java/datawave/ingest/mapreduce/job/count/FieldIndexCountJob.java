@@ -23,6 +23,7 @@ import org.apache.accumulo.core.client.Scanner;
 import org.apache.accumulo.core.conf.Property;
 import org.apache.accumulo.core.data.Condition;
 import org.apache.accumulo.core.data.ConditionalMutation;
+import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.data.TableId;
 import org.apache.accumulo.core.metadata.StoredTabletFile;
@@ -31,13 +32,14 @@ import org.apache.accumulo.core.metadata.schema.TabletMetadata;
 import org.apache.accumulo.core.metadata.schema.TabletsMetadata;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.accumulo.core.security.TablePermission;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.conf.Configured;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.permission.FsPermission;
+import org.apache.hadoop.io.ByteWritable;
 import org.apache.hadoop.io.LongWritable;
-import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.SequenceFile;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Job;
@@ -63,9 +65,9 @@ public class FieldIndexCountJob extends Configured implements Tool {
 
     @Override
     public int run(String[] args) throws Exception {
-        if (args.length != 6) {
+        if (args.length != 6 && (args.length != 10 || !"--compare-age-off".equals(args[6]))) {
             System.err.println(
-                            "Usage: FieldIndexCountJob [Hadoop options] <client.properties> <source table> <field> <counts table> <HDFS work dir> <reducers>");
+                            "Usage: FieldIndexCountJob [Hadoop options] <client.properties> <source table> <field> <counts table> <HDFS work dir> <reducers> [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]");
             return 2;
         }
         String source = args[1];
@@ -77,6 +79,16 @@ public class FieldIndexCountJob extends Configured implements Tool {
         }
         String day = LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE);
         String row = source + "\0" + field + "\0" + day;
+        Job job = Job.getInstance(getConf(), "Field index count " + source + " " + field + " " + day);
+        Set<Path> policyPaths = new HashSet<>();
+        Map<String,String> policies = Map.of();
+        if (args.length == 10) {
+            policies = AgeOffComparison.configure(job.getConfiguration(), args[7], args[8], args[9], policyPaths);
+            String comparisonId = DigestUtils.sha256Hex(FieldIndexCountMapper.JSON.writeValueAsBytes(policies));
+            row += "\0ageoff\0" + comparisonId;
+            job.setJobName(job.getJobName() + " ageoff " + comparisonId);
+            log.info("Age-off comparison " + comparisonId + " for " + source + " " + field + " " + day);
+        }
         try (AccumuloClient client = Accumulo.newClient().from(args[0]).build()) {
             if (published(client, counts, row)) {
                 log.info("Already published " + source + " " + field + " for " + day);
@@ -85,7 +97,6 @@ public class FieldIndexCountJob extends Configured implements Tool {
             if (!client.securityOperations().hasTablePermission(client.whoami(), source, TablePermission.READ)) {
                 throw new IllegalStateException("Read permission required on " + source);
             }
-            Job job = Job.getInstance(getConf(), "Field index count " + source + " " + field + " " + day);
             // A daily inventory must include every input record and every reducer.
             job.getConfiguration().setInt(MRJobConfig.MAP_FAILURES_MAX_PERCENT, 0);
             job.getConfiguration().setInt(MRJobConfig.REDUCE_FAILURES_MAXPERCENT, 0);
@@ -99,14 +110,17 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.setNumReduceTasks(reducers);
             job.setInputFormatClass(NLineInputFormat.class);
             job.setMapOutputKeyClass(Text.class);
-            job.setMapOutputValueClass(NullWritable.class);
-            job.setOutputKeyClass(Text.class);
+            job.setMapOutputValueClass(ByteWritable.class);
+            job.setOutputKeyClass(Key.class);
             job.setOutputValueClass(LongWritable.class);
             job.setOutputFormatClass(SequenceFileOutputFormat.class);
             job.getConfiguration().set(PREFIX + "field", field);
             job.getConfiguration().set(PREFIX + "auths", client.securityOperations().getUserAuthorizations(client.whoami()).serialize());
             Map<String,String> cryptoProperties = new HashMap<>();
             client.tableOperations().getConfiguration(source).forEach((key, value) -> {
+                if (args.length == 10 && (key.startsWith("table.custom.timestamp.current.") || key.equals("table.custom.isindextable"))) {
+                    job.getConfiguration().set(PREFIX + "ruleTable." + key, value);
+                }
                 if (key.startsWith(Property.TABLE_CRYPTO_PREFIX.getKey())) {
                     cryptoProperties.put(key, value);
                 }
@@ -122,6 +136,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             try {
                 Path manifest = new Path(work, "tablets");
                 Set<Path> volumes = writeManifest(client, source, fs, manifest);
+                volumes.addAll(policyPaths);
                 TokenCache.obtainTokensForNamenodes(job.getCredentials(), volumes.toArray(new Path[0]), job.getConfiguration());
                 NLineInputFormat.addInputPath(job, manifest);
                 Path output = new Path(work, "counts");
@@ -129,7 +144,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
                 if (!job.waitForCompletion(true)) {
                     return 1;
                 }
-                publish(client, counts, row, totals(fs, output));
+                publish(client, counts, row, totals(fs, output), policies);
                 return 0;
             } finally {
                 fs.delete(work, true);
@@ -169,14 +184,14 @@ public class FieldIndexCountJob extends Configured implements Tool {
         return volumes;
     }
 
-    private Map<String,Long> totals(FileSystem fs, Path output) throws IOException {
-        Map<String,Long> totals = new TreeMap<>();
+    private Map<Key,Long> totals(FileSystem fs, Path output) throws IOException {
+        Map<Key,Long> totals = new TreeMap<>();
         for (FileStatus part : fs.globStatus(new Path(output, "part-r-*"))) {
             try (SequenceFile.Reader reader = new SequenceFile.Reader(getConf(), SequenceFile.Reader.file(part.getPath()))) {
-                Text day = new Text();
+                Key metric = new Key();
                 LongWritable count = new LongWritable();
-                while (reader.next(day, count)) {
-                    totals.merge(day.toString(), count.get(), Math::addExact);
+                while (reader.next(metric, count)) {
+                    totals.merge(new Key(metric), count.get(), Math::addExact);
                 }
             }
         }
@@ -191,9 +206,10 @@ public class FieldIndexCountJob extends Configured implements Tool {
         }
     }
 
-    private static void publish(AccumuloClient client, String table, String row, Map<String,Long> totals) throws Exception {
+    private static void publish(AccumuloClient client, String table, String row, Map<Key,Long> totals, Map<String,String> policies) throws Exception {
         ConditionalMutation mutation = new ConditionalMutation(row, new Condition(STATUS, COMPLETE));
-        totals.forEach((day, count) -> mutation.put("count", day, Long.toString(count)));
+        totals.forEach((metric, count) -> mutation.put(metric.getRow().toString(), metric.getColumnFamily().toString(), Long.toString(count)));
+        policies.forEach((name, value) -> mutation.put("policy", name, value));
         mutation.put(STATUS, COMPLETE, "1");
         try (ConditionalWriter writer = client.createConditionalWriter(table)) {
             ConditionalWriter.Status status = writer.write(mutation).getStatus();

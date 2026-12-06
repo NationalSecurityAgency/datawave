@@ -1,7 +1,7 @@
 #!/bin/bash
 # Hadoop generic options may precede the six positional job arguments.
 if [[ $# -lt 6 ]]; then
-    echo "Usage: $0 [Hadoop options] <client.properties> <shard table> <indexed field> <counts table> <HDFS work dir> <reducers>" >&2
+    echo "Usage: $0 [Hadoop options] <client.properties> <shard table> <indexed field> <counts table> <HDFS work dir> <reducers> [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]" >&2
     exit 2
 fi
 

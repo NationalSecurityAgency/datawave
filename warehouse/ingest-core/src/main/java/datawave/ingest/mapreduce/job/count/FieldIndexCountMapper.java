@@ -26,8 +26,8 @@ import org.apache.accumulo.core.spi.crypto.CryptoEnvironment;
 import org.apache.accumulo.core.spi.crypto.CryptoService;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.io.ByteWritable;
 import org.apache.hadoop.io.LongWritable;
-import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Mapper;
 
@@ -36,7 +36,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.io.Closer;
 
 /** Each manifest line describes the active files of one tablet and its exclusive lower and inclusive upper row bounds. */
-public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,NullWritable> {
+public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWritable> {
     static final String PREFIX = "datawave.field.count.";
     static final Text CRYPTO_PROPERTIES = new Text(PREFIX + "cryptoProperties");
     static final ObjectMapper JSON = new ObjectMapper();
@@ -70,11 +70,16 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,NullWri
             // Apply deletes across files and enforce visibility before counting distinct event identities.
             SortedKeyValueIterator<Key,Value> entries = SystemIteratorUtil.setupSystemScanIterators(new MultiIterator(files, false), Set.of(), auths,
                             defaultVisibility, DefaultConfiguration.getInstance());
+            AgeOffComparison comparison = conf.get(AgeOffComparison.AS_OF) == null ? null : new AgeOffComparison(conf, entries);
+            ByteWritable retained = new ByteWritable();
             entries.seek(bounds, Set.of(family), true);
             Text event = new Text();
             while (entries.hasTop()) {
                 eventIdentity(entries.getTopKey(), event);
-                context.write(event, NullWritable.get());
+                if (comparison != null) {
+                    retained.set(comparison.retained(entries.getTopKey(), entries.getTopValue()));
+                }
+                context.write(event, retained);
                 entries.next();
             }
         }
