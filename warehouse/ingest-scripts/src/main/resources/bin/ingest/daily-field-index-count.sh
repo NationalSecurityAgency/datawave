@@ -1,7 +1,7 @@
 #!/bin/bash
-# Hadoop generic options may precede the six positional job arguments.
-if [[ $# -lt 6 ]]; then
-    echo "Usage: $0 [Hadoop options] <client.properties> <shard table> <indexed field> <counts table> <HDFS work dir> <reducers> [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]" >&2
+# Hadoop generic options may precede the five positional job arguments.
+if [[ $# -lt 5 ]]; then
+    echo "Usage: $0 [Hadoop options] <shard table> <indexed field> <counts table> <HDFS work dir> <reducers> [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]" >&2
     exit 2
 fi
 
@@ -19,5 +19,7 @@ for dependency in "${dependencies[@]}"; do
 done
 libjars=$(IFS=,; echo "${jars[*]}")
 export HADOOP_CLASSPATH=$CLASSPATH
+export PASSWORD
 exec "$INGEST_HADOOP_HOME/bin/hadoop" jar "$DATAWAVE_INGEST_CORE_JAR" \
-    datawave.ingest.mapreduce.job.count.FieldIndexCountJob -libjars "$libjars" "$@"
+    datawave.ingest.mapreduce.job.count.FieldIndexCountJob -libjars "$libjars" "$@" \
+    -i "$WAREHOUSE_INSTANCE_NAME" -zk "$WAREHOUSE_ZOOKEEPERS" -u "$USERNAME" -p env:PASSWORD

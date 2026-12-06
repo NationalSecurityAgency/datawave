@@ -11,6 +11,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -32,7 +33,13 @@ import org.apache.accumulo.core.metadata.schema.TabletMetadata;
 import org.apache.accumulo.core.metadata.schema.TabletsMetadata;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.accumulo.core.security.TablePermission;
+import org.apache.commons.cli.CommandLine;
+import org.apache.commons.cli.DefaultParser;
+import org.apache.commons.cli.Option;
+import org.apache.commons.cli.Options;
+import org.apache.commons.cli.ParseException;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configured;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
@@ -52,6 +59,8 @@ import org.apache.hadoop.util.Tool;
 import org.apache.hadoop.util.ToolRunner;
 import org.apache.log4j.Logger;
 
+import datawave.ingest.data.config.ingest.AccumuloHelper;
+import datawave.ingest.util.AccumuloCliOptions;
 import datawave.scan.ScannerBuilder;
 
 public class FieldIndexCountJob extends Configured implements Tool {
@@ -65,15 +74,34 @@ public class FieldIndexCountJob extends Configured implements Tool {
 
     @Override
     public int run(String[] args) throws Exception {
-        if (args.length != 6 && (args.length != 10 || !"--compare-age-off".equals(args[6]))) {
-            System.err.println(
-                            "Usage: FieldIndexCountJob [Hadoop options] <client.properties> <source table> <field> <counts table> <HDFS work dir> <reducers> [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]");
+        // The original standalone invocation supplied a client properties file followed by five job arguments.
+        boolean fileInvocation = args.length == 6 || (args.length == 10 && "--compare-age-off".equals(args[6]));
+        AccumuloCliOptions connection = new AccumuloCliOptions();
+        Options options = fileInvocation ? new Options() : connection.getOptions();
+        options.addOption(Option.builder().longOpt("compare-age-off").numberOfArgs(3).build());
+        CommandLine cli;
+        try {
+            cli = new DefaultParser().parse(options, args);
+        } catch (ParseException e) {
+            System.err.println(e.getMessage());
             return 2;
         }
-        String source = args[1];
-        String field = args[2];
-        String counts = args[3];
-        int reducers = Integer.parseInt(args[5]);
+        List<String> positional = cli.getArgList();
+        // Also accept the original file argument when the ingest launcher supplies its warehouse options.
+        String clientProperties = positional.size() == 6 ? positional.remove(0) : null;
+        if (positional.size() != 5 || (clientProperties == null && !connection.hasRequiredOptions(cli))) {
+            System.err.println("Usage: FieldIndexCountJob [Hadoop options] -i <instance> -zk <zookeepers> -u <user> -p <password|env:VAR> "
+                            + "<source table> <field> <counts table> <HDFS work dir> <reducers> [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]");
+            return 2;
+        }
+        String source = positional.get(0);
+        String field = positional.get(1);
+        String counts = positional.get(2);
+        int reducers = Integer.parseInt(positional.get(4));
+        String[] comparison = cli.getOptionValues("compare-age-off");
+        if (comparison != null && comparison.length != 3) {
+            throw new IllegalArgumentException("--compare-age-off requires two policies and an evaluation instant");
+        }
         if (field.isBlank() || field.indexOf('\0') >= 0 || reducers < 1 || source.equals(counts)) {
             throw new IllegalArgumentException("Specify an indexed field, a separate counts table, and at least one reducer");
         }
@@ -82,14 +110,14 @@ public class FieldIndexCountJob extends Configured implements Tool {
         Job job = Job.getInstance(getConf(), "Field index count " + source + " " + field + " " + day);
         Set<Path> policyPaths = new HashSet<>();
         Map<String,String> policies = Map.of();
-        if (args.length == 10) {
-            policies = AgeOffComparison.configure(job.getConfiguration(), args[7], args[8], args[9], policyPaths);
+        if (comparison != null) {
+            policies = AgeOffComparison.configure(job.getConfiguration(), comparison[0], comparison[1], comparison[2], policyPaths);
             String comparisonId = DigestUtils.sha256Hex(FieldIndexCountMapper.JSON.writeValueAsBytes(policies));
             row += "\0ageoff\0" + comparisonId;
             job.setJobName(job.getJobName() + " ageoff " + comparisonId);
             log.info("Age-off comparison " + comparisonId + " for " + source + " " + field + " " + day);
         }
-        try (AccumuloClient client = Accumulo.newClient().from(args[0]).build()) {
+        try (AccumuloClient client = openClient(clientProperties, connection, cli)) {
             if (published(client, counts, row)) {
                 log.info("Already published " + source + " " + field + " for " + day);
                 return 0;
@@ -118,7 +146,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.getConfiguration().set(PREFIX + "auths", client.securityOperations().getUserAuthorizations(client.whoami()).serialize());
             Map<String,String> cryptoProperties = new HashMap<>();
             client.tableOperations().getConfiguration(source).forEach((key, value) -> {
-                if (args.length == 10 && (key.startsWith("table.custom.timestamp.current.") || key.equals("table.custom.isindextable"))) {
+                if (comparison != null && (key.startsWith("table.custom.timestamp.current.") || key.equals("table.custom.isindextable"))) {
                     job.getConfiguration().set(PREFIX + "ruleTable." + key, value);
                 }
                 if (key.startsWith(Property.TABLE_CRYPTO_PREFIX.getKey())) {
@@ -130,7 +158,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             });
             job.getCredentials().addSecretKey(FieldIndexCountMapper.CRYPTO_PROPERTIES, FieldIndexCountMapper.JSON.writeValueAsBytes(cryptoProperties));
 
-            Path work = new Path(args[4], "field-count-" + UUID.randomUUID());
+            Path work = new Path(positional.get(3), "field-count-" + UUID.randomUUID());
             FileSystem fs = work.getFileSystem(getConf());
             fs.mkdirs(work, new FsPermission((short) 0700));
             try {
@@ -150,6 +178,18 @@ public class FieldIndexCountJob extends Configured implements Tool {
                 fs.delete(work, true);
             }
         }
+    }
+
+    private static AccumuloClient openClient(String properties, AccumuloCliOptions connection, CommandLine cli) {
+        if (properties != null) {
+            return Accumulo.newClient().from(properties).build();
+        }
+        Configuration driverConf = new Configuration(false);
+        connection.setCommandLine(cli);
+        connection.setAccumuloConfiguration(driverConf);
+        AccumuloHelper helper = new AccumuloHelper();
+        helper.setup(driverConf);
+        return helper.newClient();
     }
 
     private static Set<Path> writeManifest(AccumuloClient client, String source, FileSystem fs, Path manifest) throws IOException {

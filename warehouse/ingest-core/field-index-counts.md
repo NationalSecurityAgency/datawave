@@ -6,11 +6,11 @@
 
 Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. The job writes counts with empty column visibility. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read/write access to the results table. The Hadoop identity needs read access to the warehouse RFiles and write access to its HDFS work directory.
 
-From a deployed ingest installation with its job cache loaded, run the launcher with the local Accumulo client properties file, source table, field name, result table, HDFS work directory and reducer count. For example, this service-account crontab entry runs daily at 02:00 UTC on a host supporting `CRON_TZ`:
+From a deployed ingest installation with its job cache loaded, run the launcher with the source table, field name, result table, HDFS work directory and reducer count. The launcher gets `WAREHOUSE_INSTANCE_NAME`, `WAREHOUSE_ZOOKEEPERS`, `USERNAME`, and `PASSWORD` from the ingest environment. For example, this service-account crontab entry runs daily at 02:00 UTC on a host supporting `CRON_TZ`:
 
 ```cron
 CRON_TZ=UTC
-0 2 * * * /opt/datawave/ingest/bin/ingest/daily-field-index-count.sh -Dmapreduce.job.queuename=batch /etc/datawave/count-client.properties shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64
+0 2 * * * /opt/datawave/ingest/bin/ingest/daily-field-index-count.sh -Dmapreduce.job.queuename=batch shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64
 ```
 
 Set the paths, queue, field and parallelism for your installation. By default each map handles one nonempty tablet. On a table with many small tablets, set `-Dmapreduce.input.lineinputformat.linespermap=8` before the positional arguments to process eight tablets per map. The work directory holds a temporary manifest and reducer subtotals. The mapper reads only the requested FI family and the shuffle groups entries by shard, datatype and UID, so multiple values and versions count once per event.
@@ -48,7 +48,7 @@ configurationFilePath=hdfs://warehouse/rules/v1/shard-ageoff.xml
 A new properties file can use a different default TTL, a different XML ruleset, or both. Omit `configurationFilePath` for a default-TTL-only policy. The properties files are read by the launcher. Use versioned paths for the XML and any parent XML, readable by every worker. Keep those files immutable across runs using that version. The comparison ID includes the option values, XML paths and evaluation instant. Custom rule classes must be on the worker classpath.
 
 ```sh
-daily-field-index-count.sh /etc/datawave/count-client.properties shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64 \
+daily-field-index-count.sh shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64 \
     --compare-age-off /etc/datawave/old.properties /etc/datawave/new.properties 2026-12-05T02:00:00Z
 ```
 

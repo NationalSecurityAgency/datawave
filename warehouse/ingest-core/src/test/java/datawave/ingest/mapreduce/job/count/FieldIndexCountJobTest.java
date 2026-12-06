@@ -91,13 +91,16 @@ class FieldIndexCountJobTest {
                 Configuration conf = new Configuration();
                 conf.set("mapreduce.framework.name", "local");
                 conf.set("fs.defaultFS", "file:///");
-                String[] args = {properties.toString(), "shard", "F", "counts", temp.resolve("work").toString(), "2"};
+                String[] args = {"shard", "F", "counts", temp.resolve("work").toString(), "2", "-i", cluster.getInstanceName(), "-zk", cluster.getZooKeepers(),
+                        "-u", "root", "-p", "test"};
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
-                args[2] = "MISSING";
+                String[] legacy = {properties.toString(), "shard", "F", "counts", temp.resolve("work").toString(), "2"};
+                assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), legacy));
+                args[1] = "MISSING";
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
 
-                args[2] = "BROKEN";
+                args[1] = "BROKEN";
                 assertEquals(1, ToolRunner.run(conf, new FieldIndexCountJob(), args));
 
                 Map<String,String> actual = new TreeMap<>();
@@ -119,18 +122,18 @@ class FieldIndexCountJobTest {
 
     private void verifyComparison(AccumuloClient client, Configuration conf, String[] args) throws Exception {
         String[] daily = args.clone();
-        daily[2] = "COMPARE";
+        daily[1] = "COMPARE";
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), daily));
 
         // Both policies retain two events, but keep different values of the multivalued event.
-        String[] compare = Arrays.copyOf(daily, 10);
-        compare[6] = "--compare-age-off";
-        compare[7] = policy("old", "^a");
-        compare[8] = policy("new", "^b");
-        compare[9] = "1970-01-01T00:00:10Z";
+        String[] compare = Arrays.copyOf(daily, daily.length + 4);
+        compare[daily.length] = "--compare-age-off";
+        compare[daily.length + 1] = policy("old", "^a");
+        compare[daily.length + 2] = policy("new", "^b");
+        compare[daily.length + 3] = "1970-01-01T00:00:10Z";
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), compare));
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), compare));
-        compare[7] = "off";
+        compare[daily.length + 1] = "off";
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), compare));
 
         Map<String,Map<String,String>> rows = new TreeMap<>();
@@ -154,7 +157,7 @@ class FieldIndexCountJobTest {
                 assertEquals("2", metrics.get("newRetained/20250101"));
                 assertEquals(oldDisabled ? "2" : "1", metrics.get("newlyExpired/20250101"));
                 assertEquals(oldDisabled ? "0" : "1", metrics.get("newlyRetained/20250101"));
-                assertEquals(compare[9], metrics.get("policy/asOf"));
+                assertEquals(compare[daily.length + 3], metrics.get("policy/asOf"));
             }
         }
     }
