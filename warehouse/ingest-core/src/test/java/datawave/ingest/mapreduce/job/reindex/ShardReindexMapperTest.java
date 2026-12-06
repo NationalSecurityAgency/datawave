@@ -2016,7 +2016,7 @@ public class ShardReindexMapperTest {
         event.setTimestamp(d.getTime());
         event.setId(HashUID.parse(uid));
 
-        return shardIdFactory.getShardId(event);
+        return shardIdFactory.getShardId(event, null);
     }
 
     private long getTimestamp(Date d) {
