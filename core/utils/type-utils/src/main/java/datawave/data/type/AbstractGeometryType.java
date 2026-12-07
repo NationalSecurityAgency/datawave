@@ -1,7 +1,6 @@
 package datawave.data.type;
 
-import java.util.ArrayList;
-import java.util.LinkedList;
+import java.util.ArrayDeque;
 import java.util.List;
 
 import org.locationtech.jts.geom.Geometry;
@@ -55,13 +54,18 @@ public abstract class AbstractGeometryType<T extends AbstractGeometry & Comparab
 
         if (this instanceof OneToManyNormalizerType) {
             List<String> values = ((OneToManyNormalizerType<?>) this).getNormalizedValues();
-            size += 2 * values.stream().map(String::length).map(x -> x + Sizer.REFERENCE).reduce(Integer::sum).orElse(0);
+            for (String value : values) {
+                size += 2L * (value.length() + Sizer.REFERENCE);
+            }
         }
 
-        List<Geometry> leafGeometries = new ArrayList<>();
-        LinkedList<Geometry> workingList = new LinkedList<>();
-        workingList.push(delegate.getJTSGeometry());
+        Geometry geometry = delegate.getJTSGeometry();
+        if (geometry.getNumGeometries() <= 1 && !(geometry instanceof Polygon)) {
+            return size + leafSizeInBytes(geometry);
+        }
 
+        ArrayDeque<Geometry> workingList = new ArrayDeque<>();
+        workingList.push(geometry);
         while (!workingList.isEmpty()) {
             Geometry geom = workingList.pop();
 
@@ -84,15 +88,16 @@ public abstract class AbstractGeometryType<T extends AbstractGeometry & Comparab
                 }
 
             } else {
-                size += 3 * Sizer.OBJECT_OVERHEAD + GEOMETRY_BASE_SIZE;
-                leafGeometries.add(geom);
+                size += leafSizeInBytes(geom);
             }
         }
 
-        for (Geometry geom : leafGeometries) {
-            size += Sizer.ARRAY_OVERHEAD + Sizer.OBJECT_OVERHEAD + geom.getCoordinates().length * (3 * 8 + Sizer.OBJECT_OVERHEAD + Sizer.REFERENCE)
-                            + Sizer.REFERENCE;
-        }
         return size;
+    }
+
+    private static long leafSizeInBytes(Geometry geometry) {
+        // Count coordinates without materializing an array (and, for some coordinate sequences, copying every coordinate).
+        return 3 * Sizer.OBJECT_OVERHEAD + GEOMETRY_BASE_SIZE + Sizer.ARRAY_OVERHEAD + Sizer.OBJECT_OVERHEAD
+                        + (long) geometry.getNumPoints() * (3 * 8 + Sizer.OBJECT_OVERHEAD + Sizer.REFERENCE) + Sizer.REFERENCE;
     }
 }

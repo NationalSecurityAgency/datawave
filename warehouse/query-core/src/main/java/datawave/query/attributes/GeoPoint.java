@@ -24,6 +24,7 @@ public class GeoPoint extends Attribute<GeoPoint> implements Serializable {
     private static final GeoNormalizer normalizer = new GeoNormalizer();
 
     private String point;
+    private transient String normalizedPoint;
 
     protected GeoPoint() {
         super(null, true);
@@ -37,16 +38,28 @@ public class GeoPoint extends Attribute<GeoPoint> implements Serializable {
 
     @Override
     public long sizeInBytes() {
-        return sizeInBytes(point) + super.sizeInBytes(4);
-        // 4 for string reference
+        long size = sizeInBytes(point) + super.sizeInBytes(8);
+        if (normalizedPoint != null && normalizedPoint != point) {
+            size += sizeInBytes(normalizedPoint);
+        }
+        return size;
     }
 
     protected void validate() {
+        normalizedPoint = null;
         try {
-            normalizer.normalize(this.point);
+            normalizedPoint = normalizer.normalize(this.point);
         } catch (IllegalArgumentException ne) {
             throw new IllegalArgumentException("Cannot parse the geo value " + this.point, ne);
         }
+    }
+
+    private String getNormalizedPoint() {
+        // The transient cache is absent after Java deserialization.
+        if (normalizedPoint == null) {
+            validate();
+        }
+        return normalizedPoint;
     }
 
     public String getGeoPoint() {
@@ -75,21 +88,7 @@ public class GeoPoint extends Attribute<GeoPoint> implements Serializable {
 
     @Override
     public int compareTo(GeoPoint o) {
-        String s1 = this.getGeoPoint();
-        String s2 = o.getGeoPoint();
-
-        try {
-            s1 = normalizer.normalize(s1);
-        } catch (IllegalArgumentException ne) {
-            throw new IllegalArgumentException("Cannot parse the geo value " + s1, ne);
-        }
-        try {
-            s2 = normalizer.normalize(s2);
-        } catch (IllegalArgumentException ne) {
-            throw new IllegalArgumentException("Cannot parse the geo value " + s2, ne);
-        }
-
-        int cmp = s1.compareTo(s2);
+        int cmp = getNormalizedPoint().compareTo(o.getNormalizedPoint());
         if (0 == cmp) {
             return compareMetadata(o);
         }
@@ -120,11 +119,7 @@ public class GeoPoint extends Attribute<GeoPoint> implements Serializable {
 
     @Override
     public Collection<ValueTuple> visit(Collection<String> fieldNames, DatawaveJexlContext context) {
-        try {
-            return FunctionalSet.singleton(new ValueTuple(fieldNames, this.point, normalizer.normalize(this.point), this));
-        } catch (IllegalArgumentException ne) {
-            throw new IllegalArgumentException("Cannot parse the geo value " + this.point, ne);
-        }
+        return FunctionalSet.singleton(new ValueTuple(fieldNames, this.point, getNormalizedPoint(), this));
     }
 
     @Override
@@ -149,7 +144,12 @@ public class GeoPoint extends Attribute<GeoPoint> implements Serializable {
      */
     @Override
     public GeoPoint copy() {
-        return new GeoPoint(this.getGeoPoint(), this.getMetadata(), this.isToKeep());
+        GeoPoint copy = new GeoPoint();
+        copy.setMetadata(this.getMetadata());
+        copy.setToKeep(this.isToKeep());
+        copy.point = this.point;
+        copy.normalizedPoint = this.normalizedPoint;
+        return copy;
     }
 
 }
