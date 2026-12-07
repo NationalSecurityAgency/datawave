@@ -18,6 +18,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.CompressionCodecs;
 import io.jsonwebtoken.Jws;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.impl.DefaultJwtBuilder;
@@ -38,10 +39,11 @@ public class JWTTokenHandler {
 
     private final String issuer;
     private final Key signingKey;
-    private final Key signatureCheckKey;
     private final TtlMode ttlMode;
     private final long jwtTtl;
     private final ObjectMapper objectMapper;
+
+    private final JwtParser jwtParser;
 
     /**
      * Creates a new JWTTokenHandler.
@@ -88,6 +90,7 @@ public class JWTTokenHandler {
         this.ttlMode = ttlMode;
         this.jwtTtl = jwtTtlUnit.toMillis(jwtTtl);
         this.objectMapper = objectMapper;
+        Key signatureCheckKey;
         if (cert instanceof X509Certificate) {
             issuer = ((X509Certificate) cert).getSubjectDN().getName();
             signatureCheckKey = cert.getPublicKey();
@@ -95,6 +98,7 @@ public class JWTTokenHandler {
             issuer = "DATAWAVE";
             signatureCheckKey = signingKey;
         }
+        this.jwtParser = Jwts.parserBuilder().setSigningKey(signatureCheckKey).build();
     }
 
     public String createTokenFromUsers(String username, Collection<? extends DatawaveUser> users, String claimName, Date expirationDate) {
@@ -106,7 +110,7 @@ public class JWTTokenHandler {
                 .setIssuer(issuer)
                 .setExpiration(expirationDate)
                 .claim(claimName, users)
-                .signWith(SignatureAlgorithm.RS512, signingKey)
+                .signWith(signingKey, SignatureAlgorithm.RS512)
                 .compressWith(CompressionCodecs.DEFLATE)
                 .compact();
         // @formatter:on
@@ -127,7 +131,7 @@ public class JWTTokenHandler {
 
     public Collection<DatawaveUser> createUsersFromToken(String token, String claimName) {
         logger.trace("Attempting to parse JWT {}", token);
-        Jws<Claims> claimsJws = Jwts.parser().setSigningKey(signatureCheckKey).parseClaimsJws(token);
+        Jws<Claims> claimsJws = jwtParser.parseClaimsJws(token);
         Claims claims = claimsJws.getBody();
         logger.trace("Resulting claims: {}", claims);
         List<?> principalsClaim = claims.get(claimName, List.class);
