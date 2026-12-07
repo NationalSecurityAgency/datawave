@@ -30,7 +30,7 @@ public class IpAddress extends Attribute<IpAddress> implements Serializable {
     public IpAddress(String ipAddress, Key docKey, boolean toKeep) {
         super(docKey, toKeep);
         setValue(ipAddress);
-        setNormalizedValue(ipAddress);
+        setNormalizedValue();
         validate();
     }
 
@@ -58,8 +58,8 @@ public class IpAddress extends Attribute<IpAddress> implements Serializable {
         this.value = datawave.data.type.util.IpAddress.parse(value);
     }
 
-    private void setNormalizedValue(String value) {
-        this.normalizedValue = datawave.data.type.util.IpAddress.parse(value).toZeroPaddedString();
+    private void setNormalizedValue() {
+        this.normalizedValue = this.value.toZeroPaddedString();
     }
 
     @Override
@@ -74,7 +74,7 @@ public class IpAddress extends Attribute<IpAddress> implements Serializable {
         readMetadata(in);
         String ipString = WritableUtils.readString(in);
         setValue(ipString);
-        setNormalizedValue(ipString);
+        setNormalizedValue();
         this.toKeep = WritableUtils.readVInt(in) != 0;
         validate();
     }
@@ -135,7 +135,7 @@ public class IpAddress extends Attribute<IpAddress> implements Serializable {
         readMetadata(kryo, input);
         String ipAddressString = input.readString();
         setValue(ipAddressString);
-        setNormalizedValue(ipAddressString);
+        setNormalizedValue();
         this.toKeep = input.readBoolean();
         validate();
     }
