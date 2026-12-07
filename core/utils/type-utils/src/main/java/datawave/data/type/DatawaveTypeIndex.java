@@ -8,7 +8,7 @@ import java.util.stream.Collectors;
 /**
  * A utility class that returns an index for a given Datawave {@link Type}
  */
-public class DatawaveTypeIndex {
+public final class DatawaveTypeIndex {
 
     private DatawaveTypeIndex() {
         // static utility
@@ -46,9 +46,16 @@ public class DatawaveTypeIndex {
         }
     }
 
-    private static final Map<Integer,String> indexToClassName;
-    static {
-        indexToClassName = classNameIndex.entrySet().stream().collect(Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey));
+    private static final Map<Integer,String> indexToClassName = classNameIndex.entrySet().stream()
+                    .collect(Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey));
+
+    /**
+     * Get the number of registered built-in types.
+     *
+     * @return the number of registered types
+     */
+    public static int size() {
+        return classNameIndex.size();
     }
 
     /**

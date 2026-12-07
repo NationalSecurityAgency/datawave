@@ -14,6 +14,7 @@ class DatawaveAttributeIndexTest {
         Class<?>[] expected = {AttributeBag.class, Attributes.class, Cardinality.class, Content.class, DiacriticContent.class, DocumentKey.class,
                 GeoPoint.class, Geometry.class, GroupingAttribute.class, IpAddress.class, Latitude.class, Longitude.class, Metadata.class, Numeric.class,
                 PreNormalizedAttribute.class, TimingMetadata.class, TypeAttribute.class, WaitWindowExceededMetadata.class};
+        assertEquals(expected.length, DatawaveAttributeIndex.size(), "Update the wire compatibility list when registering an attribute");
         for (int index = 1; index <= expected.length; index++) {
             assertEquals(expected[index - 1].getName(), DatawaveAttributeIndex.getAttributeClassName(index));
             assertEquals(index, DatawaveAttributeIndex.getAttributeIndex(expected[index - 1].getName()));

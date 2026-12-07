@@ -10,7 +10,7 @@ import datawave.query.common.grouping.GroupingAttribute;
 /**
  * A utility class that returns an index for a given Datawave {@link Attribute}
  */
-public class DatawaveAttributeIndex {
+public final class DatawaveAttributeIndex {
 
     private DatawaveAttributeIndex() {
         // static utility
@@ -47,9 +47,16 @@ public class DatawaveAttributeIndex {
         }
     }
 
-    private static final Map<Integer,String> indexToClassName;
-    static {
-        indexToClassName = classNameIndex.entrySet().stream().collect(Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey));
+    private static final Map<Integer,String> indexToClassName = classNameIndex.entrySet().stream()
+                    .collect(Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey));
+
+    /**
+     * Get the number of registered built-in attributes.
+     *
+     * @return the number of registered attributes
+     */
+    public static int size() {
+        return classNameIndex.size();
     }
 
     /**
