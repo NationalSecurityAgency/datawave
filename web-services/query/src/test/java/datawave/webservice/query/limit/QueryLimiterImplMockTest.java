@@ -43,10 +43,7 @@ class QueryLimiterImplMockTest {
     private UserLimitProvider userLimitProvider;
 
     @Mock
-    private QueryLogicGroupLimitProvider groupLimitProvider;
-
-    @Mock
-    private SystemLimitProvider systemLimitProvider;
+    private LimitProvider limitProvider;
 
     @Mock
     private QueryHeartbeatCache heartbeatCache;

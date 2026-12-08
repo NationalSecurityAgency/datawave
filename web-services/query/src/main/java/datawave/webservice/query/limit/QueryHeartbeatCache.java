@@ -123,6 +123,15 @@ public class QueryHeartbeatCache {
     }
 
     /**
+     * Return whether this cache is empty of heartbeats.
+     *
+     * @return true if the cache is empty, or false otherwise.
+     */
+    public boolean isEmpty() {
+        return cache.asMap().isEmpty();
+    }
+
+    /**
      * If any {@link QueryHeartbeat} values are stored in the cache for the given query IDs, remove them from the cache and stop them via
      * {@link QueryHeartbeat#stopWithoutNotifyingListener()}.
      *

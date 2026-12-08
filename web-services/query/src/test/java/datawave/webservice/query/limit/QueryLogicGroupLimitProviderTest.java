@@ -1,6 +1,7 @@
 package datawave.webservice.query.limit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 import java.util.ArrayList;
@@ -22,6 +23,69 @@ class QueryLogicGroupLimitProviderTest {
     void tearDown() {
         provider = null;
         configs.clear();
+    }
+
+    /**
+     * Tests for the initialization of a {@link QueryLogicGroupLimitProvider}.
+     */
+    @Nested
+    class InitializationTest {
+
+        /**
+         * Verify that configurations with blank group names are forbidden.
+         */
+        @Test
+        void testConfigWithBlankGroupName() {
+            givenConfig(" ", "TLDQueryLogic", 50);
+
+            assertThatThrownBy(QueryLogicGroupLimitProviderTest.this::initProvider).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("Query logic group limit configuration given with blank group name");
+        }
+
+        /**
+         * Verify that multiple configurations with the same group name are forbidden.
+         */
+        @Test
+        void testMultipleConfigsWithSameGroupName() {
+            givenConfig("TLD", "TLDQueryLogic", 50);
+            givenConfig("TLD", "TLD*", 25);
+
+            assertThatThrownBy(QueryLogicGroupLimitProviderTest.this::initProvider).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("Multiple query logic group configurations given with group name 'TLD'");
+        }
+
+        /**
+         * Verify that configurations with negative limits are forbidden.
+         */
+        @Test
+        void testConfigWithNegativeLimit() {
+            givenConfig("TLD", "TLDQueryLogic", -1);
+
+            assertThatThrownBy(QueryLogicGroupLimitProviderTest.this::initProvider).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("Negative limit given for query logic group 'TLD'");
+        }
+
+        /**
+         * Verify that configurations with blank query logic patterns are forbidden.
+         */
+        @Test
+        void testConfigWithBlankQueryLogicPattern() {
+            givenConfig("TLD", " ", 50);
+
+            assertThatThrownBy(QueryLogicGroupLimitProviderTest.this::initProvider).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("Blank query logic pattern given for query logic group 'TLD'");
+        }
+
+        /**
+         * Verify that query logic patterns that cannot be compiled are forbidden.
+         */
+        @Test
+        void testConfigWithUncompilableQueryLogicPattern() {
+            givenConfig("TLD", "TLD[", 50);
+
+            assertThatThrownBy(QueryLogicGroupLimitProviderTest.this::initProvider).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("Invalid regex in query logic pattern 'TLD[' for query logic group 'TLD'");
+        }
     }
 
     /**

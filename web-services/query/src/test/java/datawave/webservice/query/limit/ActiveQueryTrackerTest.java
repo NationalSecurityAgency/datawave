@@ -106,7 +106,7 @@ class ActiveQueryTrackerTest {
         tracker.trackQuery(queryId, user, system, queryLogic, true);
 
         // @formatter:off
-        assertThatThrownBy(() -> tracker.trackQuery(queryId, user, system, queryLogic, true)).isInstanceOf(ActiveQueryException.class)
+        assertThatThrownBy(() -> tracker.trackQuery(queryId, user, system, queryLogic, true)).isInstanceOf(QueryLimitException.class)
                         .hasMessage("Failed to track query " + queryId)
                         .hasRootCauseInstanceOf(QueryAlreadyTrackedException.class)
                         .hasRootCauseMessage("Query " + queryId + " is already being tracked");
@@ -341,7 +341,7 @@ class ActiveQueryTrackerTest {
 
         // @formatter:off
         assertThatThrownBy(() -> tracker.trackQuery(queryId, user, system, queryLogic, true))
-                        .isInstanceOf(ActiveQueryException.class)
+                        .isInstanceOf(QueryLimitException.class)
                         .hasMessage("Failed to track query " + queryId)
                         .hasRootCauseInstanceOf(NodeCreationTimeoutException.class)
                         .hasRootCauseMessage("Failed to create nodes in Zookeeper within timeout of 1 NANOSECONDS");

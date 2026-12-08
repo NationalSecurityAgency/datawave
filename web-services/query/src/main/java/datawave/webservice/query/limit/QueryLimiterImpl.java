@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import javax.annotation.PostConstruct;
@@ -113,30 +114,29 @@ public class QueryLimiterImpl implements QueryLimiter {
     @Inject
     private ApplicationContext applicationContext;
 
+    @SpringBean(name = "queryLimitConfigPublisher")
+    @Inject
+    private QueryLimitConfigPublisher queryLimitConfigPublisher;
+
     /**
      * The cache of query heartbeats.
      */
     private QueryHeartbeatCache heartbeatCache;
 
     /**
-     * Provides configured limits for query logic groups.
+     * Provides configured limits for users, systems, and query logic groups.
      */
-    private QueryLogicGroupLimitProvider queryLogicGroupLimitProvider;
-
-    /**
-     * Provides configured limits for users.
-     */
-    private UserLimitProvider userLimitProvider;
-
-    /**
-     * Provides configured limits for systems.
-     */
-    private SystemLimitProvider systemLimitProvider;
+    private LimitProvider limitProvider;
 
     /**
      * The tracker responsible for interfacing with Zookeeper.
      */
     private ActiveQueryTracker activeQueryTracker;
+
+    /**
+     * The listener for updates to the query limits.
+     */
+    private Consumer<QueryLimitConfiguration> limitUpdateListener;
 
     /**
      * Set the configuration for this {@link QueryLimiterImpl}. The configuration within will not be applied until {@link #setup()} is called.
@@ -208,7 +208,6 @@ public class QueryLimiterImpl implements QueryLimiter {
      */
     private void activate() {
         lock.writeLock().lock();
-        boolean resourcesInitialized = this.activeQueryTracker != null;
         try {
             if (log.isDebugEnabled()) {
                 log.debug("Activating limiter with configuration {}", this.config);
@@ -218,24 +217,29 @@ public class QueryLimiterImpl implements QueryLimiter {
             checkNotNull(this.config.getMode(), "Limiter mode cannot be null");
 
             // Do nothing if the query limiter mode is DISABLED. All methods will effectively become no-ops.
-            if (config.getMode() != QueryLimiterMode.DISABLED) {
-                initLimitProviders();
+            if (config.getMode() == QueryLimiterMode.DISABLED) {
+                deactivate(State.READY);
+                closeZookeeperResources();
+            } else {
+                // Otherwise, initialize the underlying resources.
+                initLimitProvider();
                 initZkClient();
                 initHeartbeatCache();
+                listenForLimitUpdates();
                 initActiveQueryTracker();
-            } else {
-                deactivate(State.READY);
-                closeResources();
             }
 
             setState(State.READY);
         } catch (Exception e) {
             log.error("Failed to activate limiter", e);
-            // Release resources from failed initialization, but preserve existing heartbeats after failed reconfiguration.
-            if (!resourcesInitialized) {
-                closeResources();
-            }
+            // Deactivate the query limiter with a failed state.
             deactivate(State.FAILED);
+            // If no heartbeats exist, we can close the Zookeeper client and any resources dependent on it. Heartbeats can only be created and added to the
+            // cache via methods in this limiter that are guarded by a read lock. The write lock for this activate method will block those methods, so it is
+            // safe to use the heartbeat cache's current status to determine whether to close Zookeeper-dependent resources.
+            if (this.heartbeatCache == null || this.heartbeatCache.isEmpty()) {
+                closeZookeeperResources();
+            }
             throw new RuntimeException("Failed to activate limiter", e);
         } finally {
             lock.writeLock().unlock();
@@ -243,29 +247,19 @@ public class QueryLimiterImpl implements QueryLimiter {
     }
 
     /**
-     * Initialize the limit providers.
+     * Initialize the limit provider.
      */
-    private void initLimitProviders() {
+    private void initLimitProvider() {
         lock.writeLock().lock();
         try {
             if (log.isDebugEnabled()) {
                 log.debug("Creating limit providers from query limit configuration {}", this.config.getLimitConfiguration());
             }
 
-            QueryLimitConfiguration limitConfiguration = this.config.getLimitConfiguration();
-            checkNotNull(limitConfiguration, "Query limit configuration cannot be null");
-            checkArgument(limitConfiguration.getDefaultUserQueryLimit() > 0, "Default user query limit must be greater than 0");
-            checkArgument(limitConfiguration.getInternalCacheMaxSize() > 0, "Internal max cache size must be greater than 0");
-
-            this.queryLogicGroupLimitProvider = new QueryLogicGroupLimitProvider(limitConfiguration.getInternalCacheMaxSize(),
-                            limitConfiguration.getQueryLogicGroupConfigs());
-            this.userLimitProvider = new UserLimitProvider(limitConfiguration.getDefaultUserQueryLimit(), limitConfiguration.getInternalCacheMaxSize(),
-                            limitConfiguration.getUserConfigs(), queryLogicGroupLimitProvider);
-            this.systemLimitProvider = new SystemLimitProvider(limitConfiguration.getDefaultSystemQueryLimit(), limitConfiguration.getInternalCacheMaxSize(),
-                            limitConfiguration.getSystemConfigs(), queryLogicGroupLimitProvider);
+            this.limitProvider = new LimitProvider(this.config.getLimitConfiguration());
         } catch (Exception e) {
-            log.error("Failed to initialize limit providers", e);
-            throw new RuntimeException("Failed to initialize limit providers", e);
+            log.error("Failed to initialize limit provider", e);
+            throw new QueryLimitException("Failed to initialize limit provider", e);
         } finally {
             lock.writeLock().unlock();
         }
@@ -298,7 +292,7 @@ public class QueryLimiterImpl implements QueryLimiter {
             log.error("Failed to initialize Zookeeper client", e);
             // If an error occurred, ensure the Zookeeper client is closed to avoid leaking the connection.
             closeZkClient();
-            throw new RuntimeException("Failed to initialize Zookeeper client", e);
+            throw new QueryLimitException("Failed to initialize Zookeeper client", e);
         } finally {
             lock.writeLock().unlock();
         }
@@ -322,10 +316,75 @@ public class QueryLimiterImpl implements QueryLimiter {
             }
         } catch (Exception e) {
             log.error("Failed to initialize heartbeat cache", e);
-            throw new RuntimeException("Failed to initialize heartbeat cache", e);
+            throw new QueryLimitException("Failed to initialize heartbeat cache", e);
         } finally {
             lock.writeLock().unlock();
         }
+    }
+
+    /**
+     * Listen for updates to the {@link QueryLimitConfiguration} from {@link #queryLimitConfigPublisher}.
+     */
+    private void listenForLimitUpdates() {
+        lock.writeLock().lock();
+        try {
+            if (this.queryLimitConfigPublisher != null) {
+                if (this.limitUpdateListener == null) {
+                    log.debug("Creating listener for query limit configuration updates");
+                    this.limitUpdateListener = createLimitUpdateListener();
+                    this.queryLimitConfigPublisher.addListener(this.limitUpdateListener);
+                } else {
+                    log.debug("Already listening for query limit configuration updates");
+                }
+            } else {
+                log.debug("Query limit configuration publisher is null, cannot listen for query limit configuration updates");
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Create a {@link Consumer} that will accept a new {@link QueryLimitConfiguration}
+     *
+     * @return the new consumer
+     */
+    private Consumer<QueryLimitConfiguration> createLimitUpdateListener() {
+        return newConfig -> {
+            lock.writeLock().lock();
+            try {
+                if (log.isDebugEnabled()) {
+                    log.debug("Received query limit configuration update from publisher: {}", newConfig);
+                }
+
+                if (config == null) {
+                    log.warn("Query limiter configuration is null, cannot apply query limit update.");
+                } else if (config.getMode() == QueryLimiterMode.DISABLED) {
+                    log.warn("Query limiter is disabled, cannot apply query limit update");
+                } else {
+                    try {
+                        // Verify we can create a limit provider from the given configuration. The constructor will throw an exception if it is invalid.
+                        new LimitProvider(newConfig);
+                    } catch (Exception e) {
+                        log.warn("Cannot apply query limit update from invalid query limit configuration", e);
+                        return;
+                    }
+                    try {
+                        log.debug("Applying query limit update and re-activating");
+                        // At this point we know we were given a valid query limit configuration. Update the query limiter config.
+                        this.config.setLimitConfiguration(newConfig);
+                        // Re-activate the query limiter to reinitialize the limit provider from the new limit config. If activation failed before due to an
+                        // invalid query limit config, this will ensure resources like the zookeeper client and heartbeat cache are initialized.
+                        activate();
+                    } catch (Exception e) {
+                        // If an error occurs, it should be for a reason other than the new query limit configuration, e.g. an invalid Zookeeper client config.
+                        log.error("Failed to re-activate query limiter after query limit config update", e);
+                    }
+                }
+            } finally {
+                lock.writeLock().unlock();
+            }
+        };
     }
 
     /**
@@ -334,7 +393,7 @@ public class QueryLimiterImpl implements QueryLimiter {
     private void initActiveQueryTracker() {
         lock.writeLock().lock();
         try {
-            if (activeQueryTracker == null) {
+            if (activeQueryTracker == null || heartbeatCache != null && heartbeatCache.getQueryIds().isEmpty()) {
                 log.debug("Creating active query tracker");
                 this.activeQueryTracker = new ActiveQueryTracker(this.zkClient, config.getNodeCreationTimeout(), config.getNodeCreationTimeoutUnit());
             } else {
@@ -342,7 +401,7 @@ public class QueryLimiterImpl implements QueryLimiter {
             }
         } catch (Exception e) {
             log.error("Failed to initialize active query tracker", e);
-            throw new RuntimeException("Failed to initialize active query tracker", e);
+            throw new QueryLimitException("Failed to initialize active query tracker", e);
         } finally {
             lock.writeLock().unlock();
         }
@@ -357,9 +416,7 @@ public class QueryLimiterImpl implements QueryLimiter {
             log.debug("Deactivating limiter.");
             setState(newState);
 
-            this.queryLogicGroupLimitProvider = null;
-            this.systemLimitProvider = null;
-            this.userLimitProvider = null;
+            this.limitProvider = null;
         } catch (Exception e) {
             log.error("Error when deactivating limiter", e);
             throw e;
@@ -378,16 +435,17 @@ public class QueryLimiterImpl implements QueryLimiter {
         try {
             log.debug("Shutting down limiter");
             deactivate(State.CLOSED);
-            closeResources();
+            closeZookeeperResources();
         } finally {
             lock.writeLock().unlock();
         }
     }
 
     /**
-     * Close tracking resources, stopping heartbeats before closing the Zookeeper client.
+     * Close tracking resources that depend on a connection to Zookeeper, stopping heartbeats before closing the Zookeeper client. The Zookeeper client will be
+     * closed after closing all other dependent resources.
      */
-    private void closeResources() {
+    private void closeZookeeperResources() {
         lock.writeLock().lock();
         try {
             // Shut down the heartbeat cache, and stop all heartbeats. This needs to be done before closing the Zookeeper client.
@@ -531,7 +589,7 @@ public class QueryLimiterImpl implements QueryLimiter {
             // Track the query information only if
             QueryLimiterMode mode = config.getMode();
             if (mode.isTrackingEnabled()) {
-                boolean systemCountsTowardsUserLimits = systemLimitProvider.countsAgainstUserLimit(system);
+                boolean systemCountsTowardsUserLimits = limitProvider.systemCountsAgainstUserLimit(system);
                 QueryHeartbeat heartbeat;
                 // Get a lock mapped to the query ID. This will prevent write clashes across same EJB Container ecosystem, but not across distributed systems.
                 // Due to the nature of UUID, the chances for UUID collisions after generating a new id is vanishingly small. However, if a situation arises
@@ -745,7 +803,7 @@ public class QueryLimiterImpl implements QueryLimiter {
          */
         private void checkUserLimits() throws Exception {
             // If there are custom limits configured for the user, check against them. Otherwise, check against the default user limits.
-            if (userLimitProvider.hasCustomLimits(userDn)) {
+            if (limitProvider.userHasCustomLimits(userDn)) {
                 checkCustomUserLimits();
             } else {
                 checkDefaultQueryLogicLimits();
@@ -756,14 +814,14 @@ public class QueryLimiterImpl implements QueryLimiter {
          * Check against custom user limits.
          */
         private void checkCustomUserLimits() throws Exception {
-            UserLimits userLimits = userLimitProvider.getCustomLimits(userDn);
+            UserLimits userLimits = limitProvider.getUserLimits(userDn);
             Map<String,Integer> groupLimits;
             // If the user has custom query logic group limits, check query logic totals against them. Otherwise, check query logic totals against the default
             // query logic group limits.
             if (userLimits.overridesAnyGroupLimits()) {
                 groupLimits = userLimits.getBestGroupLimits(queryLogic);
             } else {
-                groupLimits = queryLogicGroupLimitProvider.getBestGroupLimits(queryLogic);
+                groupLimits = limitProvider.getBestGroupLimits(queryLogic);
             }
 
             checkUserLimits(groupLimits, userLimits.getQueryLimit());
@@ -773,8 +831,8 @@ public class QueryLimiterImpl implements QueryLimiter {
          * Check against the default user limit and query logic group limits.
          */
         private void checkDefaultQueryLogicLimits() throws Exception {
-            Map<String,Integer> groupLimits = queryLogicGroupLimitProvider.getBestGroupLimits(queryLogic);
-            checkUserLimits(groupLimits, userLimitProvider.getDefaultUserQueryLimit());
+            Map<String,Integer> groupLimits = limitProvider.getBestGroupLimits(queryLogic);
+            checkUserLimits(groupLimits, limitProvider.getDefaultUserQueryLimit());
         }
 
         /**
@@ -836,10 +894,10 @@ public class QueryLimiterImpl implements QueryLimiter {
         private void checkSystemLimits() throws Exception {
             Set<String> queryLogics = new HashSet<>();
             int totalSystemQueries = 0;
-            int queryLimit = systemLimitProvider.getDefaultSystemQueryLimit();
+            int queryLimit = limitProvider.getDefaultSystemQueryLimit();
 
             // Check if any custom limits apply for the system.
-            Optional<SystemLimits> optional = systemLimitProvider.getCustomLimits(system);
+            Optional<SystemLimits> optional = limitProvider.getSystemLimits(system);
             if (optional.isPresent()) {
                 SystemLimits systemLimits = optional.get();
                 // If so, update the system query limit to use the custom value.
@@ -903,7 +961,7 @@ public class QueryLimiterImpl implements QueryLimiter {
             // If any relevant groups were found, include any other query logics that match against at least one of the relevant groups.
             // We track query logics that we have seen before (on this system and others) in Zookeeper.
             Set<String> groups = groupsToLimits.keySet();
-            Map<String,Matcher> groupMatchers = queryLogicGroupLimitProvider.getGroupMatchers(groups);
+            Map<String,Matcher> groupMatchers = limitProvider.getGroupMatchers(groups);
             for (String group : groups) {
                 checkers.add(new QueryLogicGroupLimitChecker(group, groupMatchers.get(group), groupsToLimits.get(group)));
             }

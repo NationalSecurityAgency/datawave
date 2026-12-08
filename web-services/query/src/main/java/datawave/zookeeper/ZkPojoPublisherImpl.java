@@ -37,8 +37,6 @@ import org.apache.zookeeper.data.Stat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.ctc.wstx.stax.WstxInputFactory;
-import com.ctc.wstx.stax.WstxOutputFactory;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonFactory;
@@ -49,7 +47,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 
-import datawave.ingest.util.ThreadUtil;
+import datawave.concurrent.ThreadUtils;
 import datawave.util.StringUtils;
 
 /**
@@ -93,7 +91,9 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      * Mapper for XML files.
      */
     // Ensure the mapper is created with factories that support the StAX2 API.
-    private static final XmlMapper xmlMapper = new XmlMapper(new WstxInputFactory(), new WstxOutputFactory());
+    // private static final XmlMapper xmlMapper = new XmlMapper(new WstxInputFactory(), new WstxOutputFactory());
+    // TODO: remove above if a default XmlMapper works in WildFly 26.
+    private static final XmlMapper xmlMapper = new XmlMapper();
 
     /**
      * Mapper for YAML files.
@@ -275,7 +275,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                 }
 
                 // Ensure the caches are initialized before marking the publisher as ready.
-                boolean cachesInitialized = ThreadUtil.blockUntil(TimeUnit.SECONDS.toMillis(5), 500,
+                boolean cachesInitialized = ThreadUtils.blockUntil(5L, TimeUnit.SECONDS, 500L, TimeUnit.MILLISECONDS,
                                 () -> pathCacheInitialized.get() && triggerCacheInitialized.get());
                 if (!cachesInitialized) {
                     throw new IllegalStateException("Failed to initialize path and trigger caches within 5 seconds");

@@ -84,10 +84,8 @@ public class ActiveQueryTracker {
      * @param systemCountsAgainstUserLimit
      *            whether queries on the system count towards the user limit
      * @return a new query heartbeat that can close the ephemeral nodes associated with the query
-     * @throws ActiveQueryException if an error occurs
      */
-    public QueryHeartbeat trackQuery(String queryId, String userDn, String system, String queryLogic, boolean systemCountsAgainstUserLimit)
-                    throws ActiveQueryException {
+    public QueryHeartbeat trackQuery(String queryId, String userDn, String system, String queryLogic, boolean systemCountsAgainstUserLimit) {
         // Normalize the userDN, system, and queryLogic.
         userDn = userDn.trim().toLowerCase();
         system = system.trim();
@@ -144,7 +142,7 @@ public class ActiveQueryTracker {
 
         } catch (Exception e) {
             log.error("Failed to track query {}", queryId, e);
-            throw new ActiveQueryException("Failed to track query " + queryId, e);
+            throw new QueryLimitException("Failed to track query " + queryId, e);
         }
 
         return heartbeat;
@@ -178,7 +176,7 @@ public class ActiveQueryTracker {
                 try {
                     node.close();
                 } catch (Exception e1) {
-                    e.addSuppressed(new ActiveQueryException("Error closing PersistentNode", e1));
+                    e.addSuppressed(new QueryLimitException("Error closing PersistentNode", e1));
                 }
             }
             Thread.currentThread().interrupt();

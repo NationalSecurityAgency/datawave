@@ -81,6 +81,26 @@ class QueryHeartbeatCacheTest {
     }
 
     /**
+     * Verify tha {@link QueryHeartbeatCache#isEmpty()} returns the correct status of the underlying cache.
+     */
+    @Test
+    void testIsEmpty() throws InterruptedException {
+        assertThat(cache.isEmpty()).isTrue();
+
+        QueryHeartbeat heartbeat1 = createHeartbeat("queryId1");
+        QueryHeartbeat heartbeat2 = createHeartbeat("queryId2");
+        cache.put(heartbeat1);
+        cache.put(heartbeat2);
+        assertThat(cache.isEmpty()).isFalse();
+
+        cache.stopAndRemove("queryId1");
+        assertThat(cache.isEmpty()).isFalse();
+
+        cache.stopAndRemove("queryId2");
+        assertThat(cache.isEmpty()).isTrue();
+    }
+
+    /**
      * Verify that {@link QueryHeartbeatCache#stopAndRemove(Collection)} removes the heartbeats, and does not throw an error if a mapping is not found.
      */
     @Test
