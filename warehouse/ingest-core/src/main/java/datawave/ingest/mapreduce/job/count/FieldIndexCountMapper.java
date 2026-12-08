@@ -1,5 +1,6 @@
 package datawave.ingest.mapreduce.job.count;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -28,8 +29,11 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.ByteWritable;
 import org.apache.hadoop.io.LongWritable;
+import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Mapper;
+import org.apache.hadoop.mapreduce.lib.output.MultipleOutputs;
+import org.apache.log4j.Logger;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -40,6 +44,25 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWri
     static final String PREFIX = "datawave.field.count.";
     static final Text CRYPTO_PROPERTIES = new Text(PREFIX + "cryptoProperties");
     static final ObjectMapper JSON = new ObjectMapper();
+
+    static final String RETRY_OUTPUT = "retry";
+
+    enum Counters {
+        TABLETS_WITH_MISSING_RFILES
+    }
+
+    private static final Logger log = Logger.getLogger(FieldIndexCountMapper.class);
+    private MultipleOutputs<Text,ByteWritable> outputs;
+
+    @Override
+    protected void setup(Context context) {
+        outputs = new MultipleOutputs<>(context);
+    }
+
+    @Override
+    protected void cleanup(Context context) throws IOException, InterruptedException {
+        outputs.close();
+    }
 
     public static class Tablet {
         public byte[] previous;
@@ -62,8 +85,17 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWri
             List<SortedKeyValueIterator<Key,Value>> files = new ArrayList<>();
             for (Map.Entry<String,Long> file : tablet.files.entrySet()) {
                 Path path = new Path(file.getKey());
-                FileSKVIterator reader = FileOperations.getInstance().newReaderBuilder().forFile(path.toString(), path.getFileSystem(conf), conf, crypto)
-                                .withTableConfiguration(DefaultConfiguration.getInstance()).build();
+                FileSKVIterator reader;
+                try {
+                    reader = FileOperations.getInstance().newReaderBuilder().forFile(path.toString(), path.getFileSystem(conf), conf, crypto)
+                                    .withTableConfiguration(DefaultConfiguration.getInstance()).build();
+                } catch (FileNotFoundException e) {
+                    // No records from this tablet have been emitted. Commit its bounds with this task attempt for the driver to replan.
+                    log.warn("Deferring tablet after missing RFile " + path);
+                    outputs.write(RETRY_OUTPUT, NullWritable.get(), line);
+                    context.getCounter(Counters.TABLETS_WITH_MISSING_RFILES).increment(1);
+                    return;
+                }
                 resources.register(reader::close);
                 files.add(file.getValue() == null ? reader : new TimeSettingIterator(reader, file.getValue()));
             }

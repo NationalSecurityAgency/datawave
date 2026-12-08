@@ -1,9 +1,11 @@
 package datawave.ingest.mapreduce.job.count;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.Writer;
 import java.nio.file.Files;
@@ -14,6 +16,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.accumulo.core.client.Accumulo;
 import org.apache.accumulo.core.client.AccumuloClient;
@@ -26,7 +29,11 @@ import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.accumulo.minicluster.MiniAccumuloCluster;
 import org.apache.accumulo.minicluster.MiniAccumuloConfig;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FSDataInputStream;
+import org.apache.hadoop.fs.LocalFileSystem;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.mapreduce.Job;
+import org.apache.hadoop.mapreduce.lib.input.NLineInputFormat;
 import org.apache.hadoop.util.ToolRunner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,6 +41,33 @@ import org.junit.jupiter.api.io.TempDir;
 class FieldIndexCountJobTest {
     @TempDir
     Path temp;
+
+    @Test
+    void batchesTabletsAndRespectsExplicitOverrides() throws IOException {
+        Job job = Job.getInstance(new Configuration());
+        FieldIndexCountJob.configureTabletBatchSize(job);
+        assertEquals(32, NLineInputFormat.getNumLinesPerSplit(job));
+        for (int size : List.of(1, 8)) {
+            NLineInputFormat.setNumLinesPerSplit(job, size);
+            FieldIndexCountJob.configureTabletBatchSize(job);
+            assertEquals(size, NLineInputFormat.getNumLinesPerSplit(job));
+        }
+        NLineInputFormat.setNumLinesPerSplit(job, 0);
+        assertThrows(IllegalArgumentException.class, () -> FieldIndexCountJob.configureTabletBatchSize(job));
+    }
+
+    // Exercise missing RFiles in the local job runner without depending on garbage collection timing.
+    public static class MissingRFileSystem extends LocalFileSystem {
+        static final AtomicBoolean failNext = new AtomicBoolean();
+
+        @Override
+        public FSDataInputStream open(org.apache.hadoop.fs.Path path, int bufferSize) throws IOException {
+            if (path.getName().endsWith(".rf") && failNext.compareAndSet(true, false)) {
+                throw new FileNotFoundException(path.toString());
+            }
+            return super.open(path, bufferSize);
+        }
+    }
 
     @Test
     void rejectsMissingUid() {
@@ -93,7 +127,20 @@ class FieldIndexCountJobTest {
                 conf.set("fs.defaultFS", "file:///");
                 String[] args = {"shard", "F", "counts", temp.resolve("work").toString(), "2", "-i", cluster.getInstanceName(), "-zk", cluster.getZooKeepers(),
                         "-u", "root", "-p", "test"};
-                assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
+                Configuration missingFileConf = new Configuration(conf);
+                missingFileConf.setClass("fs.file.impl", MissingRFileSystem.class, LocalFileSystem.class);
+                missingFileConf.setBoolean("fs.file.impl.disable.cache", true);
+                missingFileConf.setInt(FieldIndexCountJob.MISSING_FILE_RETRIES, 0);
+                MissingRFileSystem.failNext.set(true);
+                assertEquals(1, ToolRunner.run(missingFileConf, new FieldIndexCountJob(), args));
+                try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
+                    assertFalse(scanner.iterator().hasNext());
+                }
+
+                missingFileConf.setInt(FieldIndexCountJob.MISSING_FILE_RETRIES, 1);
+                MissingRFileSystem.failNext.set(true);
+                assertEquals(0, ToolRunner.run(missingFileConf, new FieldIndexCountJob(), args));
+                assertFalse(MissingRFileSystem.failNext.get());
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
                 String[] legacy = {properties.toString(), "shard", "F", "counts", temp.resolve("work").toString(), "2"};
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), legacy));

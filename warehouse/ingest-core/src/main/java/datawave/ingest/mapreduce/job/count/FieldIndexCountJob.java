@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -47,12 +48,14 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.io.ByteWritable;
 import org.apache.hadoop.io.LongWritable;
+import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.SequenceFile;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Job;
 import org.apache.hadoop.mapreduce.MRJobConfig;
 import org.apache.hadoop.mapreduce.lib.input.LineRecordReader;
 import org.apache.hadoop.mapreduce.lib.input.NLineInputFormat;
+import org.apache.hadoop.mapreduce.lib.output.MultipleOutputs;
 import org.apache.hadoop.mapreduce.lib.output.SequenceFileOutputFormat;
 import org.apache.hadoop.mapreduce.security.TokenCache;
 import org.apache.hadoop.util.Tool;
@@ -67,6 +70,8 @@ public class FieldIndexCountJob extends Configured implements Tool {
     private static final Logger log = Logger.getLogger(FieldIndexCountJob.class);
     private static final String STATUS = "status";
     private static final String COMPLETE = "complete";
+
+    static final String MISSING_FILE_RETRIES = PREFIX + "missingFileRetries";
 
     public static void main(String[] args) throws Exception {
         System.exit(ToolRunner.run(new FieldIndexCountJob(), args));
@@ -140,6 +145,8 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.setReducerClass(FieldIndexCountReducer.class);
             job.setNumReduceTasks(reducers);
             job.setInputFormatClass(NLineInputFormat.class);
+            configureTabletBatchSize(job);
+            MultipleOutputs.addNamedOutput(job, FieldIndexCountMapper.RETRY_OUTPUT, SequenceFileOutputFormat.class, NullWritable.class, Text.class);
             job.setMapOutputKeyClass(Text.class);
             job.setMapOutputValueClass(ByteWritable.class);
             job.setOutputKeyClass(Key.class);
@@ -165,17 +172,11 @@ public class FieldIndexCountJob extends Configured implements Tool {
             FileSystem fs = work.getFileSystem(getConf());
             fs.mkdirs(work, new FsPermission((short) 0700));
             try {
-                Path manifest = new Path(work, "tablets");
-                Set<Path> volumes = writeManifest(client, source, fs, manifest);
-                volumes.addAll(policyPaths);
-                TokenCache.obtainTokensForNamenodes(job.getCredentials(), volumes.toArray(new Path[0]), job.getConfiguration());
-                NLineInputFormat.addInputPath(job, manifest);
-                Path output = new Path(work, "counts");
-                SequenceFileOutputFormat.setOutputPath(job, output);
-                if (!job.waitForCompletion(true)) {
+                Map<Key,Long> totals = new TreeMap<>();
+                if (!countTablets(client, source, job, fs, work, policyPaths, totals)) {
                     return 1;
                 }
-                publish(client, counts, row, totals(fs, output), policies);
+                publish(client, counts, row, totals, policies);
                 return 0;
             } finally {
                 fs.delete(work, true);
@@ -195,21 +196,102 @@ public class FieldIndexCountJob extends Configured implements Tool {
         return helper.newClient();
     }
 
-    private static Set<Path> writeManifest(AccumuloClient client, String source, FileSystem fs, Path manifest) throws IOException {
+    static void configureTabletBatchSize(Job job) {
+        // Hadoop ships linespermap=1 in mapred-default.xml. Respect explicit site and command-line settings, including 1.
+        String[] sources = job.getConfiguration().getPropertySources(NLineInputFormat.LINES_PER_MAP);
+        int tablets = sources == null || Arrays.equals(sources, new String[] {"mapred-default.xml"}) ? 32 : NLineInputFormat.getNumLinesPerSplit(job);
+        if (tablets < 1) {
+            throw new IllegalArgumentException(NLineInputFormat.LINES_PER_MAP + " must be positive");
+        }
+        NLineInputFormat.setNumLinesPerSplit(job, tablets);
+    }
+
+    private boolean countTablets(AccumuloClient client, String source, Job template, FileSystem fs, Path work, Set<Path> policyPaths, Map<Key,Long> totals)
+                    throws Exception {
         String id = client.tableOperations().tableIdMap().get(source);
         if (id == null) {
             throw new IllegalArgumentException("Unknown table " + source);
         }
-        Set<Path> volumes = new HashSet<>();
-        boolean sawLastTablet = false;
-        try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(fs.create(manifest, false), StandardCharsets.UTF_8));
-                        TabletsMetadata tablets = TabletsMetadata.builder(client).forTable(TableId.of(id))
-                                        .fetch(TabletMetadata.ColumnType.FILES, TabletMetadata.ColumnType.PREV_ROW).checkConsistency().build()) {
+        int retries = template.getConfiguration().getInt(MISSING_FILE_RETRIES, 2);
+        if (retries < 0) {
+            throw new IllegalArgumentException(MISSING_FILE_RETRIES + " must be nonnegative");
+        }
+        TableId tableId = TableId.of(id);
+        FileStatus[] retryFiles = null;
+        long pending = 0;
+        for (int attempt = 0;; attempt++) {
+            Path manifest = new Path(work, "tablets-" + attempt);
+            Set<Path> volumes = new HashSet<>(policyPaths);
+            try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(fs.create(manifest, false), StandardCharsets.UTF_8))) {
+                if (retryFiles == null) {
+                    writeTablets(client, tableId, writer, volumes, null, null);
+                } else {
+                    long refreshed = writeRefreshedTablets(client, tableId, writer, volumes, retryFiles);
+                    if (refreshed != pending) {
+                        throw new IOException("Expected " + pending + " tablet ranges to refresh, found " + refreshed);
+                    }
+                }
+            }
+            Job job = Job.getInstance(template.getConfiguration());
+            job.getCredentials().addAll(template.getCredentials());
+            TokenCache.obtainTokensForNamenodes(job.getCredentials(), volumes.toArray(new Path[0]), job.getConfiguration());
+            NLineInputFormat.addInputPath(job, manifest);
+            Path output = new Path(work, "counts-" + attempt);
+            SequenceFileOutputFormat.setOutputPath(job, output);
+            if (!job.waitForCompletion(true)) {
+                return false;
+            }
+            retryFiles = fs.globStatus(new Path(output, FieldIndexCountMapper.RETRY_OUTPUT + "-m-*"));
+            pending = job.getCounters().findCounter(FieldIndexCountMapper.Counters.TABLETS_WITH_MISSING_RFILES).getValue();
+            if ((pending == 0) != (retryFiles.length == 0)) {
+                throw new IOException("Missing RFile counter disagrees with committed retry outputs");
+            }
+            if (pending > 0 && attempt == retries) {
+                log.error(pending + " tablet ranges still have missing RFiles after " + retries + " retries");
+                return false;
+            }
+            addTotals(fs, output, totals);
+            if (pending == 0) {
+                return true;
+            }
+            log.warn("Refreshing metadata for " + pending + " tablet ranges for retry " + (attempt + 1));
+        }
+    }
+
+    private long writeRefreshedTablets(AccumuloClient client, TableId id, BufferedWriter writer, Set<Path> volumes, FileStatus[] retryFiles)
+                    throws IOException {
+        long refreshed = 0;
+        for (FileStatus part : retryFiles) {
+            try (SequenceFile.Reader reader = new SequenceFile.Reader(getConf(), SequenceFile.Reader.file(part.getPath()))) {
+                Text line = new Text();
+                while (reader.next(NullWritable.get(), line)) {
+                    FieldIndexCountMapper.Tablet tablet = FieldIndexCountMapper.JSON.readValue(line.getBytes(), 0, line.getLength(),
+                                    FieldIndexCountMapper.Tablet.class);
+                    writeTablets(client, id, writer, volumes, tablet.previous == null ? null : new Text(tablet.previous),
+                                    tablet.end == null ? null : new Text(tablet.end));
+                    refreshed++;
+                }
+            }
+        }
+        return refreshed;
+    }
+
+    private static void writeTablets(AccumuloClient client, TableId id, BufferedWriter writer, Set<Path> volumes, Text previous, Text end) throws IOException {
+        boolean covered = false;
+        try (TabletsMetadata tablets = TabletsMetadata.builder(client).forTable(id).overlapping(previous, end)
+                        .fetch(TabletMetadata.ColumnType.FILES, TabletMetadata.ColumnType.PREV_ROW).checkConsistency().build()) {
             for (TabletMetadata metadata : tablets) {
-                sawLastTablet = metadata.getEndRow() == null;
+                Text lower = metadata.getPrevEndRow();
+                Text upper = metadata.getEndRow();
+                if (lower != null && (previous == null || lower.compareTo(previous) > 0)) {
+                    throw new IOException("Gap in tablet metadata for " + id);
+                }
+                // Splits and merges can change the tablet boundaries between passes. Only count the requested rows.
+                covered = upper == null || (end != null && upper.compareTo(end) >= 0);
                 FieldIndexCountMapper.Tablet tablet = new FieldIndexCountMapper.Tablet();
-                tablet.previous = metadata.getPrevEndRow() == null ? null : metadata.getPrevEndRow().copyBytes();
-                tablet.end = sawLastTablet ? null : metadata.getEndRow().copyBytes();
+                tablet.previous = previous == null ? null : previous.copyBytes();
+                Text last = covered ? end : upper;
+                tablet.end = last == null ? null : last.copyBytes();
                 for (Map.Entry<StoredTabletFile,DataFileValue> entry : metadata.getFilesMap().entrySet()) {
                     Path file = entry.getKey().getPath();
                     volumes.add(new Path(file.toUri().getScheme(), file.toUri().getAuthority(), "/"));
@@ -219,16 +301,18 @@ public class FieldIndexCountJob extends Configured implements Tool {
                     writer.write(FieldIndexCountMapper.JSON.writeValueAsString(tablet));
                     writer.newLine();
                 }
+                if (covered) {
+                    break;
+                }
+                previous = upper;
             }
         }
-        if (!sawLastTablet) {
-            throw new IOException("Incomplete tablet metadata for " + source);
+        if (!covered) {
+            throw new IOException("Incomplete tablet metadata for " + id);
         }
-        return volumes;
     }
 
-    private Map<Key,Long> totals(FileSystem fs, Path output) throws IOException {
-        Map<Key,Long> totals = new TreeMap<>();
+    private void addTotals(FileSystem fs, Path output, Map<Key,Long> totals) throws IOException {
         for (FileStatus part : fs.globStatus(new Path(output, "part-r-*"))) {
             try (SequenceFile.Reader reader = new SequenceFile.Reader(getConf(), SequenceFile.Reader.file(part.getPath()))) {
                 Key metric = new Key();
@@ -238,7 +322,6 @@ public class FieldIndexCountJob extends Configured implements Tool {
                 }
             }
         }
-        return totals;
     }
 
     private static boolean published(AccumuloClient client, String table, String row) {
