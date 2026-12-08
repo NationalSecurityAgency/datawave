@@ -72,6 +72,7 @@ When a query is marked as active via `QueryLimiter.countQueryTowardsLimits()`, i
 
 The following HTTP status codes have been added for responses from the webserver:
 ```
-412-20  - Concurrent query limit exceeded
+412-20  - Concurrent query limit exceeded for a user limit
+412-21  - Concurrent query limit exceeded for a system limit
 500-164 - Error checking concurrent query limits
 ```
