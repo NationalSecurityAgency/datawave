@@ -12,7 +12,9 @@ import datawave.data.normalizer.Normalizer;
 public class LcType extends BaseType<String> {
 
     private static final long serialVersionUID = -5102714749195917406L;
-    private static final long STATIC_SIZE = PrecomputedSizes.STRING_STATIC_REF * 2 + Sizer.REFERENCE;
+    private static final long STATIC_SIZE = PrecomputedSizes.STRING_STATIC_REF * 2 + Sizer.REFERENCE + 1;
+
+    private transient boolean normalizedValueIsCurrent;
 
     public LcType() {
         super(Normalizer.LC_NORMALIZER);
@@ -20,6 +22,25 @@ public class LcType extends BaseType<String> {
 
     public LcType(String delegateString) {
         super(delegateString, Normalizer.LC_NORMALIZER);
+    }
+
+    @Override
+    public String normalize() {
+        // Subclasses can have different normalization or mutation contracts.
+        return normalizedValueIsCurrent && getClass() == LcType.class ? normalizedValue : super.normalize();
+    }
+
+    @Override
+    public void setNormalizedValue(String normalizedValue) {
+        normalizedValueIsCurrent = false;
+        super.setNormalizedValue(normalizedValue);
+    }
+
+    @Override
+    public void normalizeAndSetNormalizedValue(String valueToNormalize) {
+        normalizedValueIsCurrent = false;
+        super.normalizeAndSetNormalizedValue(valueToNormalize);
+        normalizedValueIsCurrent = valueToNormalize == delegate;
     }
 
     /**
