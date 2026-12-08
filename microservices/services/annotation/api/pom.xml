@@ -17,12 +17,13 @@
     </scm>
     <properties>
         <version.datawave>8.2.0</version.datawave>
+        <version.datawave.core-annotation>8.9.0-SNAPSHOT</version.datawave.core-annotation>
     </properties>
     <dependencies>
         <dependency>
             <groupId>gov.nsa.datawave.core</groupId>
             <artifactId>datawave-core-annotation</artifactId>
-            <version>${version.datawave}</version>
+            <version>${version.datawave.core-annotation}</version>
         </dependency>
         <dependency>
             <groupId>org.projectlombok</groupId>
