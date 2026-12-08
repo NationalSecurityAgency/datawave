@@ -12,11 +12,6 @@ import java.nio.file.Path;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-import javax.ejb.Local;
-import javax.ejb.LocalBean;
-import javax.enterprise.event.Event;
-import javax.enterprise.event.Observes;
-
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.imps.CuratorFrameworkState;
 import org.apache.curator.test.TestingServer;
@@ -36,6 +31,10 @@ import datawave.configuration.ConfigurationEvent;
 import datawave.configuration.RefreshEvent;
 import datawave.configuration.RefreshLifecycle;
 import datawave.configuration.spring.ThreadSafeClassPathXmlApplicationContext;
+import jakarta.ejb.Local;
+import jakarta.ejb.LocalBean;
+import jakarta.enterprise.event.Event;
+import jakarta.enterprise.event.Observes;
 
 class QueryLimiterRefreshTest {
 
