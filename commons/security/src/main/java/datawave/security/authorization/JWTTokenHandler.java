@@ -104,7 +104,7 @@ public class JWTTokenHandler {
     public String createTokenFromUsers(String username, Collection<? extends DatawaveUser> users, String claimName, Date expirationDate) {
         logger.trace("Creating new JWT to expire at {} for users {}", expirationDate, users);
         // @formatter:off
-        return new CustomJWTBuilder(objectMapper)
+        return new DefaultJwtBuilder()
                 .setSubject(username)
                 .setAudience("DATAWAVE")
                 .setIssuer(issuer)
@@ -112,6 +112,13 @@ public class JWTTokenHandler {
                 .claim(claimName, users)
                 .signWith(signingKey, SignatureAlgorithm.RS512)
                 .compressWith(CompressionCodecs.DEFLATE)
+                .serializeToJsonWith(map -> {
+                    try {
+                        return objectMapper.writeValueAsBytes(map);
+                    } catch (JsonProcessingException e) {
+                        throw new SerializationException(e.getMessage(), e);
+                    }
+                })
                 .compact();
         // @formatter:on
     }
@@ -139,22 +146,5 @@ public class JWTTokenHandler {
             throw new IllegalArgumentException("JWT for " + claims.getSubject() + " does not contain any proxied principals.");
         }
         return principalsClaim.stream().map(obj -> objectMapper.convertValue(obj, DatawaveUser.class)).collect(Collectors.toList());
-    }
-
-    private static class CustomJWTBuilder extends DefaultJwtBuilder {
-        private final ObjectMapper objectMapper;
-
-        private CustomJWTBuilder(ObjectMapper objectMapper) {
-            this.objectMapper = objectMapper;
-        }
-
-        @Override
-        protected byte[] toJson(Object object) throws SerializationException {
-            try {
-                return objectMapper.writeValueAsBytes(object);
-            } catch (JsonProcessingException e) {
-                throw new SerializationException(e.getMessage(), e);
-            }
-        }
     }
 }
