@@ -131,6 +131,9 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.getConfiguration().setLong(MRJobConfig.MAP_SKIP_MAX_RECORDS, 0);
             job.getConfiguration().setLong(MRJobConfig.REDUCE_SKIP_MAXGROUPS, 0);
             job.getConfiguration().setInt(LineRecordReader.MAX_LINE_LENGTH, Integer.MAX_VALUE);
+            for (String dependency : job.getConfiguration().getTrimmedStrings("tmpjars")) {
+                job.addFileToClassPath(new Path(dependency));
+            }
             job.setJarByClass(getClass());
             job.setMapperClass(FieldIndexCountMapper.class);
             job.setCombinerClass(FieldIndexCountReducer.DistinctCombiner.class);
