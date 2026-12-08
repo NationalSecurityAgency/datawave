@@ -10,10 +10,15 @@ import java.io.IOException;
 import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -21,9 +26,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.accumulo.core.client.Accumulo;
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.client.BatchWriter;
+import org.apache.accumulo.core.client.IteratorSetting;
 import org.apache.accumulo.core.client.Scanner;
+import org.apache.accumulo.core.client.admin.NewTableConfiguration;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Mutation;
+import org.apache.accumulo.core.iterators.IteratorUtil.IteratorScope;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.accumulo.minicluster.MiniAccumuloCluster;
@@ -31,12 +39,22 @@ import org.apache.accumulo.minicluster.MiniAccumuloConfig;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.LocalFileSystem;
+import org.apache.hadoop.io.LongWritable;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.mapreduce.InputSplit;
 import org.apache.hadoop.mapreduce.Job;
+import org.apache.hadoop.mapreduce.RecordReader;
+import org.apache.hadoop.mapreduce.TaskAttemptContext;
+import org.apache.hadoop.mapreduce.TaskAttemptID;
+import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
 import org.apache.hadoop.mapreduce.lib.input.NLineInputFormat;
+import org.apache.hadoop.mapreduce.task.TaskAttemptContextImpl;
 import org.apache.hadoop.util.ToolRunner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import datawave.iterators.filter.AgeOffConfigParams;
+import datawave.iterators.filter.ConfigurableAgeOffFilter;
 
 class FieldIndexCountJobTest {
     @TempDir
@@ -54,6 +72,39 @@ class FieldIndexCountJobTest {
         }
         NLineInputFormat.setNumLinesPerSplit(job, 0);
         assertThrows(IllegalArgumentException.class, () -> FieldIndexCountJob.configureTabletBatchSize(job));
+    }
+
+    @Test
+    void interleavesManifestEntriesAcrossMaps() throws Exception {
+        Job job = Job.getInstance(new Configuration());
+        Path manifest = Files.createFile(temp.resolve("tablets"));
+        FileInputFormat.addInputPath(job, new org.apache.hadoop.fs.Path(manifest.toUri()));
+        NLineInputFormat.setNumLinesPerSplit(job, 3);
+        TabletManifestInputFormat format = new TabletManifestInputFormat();
+        assertTrue(format.getSplits(job).isEmpty());
+
+        // Four neighboring shards from the busy day must go to four different maps.
+        List<String> entries = List.of("20250101_0", "20250101_1", "20250101_2", "20250101_3", "20250102_0", "20250102_1", "20250103_0", "20250103_1",
+                        "20250104_0", "20250104_10");
+        List<List<String>> expected = List.of(List.of(entries.get(0), entries.get(4), entries.get(8)), List.of(entries.get(1), entries.get(5), entries.get(9)),
+                        List.of(entries.get(2), entries.get(6)), List.of(entries.get(3), entries.get(7)));
+        String contents = String.join("\r\n", entries);
+        Files.writeString(manifest, contents);
+        List<InputSplit> splits = format.getSplits(job);
+        assertEquals(expected.size(), splits.size());
+        TaskAttemptContext context = new TaskAttemptContextImpl(job.getConfiguration(), new TaskAttemptID());
+        for (int i = 0; i < splits.size(); i++) {
+            InputSplit split = splits.get(i);
+            try (RecordReader<LongWritable,Text> reader = format.createRecordReader(split, context)) {
+                reader.initialize(split, context);
+                for (String entry : expected.get(i)) {
+                    assertTrue(reader.nextKeyValue());
+                    assertEquals(entry, reader.getCurrentValue().toString());
+                    assertEquals(contents.indexOf(entry), reader.getCurrentKey().get());
+                }
+                assertFalse(reader.nextKeyValue());
+            }
+        }
     }
 
     // Exercise missing RFiles in the local job runner without depending on garbage collection timing.
@@ -161,6 +212,7 @@ class FieldIndexCountJobTest {
                 }
                 assertEquals(Map.of("F/count/20250101", "2", "F/count/20250102", "1", "F/status/complete", "1", "MISSING/status/complete", "1"), actual);
                 verifyComparison(client, conf, args);
+                verifyScanAgeOff(client, conf, args);
             }
         } finally {
             cluster.stop();
@@ -207,6 +259,54 @@ class FieldIndexCountJobTest {
                 assertEquals(compare[daily.length + 3], metrics.get("policy/asOf"));
             }
         }
+    }
+
+    private void verifyScanAgeOff(AccumuloClient client, Configuration conf, String[] args) throws Exception {
+        String[] daily = args.clone();
+        daily[0] = "scanShard";
+        daily[1] = "SCAN";
+        Path xml = temp.resolve("scan-rules.xml");
+        Files.writeString(xml, "<ageoffConfiguration><rules><rule><filterClass>datawave.iterators.filter.ColumnQualifierRegexFilter</filterClass>"
+                        + "<ttl units=\"d\">4</ttl><matchPattern>^extended</matchPattern></rule></rules></ageoffConfiguration>");
+        IteratorSetting ageOff = new IteratorSetting(25, "customRetention", ConfigurableAgeOffFilter.class);
+        ageOff.addOption(AgeOffConfigParams.TTL, "1");
+        ageOff.addOption(AgeOffConfigParams.TTL_UNITS, "d");
+        ageOff.addOption(AgeOffConfigParams.FILTER_CONFIG, xml.toUri().toString());
+        client.tableOperations().create("scanShard", new NewTableConfiguration().attachIterator(ageOff, EnumSet.of(IteratorScope.scan)));
+        long now = System.currentTimeMillis();
+        long day = Duration.ofDays(1).toMillis();
+        try (BatchWriter writer = client.createBatchWriter("scanShard")) {
+            Mutation mutation = new Mutation("20250101_0");
+            mutation.put("fi\0SCAN", "ordinary\0dt\0expired", now - 2 * day, "1");
+            mutation.put("fi\0SCAN", "old\0dt\0mixed", now - 2 * day, "1");
+            mutation.put("fi\0SCAN", "fresh\0dt\0mixed", now, "1");
+            mutation.put("fi\0SCAN", "extended\0dt\0keptByRule", now - 2 * day, "1");
+            writer.addMutation(mutation);
+        }
+        client.tableOperations().flush("scanShard", null, null, true);
+
+        Set<String> visible = new HashSet<>();
+        try (Scanner scanner = client.createScanner("scanShard", Authorizations.EMPTY)) {
+            scanner.fetchColumnFamily(new Text("fi\0SCAN"));
+            scanner.forEach(entry -> visible.add(entry.getKey().getColumnQualifier().toString()));
+        }
+        assertEquals(Set.of("fresh\0dt\0mixed", "extended\0dt\0keptByRule"), visible);
+        assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), daily));
+        String[] compare = Arrays.copyOf(daily, daily.length + 4);
+        System.arraycopy(new String[] {"--compare-age-off", "off", "off", Instant.ofEpochMilli(now).toString()}, 0, compare, daily.length, 4);
+        assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), compare));
+
+        int counts = 0;
+        try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
+            scanner.fetchColumn(new Text("count"), new Text("20250101"));
+            for (var entry : scanner) {
+                if (entry.getKey().getRow().toString().startsWith("scanShard\0SCAN\0")) {
+                    assertEquals(Integer.toString(visible.size()), entry.getValue().toString());
+                    counts++;
+                }
+            }
+        }
+        assertEquals(2, counts);
     }
 
     private String policy(String side, String match) throws IOException {

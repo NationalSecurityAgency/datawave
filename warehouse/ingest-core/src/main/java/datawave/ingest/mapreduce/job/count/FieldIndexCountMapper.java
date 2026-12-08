@@ -9,16 +9,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.accumulo.core.conf.ConfigurationCopy;
 import org.apache.accumulo.core.conf.DefaultConfiguration;
+import org.apache.accumulo.core.conf.Property;
 import org.apache.accumulo.core.crypto.CryptoFactoryLoader;
 import org.apache.accumulo.core.data.ArrayByteSequence;
 import org.apache.accumulo.core.data.ByteSequence;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Range;
+import org.apache.accumulo.core.data.TableId;
 import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.file.FileOperations;
 import org.apache.accumulo.core.file.FileSKVIterator;
 import org.apache.accumulo.core.iterators.SortedKeyValueIterator;
+import org.apache.accumulo.core.iteratorsImpl.IteratorBuilder;
+import org.apache.accumulo.core.iteratorsImpl.IteratorConfigUtil;
 import org.apache.accumulo.core.iteratorsImpl.system.MultiIterator;
 import org.apache.accumulo.core.iteratorsImpl.system.SystemIteratorUtil;
 import org.apache.accumulo.core.iteratorsImpl.system.TimeSettingIterator;
@@ -42,7 +47,6 @@ import com.google.common.io.Closer;
 /** Each manifest line describes the active files of one tablet and its exclusive lower and inclusive upper row bounds. */
 public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWritable> {
     static final String PREFIX = "datawave.field.count.";
-    static final Text CRYPTO_PROPERTIES = new Text(PREFIX + "cryptoProperties");
     static final ObjectMapper JSON = new ObjectMapper();
 
     static final String RETRY_OUTPUT = "retry";
@@ -54,8 +58,23 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWri
     private static final Logger log = Logger.getLogger(FieldIndexCountMapper.class);
     private MultipleOutputs<Text,ByteWritable> outputs;
 
+    private ConfigurationCopy table;
+    private Authorizations auths;
+    private byte[] defaultVisibility;
+    private CryptoService crypto;
+    private IteratorBuilder scanIterators;
+
     @Override
-    protected void setup(Context context) {
+    protected void setup(Context context) throws IOException {
+        Configuration conf = context.getConfiguration();
+        Map<String,String> properties = JSON.readValue(context.getCredentials().getSecretKey(TableScanIterators.TABLE_PROPERTIES),
+                        new TypeReference<Map<String,String>>() {});
+        table = new ConfigurationCopy(DefaultConfiguration.getInstance());
+        properties.forEach(table::set);
+        auths = new Authorizations(conf.get(PREFIX + "auths").getBytes(StandardCharsets.UTF_8));
+        defaultVisibility = table.get(Property.TABLE_DEFAULT_SCANTIME_VISIBILITY).getBytes(StandardCharsets.UTF_8);
+        crypto = CryptoFactoryLoader.getServiceForClient(CryptoEnvironment.Scope.TABLE, table.getAllPropertiesWithPrefix(Property.TABLE_CRYPTO_PREFIX));
+        scanIterators = TableScanIterators.build(table, TableId.of(conf.get(TableScanIterators.TABLE_ID)), conf.get(TableScanIterators.TABLE_NAME), auths);
         outputs = new MultipleOutputs<>(context);
     }
 
@@ -76,10 +95,7 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWri
         Tablet tablet = JSON.readValue(line.getBytes(), 0, line.getLength(), Tablet.class);
         Configuration conf = context.getConfiguration();
         Range bounds = new Range(tablet.previous == null ? null : new Text(tablet.previous), false, tablet.end == null ? null : new Text(tablet.end), true);
-        Map<String,String> properties = JSON.readValue(context.getCredentials().getSecretKey(CRYPTO_PROPERTIES), new TypeReference<Map<String,String>>() {});
-        CryptoService crypto = CryptoFactoryLoader.getServiceForClient(CryptoEnvironment.Scope.TABLE, properties);
-        byte[] defaultVisibility = conf.get(PREFIX + "defaultVisibility", "").getBytes(StandardCharsets.UTF_8);
-        Authorizations auths = new Authorizations(conf.get(PREFIX + "auths").getBytes(StandardCharsets.UTF_8));
+        context.setStatus("Scanning tablet " + bounds + " with " + tablet.files.size() + " RFiles");
         ByteSequence family = new ArrayByteSequence("fi\0" + conf.get(PREFIX + "field"));
         try (Closer resources = Closer.create()) {
             List<SortedKeyValueIterator<Key,Value>> files = new ArrayList<>();
@@ -101,8 +117,13 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWri
             }
             // Apply deletes across files and enforce visibility before counting distinct event identities.
             SortedKeyValueIterator<Key,Value> entries = SystemIteratorUtil.setupSystemScanIterators(new MultiIterator(files, false), Set.of(), auths,
-                            defaultVisibility, DefaultConfiguration.getInstance());
-            AgeOffComparison comparison = conf.get(AgeOffComparison.AS_OF) == null ? null : new AgeOffComparison(conf, entries);
+                            defaultVisibility, table);
+            try {
+                entries = IteratorConfigUtil.loadIterators(entries, scanIterators);
+            } catch (ReflectiveOperationException e) {
+                throw new IOException("Unable to load source table scan iterators", e);
+            }
+            AgeOffComparison comparison = conf.get(AgeOffComparison.AS_OF) == null ? null : new AgeOffComparison(conf, entries, table);
             ByteWritable retained = new ByteWritable();
             entries.seek(bounds, Set.of(family), true);
             Text event = new Text();

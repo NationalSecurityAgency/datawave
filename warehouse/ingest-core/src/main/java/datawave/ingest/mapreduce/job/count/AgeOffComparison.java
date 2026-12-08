@@ -13,7 +13,6 @@ import java.util.Set;
 import java.util.TreeMap;
 
 import org.apache.accumulo.core.conf.AccumuloConfiguration;
-import org.apache.accumulo.core.conf.ConfigurationCopy;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.IteratorEnvironment;
@@ -75,8 +74,7 @@ class AgeOffComparison {
         return options.isEmpty() ? "off" : JSON.writeValueAsString(options);
     }
 
-    AgeOffComparison(Configuration conf, SortedKeyValueIterator<Key,Value> entries) throws IOException {
-        ConfigurationCopy table = new ConfigurationCopy(conf.getPropsWithPrefix(PREFIX + "ruleTable."));
+    AgeOffComparison(Configuration conf, SortedKeyValueIterator<Key,Value> entries, AccumuloConfiguration table) throws IOException {
         IteratorEnvironment env = new BulkIteratorEnvironment(IteratorScope.majc) {
             @Override
             public AccumuloConfiguration getConfig() {

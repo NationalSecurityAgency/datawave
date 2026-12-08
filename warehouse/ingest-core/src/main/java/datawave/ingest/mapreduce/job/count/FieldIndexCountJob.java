@@ -6,11 +6,11 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +22,6 @@ import org.apache.accumulo.core.client.Accumulo;
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.client.ConditionalWriter;
 import org.apache.accumulo.core.client.Scanner;
-import org.apache.accumulo.core.conf.Property;
 import org.apache.accumulo.core.data.Condition;
 import org.apache.accumulo.core.data.ConditionalMutation;
 import org.apache.accumulo.core.data.Key;
@@ -53,7 +52,7 @@ import org.apache.hadoop.io.SequenceFile;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Job;
 import org.apache.hadoop.mapreduce.MRJobConfig;
-import org.apache.hadoop.mapreduce.lib.input.LineRecordReader;
+import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
 import org.apache.hadoop.mapreduce.lib.input.NLineInputFormat;
 import org.apache.hadoop.mapreduce.lib.output.MultipleOutputs;
 import org.apache.hadoop.mapreduce.lib.output.SequenceFileOutputFormat;
@@ -110,7 +109,8 @@ public class FieldIndexCountJob extends Configured implements Tool {
         if (field.isBlank() || field.indexOf('\0') >= 0 || reducers < 1 || source.equals(counts)) {
             throw new IllegalArgumentException("Specify an indexed field, a separate counts table, and at least one reducer");
         }
-        String day = LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE);
+        Instant started = Instant.now();
+        String day = LocalDate.ofInstant(started, ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE);
         String row = source + "\0" + field + "\0" + day;
         Job job = Job.getInstance(getConf(), "Field index count " + source + " " + field + " " + day);
         Set<Path> policyPaths = new HashSet<>();
@@ -135,7 +135,6 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.getConfiguration().setInt(MRJobConfig.REDUCE_FAILURES_MAXPERCENT, 0);
             job.getConfiguration().setLong(MRJobConfig.MAP_SKIP_MAX_RECORDS, 0);
             job.getConfiguration().setLong(MRJobConfig.REDUCE_SKIP_MAXGROUPS, 0);
-            job.getConfiguration().setInt(LineRecordReader.MAX_LINE_LENGTH, Integer.MAX_VALUE);
             for (String dependency : job.getConfiguration().getTrimmedStrings("tmpjars")) {
                 job.addFileToClassPath(new Path(dependency));
             }
@@ -144,7 +143,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.setCombinerClass(FieldIndexCountReducer.DistinctCombiner.class);
             job.setReducerClass(FieldIndexCountReducer.class);
             job.setNumReduceTasks(reducers);
-            job.setInputFormatClass(NLineInputFormat.class);
+            job.setInputFormatClass(TabletManifestInputFormat.class);
             configureTabletBatchSize(job);
             MultipleOutputs.addNamedOutput(job, FieldIndexCountMapper.RETRY_OUTPUT, SequenceFileOutputFormat.class, NullWritable.class, Text.class);
             job.setMapOutputKeyClass(Text.class);
@@ -154,19 +153,8 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.setOutputFormatClass(SequenceFileOutputFormat.class);
             job.getConfiguration().set(PREFIX + "field", field);
             job.getConfiguration().set(PREFIX + "auths", client.securityOperations().getUserAuthorizations(client.whoami()).serialize());
-            Map<String,String> cryptoProperties = new HashMap<>();
-            client.tableOperations().getConfiguration(source).forEach((key, value) -> {
-                if (comparison != null && (key.startsWith("table.custom.timestamp.current.") || key.equals("table.custom.isindextable"))) {
-                    job.getConfiguration().set(PREFIX + "ruleTable." + key, value);
-                }
-                if (key.startsWith(Property.TABLE_CRYPTO_PREFIX.getKey())) {
-                    cryptoProperties.put(key, value);
-                }
-                if (key.equals(Property.TABLE_DEFAULT_SCANTIME_VISIBILITY.getKey())) {
-                    job.getConfiguration().set(PREFIX + "defaultVisibility", value);
-                }
-            });
-            job.getCredentials().addSecretKey(FieldIndexCountMapper.CRYPTO_PROPERTIES, FieldIndexCountMapper.JSON.writeValueAsBytes(cryptoProperties));
+            TableScanIterators.configure(job, client.tableOperations().getConfiguration(source), policyPaths,
+                            job.getConfiguration().getLong(AgeOffComparison.AS_OF, started.toEpochMilli()));
 
             Path work = new Path(positional.get(3), "field-count-" + UUID.randomUUID());
             FileSystem fs = work.getFileSystem(getConf());
@@ -217,6 +205,8 @@ public class FieldIndexCountJob extends Configured implements Tool {
             throw new IllegalArgumentException(MISSING_FILE_RETRIES + " must be nonnegative");
         }
         TableId tableId = TableId.of(id);
+        template.getConfiguration().set(TableScanIterators.TABLE_ID, id);
+        template.getConfiguration().set(TableScanIterators.TABLE_NAME, source);
         FileStatus[] retryFiles = null;
         long pending = 0;
         for (int attempt = 0;; attempt++) {
@@ -235,7 +225,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             Job job = Job.getInstance(template.getConfiguration());
             job.getCredentials().addAll(template.getCredentials());
             TokenCache.obtainTokensForNamenodes(job.getCredentials(), volumes.toArray(new Path[0]), job.getConfiguration());
-            NLineInputFormat.addInputPath(job, manifest);
+            FileInputFormat.addInputPath(job, manifest);
             Path output = new Path(work, "counts-" + attempt);
             SequenceFileOutputFormat.setOutputPath(job, output);
             if (!job.waitForCompletion(true)) {
