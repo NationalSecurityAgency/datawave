@@ -7,7 +7,8 @@ import java.util.Optional;
 import java.util.SortedSet;
 import java.util.TreeSet;
 
-import org.apache.log4j.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -17,7 +18,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
  */
 public class SystemLimitProvider {
 
-    private static final Logger log = Logger.getLogger(SystemLimitProvider.class);
+    private static final Logger log = LoggerFactory.getLogger(SystemLimitProvider.class);
 
     private final int defaultSystemQueryLimit;
 
@@ -31,7 +32,7 @@ public class SystemLimitProvider {
                     QueryLogicGroupLimitProvider groupLimitProvider) {
         // If the default system query limit is less than zero, set it to the no-limit value.
         if (defaultSystemQueryLimit < 0) {
-            this.defaultSystemQueryLimit = QueryLimitConstants.NO_LIMIT;
+            this.defaultSystemQueryLimit = QueryLimiterUtils.NO_LIMIT;
         } else {
             this.defaultSystemQueryLimit = defaultSystemQueryLimit;
         }
@@ -67,7 +68,7 @@ public class SystemLimitProvider {
 
             if (customQueryLimit == null && customGroupLimits == null && (customCountsAgainstUserLimit == null || customCountsAgainstUserLimit)) {
                 if (log.isDebugEnabled()) {
-                    log.debug("Custom limits provided for systems matching '" + systemPattern + "' do not override any defaults, skipping.");
+                    log.debug("Custom limits provided for systems matching '{}' do not override any defaults, skipping.", systemPattern);
                 }
                 continue;
             }
@@ -77,7 +78,7 @@ public class SystemLimitProvider {
                 customQueryLimit = defaultSystemQueryLimit;
             } else if (customQueryLimit < 0) {
                 // Otherwise, if the custom query limit is less than 0, set it to the no-limit value.
-                customQueryLimit = QueryLimitConstants.NO_LIMIT;
+                customQueryLimit = QueryLimiterUtils.NO_LIMIT;
             }
 
             // If the custom counts against user limits is null, default to true.
@@ -187,6 +188,11 @@ public class SystemLimitProvider {
             // Then sort by whether queries count against the user limit, true to false.
             if (comparison == 0) {
                 comparison = Boolean.compare(o.countsAgainstUserLimit, countsAgainstUserLimit);
+            }
+
+            // Finally, compare on the equality of the matchers to ensure the underlying system pattern is compared.
+            if (comparison == 0) {
+                comparison = matcher.equals(o.matcher) ? 0 : 1;
             }
 
             return comparison;

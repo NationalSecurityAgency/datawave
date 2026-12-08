@@ -1,12 +1,19 @@
 package datawave.webservice.query.runner;
 
-import static org.easymock.EasyMock.anyObject;
-import static org.easymock.EasyMock.createMock;
-import static org.easymock.EasyMock.expect;
-import static org.easymock.EasyMock.replay;
-import static org.easymock.EasyMock.verify;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.ignoreStubs;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.io.File;
 import java.net.MalformedURLException;
@@ -25,13 +32,9 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.apache.accumulo.core.client.AccumuloClient;
-import org.apache.accumulo.core.security.Authorizations;
 import org.apache.commons.collections4.iterators.TransformIterator;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
-
-import com.google.common.collect.Sets;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.accumulo.inmemory.InMemoryInstance;
@@ -44,16 +47,19 @@ import datawave.core.query.logic.QueryLogic;
 import datawave.core.query.logic.QueryLogicTransformer;
 import datawave.core.query.logic.ResponseEnricher;
 import datawave.core.query.logic.composite.CompositeQueryLogic;
+import datawave.core.query.predict.QueryPredictor;
 import datawave.microservice.authorization.util.AuthorizationsUtil;
 import datawave.microservice.query.Query;
 import datawave.microservice.query.QueryImpl;
+import datawave.microservice.querymetric.BaseQueryMetric;
+import datawave.microservice.querymetric.BaseQueryMetric.Prediction;
 import datawave.microservice.querymetric.QueryMetricFactoryImpl;
 import datawave.security.authorization.AuthorizationException;
 import datawave.security.authorization.DatawavePrincipal;
 import datawave.security.authorization.DatawaveUser;
 import datawave.security.authorization.DatawaveUser.UserType;
 import datawave.security.authorization.SubjectIssuerDNPair;
-import datawave.security.util.DnUtils;
+import datawave.security.util.DnProperties;
 import datawave.webservice.query.logic.TestQueryLogic;
 import datawave.webservice.query.logic.composite.CompositeQueryLogicTest;
 import datawave.webservice.result.BaseQueryResponse;
@@ -73,12 +79,12 @@ public class RunningQueryTest {
     private final AccumuloConnectionFactory.Priority connectionPriority = AccumuloConnectionFactory.Priority.NORMAL;
     private String methodAuths = "";
     private SubjectIssuerDNPair userDN = SubjectIssuerDNPair.of("userDn", "issuerDn");
-    private final QueryLogic<?> logic = createMock(BaseQueryLogic.class);
+    private final QueryLogic<?> logic = mock(BaseQueryLogic.class);
 
-    @Before
+    @BeforeEach
     public void setup() throws MalformedURLException, IllegalArgumentException, IllegalAccessException {
 
-        System.setProperty(DnUtils.NPE_OU_PROPERTY, "iamnotaperson");
+        System.setProperty(DnProperties.NPE_OU_PROPERTY, "iamnotaperson");
         System.setProperty("dw.metadatahelper.all.auths", "A,B,C,D");
 
         settings.setQueryLogicName("testQueryLogic");
@@ -118,25 +124,86 @@ public class RunningQueryTest {
 
         // setup mock logic, handles the setConnection method
         SampleGenericQueryConfiguration config = new SampleGenericQueryConfiguration();
-        expect(logic.initialize(anyObject(), anyObject(), anyObject())).andReturn(config);
-        logic.setupQuery(config);
+        doReturn(config).when(logic).initialize(any(), any(), any());
+
         TransformIterator<?,?> iter = new TransformIterator<>();
-        expect(logic.getCollectQueryMetrics()).andReturn(Boolean.FALSE);
-        expect(logic.getTransformIterator(settings)).andReturn(iter);
-        expect(logic.isLongRunningQuery()).andReturn(false);
-        expect(logic.getResultLimit(settings)).andReturn(-1L);
-        expect(logic.getMaxResults()).andReturn(-1L);
-        logic.preInitialize(settings, AuthorizationsUtil.buildAuthorizations(null));
-        expect(logic.getUserOperations()).andReturn(null);
-        replay(logic);
+        doReturn(Boolean.FALSE).when(logic).getCollectQueryMetrics();
+        doReturn(iter).when(logic).getTransformIterator(settings);
+        lenient().doReturn(true).when(logic).isQueryLimiterEnabled();
+        doReturn(false).when(logic).isIntermediateEmptyPagesEnabled();
+        doReturn(false).when(logic).isUseSynchronousRunningQuery();
+        doReturn(-1L).when(logic).getResultLimit(settings);
+        doReturn(-1L).when(logic).getMaxResults();
+
+        doReturn(null).when(logic).getUserOperations();
 
         RunningQuery query = new RunningQuery(client, connectionPriority, logic, settings, methodAuths, principal, new QueryMetricFactoryImpl());
 
-        verify(logic);
+        verify(logic, times(1)).initialize(any(), any(), any());
+        verify(logic, times(1)).getCollectQueryMetrics();
+        verify(logic, times(1)).getTransformIterator(settings);
+        verify(logic, times(1)).isIntermediateEmptyPagesEnabled();
+        verify(logic, times(1)).isUseSynchronousRunningQuery();
+        verify(logic, times(1)).getResultLimit(settings);
+        verify(logic, times(1)).getMaxResults();
+        verify(logic, times(1)).getUserOperations();
+        verify(logic, times(1)).setupQuery(config);
+        verify(logic, times(1)).preInitialize(settings, AuthorizationsUtil.buildAuthorizations(null));
 
         // extra tests to verify setConnection worked. Would rather mock and don't really like multiple asserts per test, but there is too much setup
         assertEquals(client, query.getClient());
         assertEquals(iter, query.getTransformIterator());
+
+        if (logic != null && mockingDetails(logic).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(logic));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testConstructorRetainsAndAppliesPredictor() throws Exception {
+        DatawaveUser user = new DatawaveUser(userDN, UserType.USER, null, null, null, 0L);
+        DatawavePrincipal principal = new DatawavePrincipal(Collections.singletonList(user));
+        InMemoryInstance instance = new InMemoryInstance("predictor test instance");
+        try (AccumuloClient client = new InMemoryAccumuloClient("root", instance)) {
+            SampleGenericQueryConfiguration config = new SampleGenericQueryConfiguration();
+            doReturn(config).when(logic).initialize(any(), any(), any());
+
+            doReturn(false).when(logic).getCollectQueryMetrics();
+            doReturn(new TransformIterator<>()).when(logic).getTransformIterator(settings);
+            doReturn(false).when(logic).isIntermediateEmptyPagesEnabled();
+            doReturn(false).when(logic).isUseSynchronousRunningQuery();
+            doReturn(-1L).when(logic).getResultLimit(settings);
+            doReturn(-1L).when(logic).getMaxResults();
+
+            doReturn(null).when(logic).getUserOperations();
+
+            QueryPredictor<BaseQueryMetric> predictor = mock(QueryPredictor.class);
+            Set<Prediction> predictions = Collections.singleton(new Prediction("runtime", 7));
+            doReturn(predictions).when(predictor).predict(any());
+
+            RunningQuery query = new RunningQuery(null, client, connectionPriority, logic, settings, methodAuths, principal,
+                            new RunningQuery.RunningQueryTimingNoOp(), predictor, new QueryMetricFactoryImpl());
+
+            assertSame(predictor, query.getPredictor());
+            assertEquals(predictions, query.getMetric().getPredictions());
+            verify(logic, times(1)).initialize(any(), any(), any());
+            verify(logic, times(1)).getCollectQueryMetrics();
+            verify(logic, times(1)).getTransformIterator(settings);
+            verify(logic, times(1)).isIntermediateEmptyPagesEnabled();
+            verify(logic, times(1)).isUseSynchronousRunningQuery();
+            verify(logic, times(1)).getResultLimit(settings);
+            verify(logic, times(1)).getMaxResults();
+            verify(logic, times(1)).getUserOperations();
+            verify(predictor, times(1)).predict(any());
+            verify(logic, times(1)).setupQuery(config);
+            verify(logic, times(1)).preInitialize(settings, AuthorizationsUtil.buildAuthorizations(null));
+            verifyNoMoreInteractions(ignoreStubs(predictor));
+        }
+
+        if (logic != null && mockingDetails(logic).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(logic));
+        }
     }
 
     @Test
@@ -145,41 +212,37 @@ public class RunningQueryTest {
         DatawaveUser user = new DatawaveUser(userDN, UserType.USER, null, null, null, 0L);
         DatawavePrincipal principal = new DatawavePrincipal(Collections.singletonList(user));
 
-        expect(logic.getCollectQueryMetrics()).andReturn(false);
-        expect(logic.isLongRunningQuery()).andReturn(false);
-        expect(logic.getResultLimit(settings)).andReturn(-1L);
-        expect(logic.getMaxResults()).andReturn(-1L);
-        logic.preInitialize(settings, AuthorizationsUtil.buildAuthorizations(null));
-        expect(logic.getUserOperations()).andReturn(null);
-        replay(logic);
+        doReturn(false).when(logic).getCollectQueryMetrics();
+        doReturn(false).when(logic).isIntermediateEmptyPagesEnabled();
+        doReturn(-1L).when(logic).getResultLimit(settings);
+        doReturn(-1L).when(logic).getMaxResults();
+
+        doReturn(null).when(logic).getUserOperations();
 
         RunningQuery query = new RunningQuery(client, connectionPriority, logic, settings, methodAuths, principal, new QueryMetricFactoryImpl());
 
         assertEquals(client, query.getClient());
     }
 
-    @Test(expected = AuthorizationException.class)
+    @Test
     public void testConstructorShouldNotMergeAuths() throws Exception {
         // setup
         AccumuloClient client = null;
         methodAuths = "A,B,C";
 
-        // expected merged auths
+        // user auths
         String[] auths = new String[2];
         auths[0] = "A";
         auths[1] = "C";
-        Authorizations expected = new Authorizations(auths);
 
-        expect(logic.getCollectQueryMetrics()).andReturn(false);
-        logic.preInitialize(settings, AuthorizationsUtil.buildAuthorizations(Collections.singleton(Sets.newHashSet("A", "B", "C"))));
-        expect(logic.getUserOperations()).andReturn(null);
-        replay(logic);
+        doReturn(false).when(logic).getCollectQueryMetrics();
+
+        doReturn(null).when(logic).getUserOperations();
 
         DatawaveUser user = new DatawaveUser(userDN, UserType.USER, Arrays.asList(auths), null, null, 0L);
         DatawavePrincipal principal = new DatawavePrincipal(Collections.singletonList(user));
-        RunningQuery query = new RunningQuery(client, connectionPriority, logic, settings, methodAuths, principal, new QueryMetricFactoryImpl());
-
-        assertEquals(expected, query.getCalculatedAuths());
+        assertThrows(AuthorizationException.class,
+                        () -> new RunningQuery(client, connectionPriority, logic, settings, methodAuths, principal, new QueryMetricFactoryImpl()));
     }
 
     @Test
@@ -215,7 +278,7 @@ public class RunningQueryTest {
         try {
             RunningQuery query = new RunningQuery(client, connectionPriority, compositeQueryLogic, settings, null, principal, new QueryMetricFactoryImpl());
         } catch (NullPointerException npe) {
-            Assert.fail("NullPointer encountered. This could be caused by configuration being null. Check logic.initialize() ");
+            fail("NullPointer encountered. This could be caused by configuration being null. Check logic.initialize() ");
         }
     }
 

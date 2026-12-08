@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -91,6 +92,12 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
     private static final long serialVersionUID = 2321985989282659247L;
     private static final Logger log = Logger.getLogger(ShardQueryConfiguration.class);
 
+    // Should we force a synchronous running query (e.g. UUID lookup maybe)
+    private boolean isUseSynchronousRunningQuery = false;
+
+    // can this query logic bypass the query limiter mechanism (probably for performance purposes)
+    private boolean queryLimiterEnabled = true;
+
     // is this a tld query, explicitly default to false
     private boolean tldQuery = false;
     private final Map<String,String> filterOptions = new HashMap<>();
@@ -102,8 +109,15 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
      */
     private int maxIndexBatchSize = 1000;
     private boolean allTermsIndexOnly;
-    private long maxIndexScanTimeMillis = Long.MAX_VALUE;
-    private long maxAnyFieldScanTimeMillis = Long.MAX_VALUE;
+    /**
+     * Default is seven minutes, not unbounded, so a stalled scan cannot block query planning indefinitely.
+     */
+    private long maxIndexScanTimeMillis = TimeUnit.MINUTES.toMillis(7);
+    /**
+     * Default is seven minutes, not unbounded, so a stalled scan cannot block query planning indefinitely.
+     */
+    private long maxAnyFieldScanTimeMillis = TimeUnit.MINUTES.toMillis(7);
+    @Deprecated
     private boolean useNewIndexLookups = false;
 
     // Allows this query to parse the root uids from TLD uids found in the global shard index. This effectively ignores hits in child documents.
@@ -293,6 +307,7 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
      */
     private String limitFieldsField = null;
     private boolean hitList = false;
+    private boolean stripHitTermGroupingContext = false;
     private boolean dateIndexTimeTravel = false;
     private boolean dateIndexIterator = false;
     private boolean ignoreNonExistentFields = false;
@@ -617,6 +632,8 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
         super.copyFrom(other);
 
         // ShardQueryConfiguration copy
+        this.setUseSynchronousRunningQuery(other.isUseSynchronousRunningQuery());
+        this.setQueryLimiterEnabled(other.isQueryLimiterEnabled());
         this.setCheckpointable(other.isCheckpointable());
         this.setTldQuery(other.isTldQuery());
         this.putFilterOptions(other.getFilterOptions());
@@ -720,6 +737,7 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
         this.setLimitFieldsPreQueryEvaluation(other.isLimitFieldsPreQueryEvaluation());
         this.setLimitFieldsField(other.getLimitFieldsField());
         this.setHitList(other.isHitList());
+        this.setStripHitTermGroupingContext(other.isStripHitTermGroupingContext());
         this.setDateIndexTimeTravel(other.isDateIndexTimeTravel());
         this.setDateIndexIterator(other.isDateIndexIterator());
         this.setBeginDateCap(other.getBeginDateCap());
@@ -1840,7 +1858,9 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
     }
 
     public void setDataTypes(Multimap<String,Type<?>> dataTypes) {
-        log.warn("setDataTypes to " + dataTypes);
+        if (log.isTraceEnabled()) {
+            log.trace("setDataTypes to " + dataTypes);
+        }
         this.dataTypes = dataTypes;
     }
 
@@ -2023,6 +2043,14 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
 
     public void setHitList(boolean hitList) {
         this.hitList = hitList;
+    }
+
+    public boolean isStripHitTermGroupingContext() {
+        return this.stripHitTermGroupingContext;
+    }
+
+    public void setStripHitTermGroupingContext(boolean stripHitTermGroupingContext) {
+        this.stripHitTermGroupingContext = stripHitTermGroupingContext;
     }
 
     public boolean isRawTypes() {
@@ -2986,6 +3014,8 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
         // @formatter:off
         ShardQueryConfiguration that = (ShardQueryConfiguration) o;
         return isTldQuery() == that.isTldQuery() &&
+                isUseSynchronousRunningQuery() == that.isUseSynchronousRunningQuery() &&
+                isQueryLimiterEnabled() == that.isQueryLimiterEnabled() &&
                 isDisableIndexOnlyDocuments() == that.isDisableIndexOnlyDocuments() &&
                 getMaxScannerBatchSize() == that.getMaxScannerBatchSize() &&
                 getMaxIndexBatchSize() == that.getMaxIndexBatchSize() &&
@@ -3034,6 +3064,7 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
                 isTermFrequenciesRequired() == that.isTermFrequenciesRequired() &&
                 isLimitFieldsPreQueryEvaluation() == that.isLimitFieldsPreQueryEvaluation() &&
                 isHitList() == that.isHitList() &&
+                isStripHitTermGroupingContext() == that.isStripHitTermGroupingContext() &&
                 isDateIndexTimeTravel() == that.isDateIndexTimeTravel() &&
                 getIgnoreNonExistentFields() == that.getIgnoreNonExistentFields() &&
                 getBeginDateCap() == that.getBeginDateCap() &&
@@ -3222,6 +3253,8 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
         // @formatter:off
         return Objects.hash(
                 super.hashCode(),
+                isUseSynchronousRunningQuery(),
+                isQueryLimiterEnabled(),
                 isTldQuery(),
                 getFilterOptions(),
                 isDisableIndexOnlyDocuments(),
@@ -3323,6 +3356,7 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
                 isLimitFieldsPreQueryEvaluation(),
                 getLimitFieldsField(),
                 isHitList(),
+                isStripHitTermGroupingContext(),
                 isDateIndexTimeTravel(),
                 getIgnoreNonExistentFields(),
                 getBeginDateCap(),
@@ -3590,11 +3624,29 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
         this.originalJexlQuery = originalJexlQuery;
     }
 
+    @Deprecated
     public boolean isUseNewIndexLookups() {
         return useNewIndexLookups;
     }
 
+    @Deprecated
     public void setUseNewIndexLookups(boolean useNewIndexLookups) {
         this.useNewIndexLookups = useNewIndexLookups;
+    }
+
+    public boolean isUseSynchronousRunningQuery() {
+        return isUseSynchronousRunningQuery;
+    }
+
+    public void setUseSynchronousRunningQuery(boolean useSynchronousRunningQuery) {
+        isUseSynchronousRunningQuery = useSynchronousRunningQuery;
+    }
+
+    public boolean isQueryLimiterEnabled() {
+        return queryLimiterEnabled;
+    }
+
+    public void setQueryLimiterEnabled(boolean queryLimiterEnabled) {
+        this.queryLimiterEnabled = queryLimiterEnabled;
     }
 }

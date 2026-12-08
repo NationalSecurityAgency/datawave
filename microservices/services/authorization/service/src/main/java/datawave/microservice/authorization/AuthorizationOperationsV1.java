@@ -24,7 +24,6 @@ import datawave.microservice.authorization.config.AuthorizationsListSupplier;
 import datawave.microservice.authorization.user.DatawaveUserDetails;
 import datawave.microservice.authorization.user.DatawaveUserDetailsFactory;
 import datawave.microservice.authorization.util.AuthorizationsUtil;
-import datawave.microservice.security.util.DnUtils;
 import datawave.security.DnList;
 import datawave.security.authorization.CachedDatawaveUserService;
 import datawave.security.authorization.DatawaveUser;
@@ -33,6 +32,8 @@ import datawave.security.authorization.DatawaveUserV1;
 import datawave.security.authorization.JWTTokenHandler;
 import datawave.security.authorization.ProxiedUserDetails;
 import datawave.security.authorization.UserOperations;
+import datawave.security.util.DnProperties;
+import datawave.security.util.DnUtils;
 import datawave.user.AuthorizationsListBase;
 import datawave.webservice.result.GenericResponse;
 
@@ -51,22 +52,22 @@ public class AuthorizationOperationsV1 {
 
     protected final AuthorizationsListSupplier authorizationsListSupplier;
 
-    protected final DnUtils dnUtils;
+    protected final DnProperties dnProperties;
 
-    protected final Set<UserOperations> registeredFederatedUserOperations;
+    protected final Set<UserOperations> registeredRemoteUserOperations;
 
     protected final DatawaveUserDetailsFactory datawaveUserDetailsFactory;
 
     public AuthorizationOperationsV1(JWTTokenHandler tokenHandler, CachedDatawaveUserService cachedDatawaveUserService, ApplicationContext appCtx,
-                    BusProperties busProperties, AuthorizationsListSupplier authorizationsListSupplier, DnUtils dnUtils,
-                    Set<UserOperations> registeredFederatedUserOperations, DatawaveUserDetailsFactory datawaveUserDetailsFactory) {
+                    BusProperties busProperties, AuthorizationsListSupplier authorizationsListSupplier, DnProperties dnProperties,
+                    Set<UserOperations> registeredRemoteUserOperations, DatawaveUserDetailsFactory datawaveUserDetailsFactory) {
         this.tokenHandler = tokenHandler;
         this.cachedDatawaveUserService = cachedDatawaveUserService;
         this.appCtx = appCtx;
         this.busProperties = busProperties;
         this.authorizationsListSupplier = authorizationsListSupplier;
-        this.dnUtils = dnUtils;
-        this.registeredFederatedUserOperations = registeredFederatedUserOperations;
+        this.dnProperties = dnProperties;
+        this.registeredRemoteUserOperations = registeredRemoteUserOperations;
         this.datawaveUserDetailsFactory = datawaveUserDetailsFactory;
     }
 
@@ -89,13 +90,13 @@ public class AuthorizationOperationsV1 {
         final AuthorizationsListBase<?> list = authorizationsListSupplier.get();
 
         // Find out who/what called this method
-        String name = dnUtils.getShortName(currentUser.getPrimaryUser().getName());
+        String name = DnUtils.getShortName(currentUser.getPrimaryUser().getName());
 
         if (federate) {
-            for (UserOperations federatedUserOperations : registeredFederatedUserOperations) {
+            for (UserOperations remoteUserOperations : registeredRemoteUserOperations) {
                 try {
-                    DatawaveUserDetails federatedUserDetails = federatedUserOperations.getRemoteUser(currentUser);
-                    currentUser = AuthorizationsUtil.mergeProxiedUserDetails(currentUser, federatedUserDetails);
+                    DatawaveUserDetails remoteUserDetails = remoteUserOperations.getRemoteUser(currentUser);
+                    currentUser = AuthorizationsUtil.mergeProxiedUserDetails(currentUser, remoteUserDetails);
                 } catch (Exception e) {
                     log.error("Failed to lookup users from remote user service", e);
                     list.addMessage("Failed to lookup user from remote service: " + e.getMessage());
@@ -124,9 +125,9 @@ public class AuthorizationOperationsV1 {
 
         // if we have any remote services configured, then flush those credentials as well
         if (federate) {
-            for (UserOperations federatedUserOperations : registeredFederatedUserOperations) {
+            for (UserOperations remoteUserOperations : registeredRemoteUserOperations) {
                 try {
-                    federatedUserOperations.flushCachedCredentials(currentUser);
+                    remoteUserOperations.flushCachedCredentials(currentUser);
                 } catch (Exception e) {
                     log.error("Failed to flush user from remote user service", e);
                     response.addMessage("Unable to flush user from remote user service");

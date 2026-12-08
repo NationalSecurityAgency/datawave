@@ -1,12 +1,13 @@
 package datawave.ingest.util;
 
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
+import java.util.function.Consumer;
 
 import org.apache.log4j.Logger;
 
-import com.google.common.base.Preconditions;
+import datawave.concurrent.ThreadUtils;
 
 /**
  * Utilities for working with ThreadPools.
@@ -25,7 +26,9 @@ public final class ThreadUtil {
      * @param unit
      *            the time unit
      * @return true if all tasks completed, false, if we interrupted and continued.
+     * @deprecated replaced by {@link ThreadUtils#shutdownAndWait(ExecutorService, long, TimeUnit)}
      */
+    @Deprecated
     public static boolean shutdownAndWait(ThreadPoolExecutor executor, long timeToWait, TimeUnit unit) {
         executor.shutdown();
         try {
@@ -54,7 +57,9 @@ public final class ThreadUtil {
      * @param start
      *            the start time
      * @return time taken to complete all tasks
+     * @deprecated replaced by {@link ThreadUtils#waitForThreads(Consumer, ThreadPoolExecutor, String, int, long, long)}
      */
+    @Deprecated
     public static long waitForThreads(Logger log, ThreadPoolExecutor executor, String type, int poolSize, long workUnits, long start) {
         long cur = System.currentTimeMillis();
         int active = executor.getActiveCount();
@@ -81,37 +86,4 @@ public final class ThreadUtil {
         return (stop - start);
     }
 
-    /**
-     * Blocks the execution of the current thread until the given condition evaluates to true, or until the timeout has been exceeded.
-     *
-     * @param timeoutMs
-     *            the timeout in milliseconds (0 or greater)
-     * @param pollIntervalMs
-     *            the poll interval in milliseconds (0 or greater)
-     * @param condition
-     *            the condition
-     * @return true if the condition evaluated to true within the timeout, or false otherwise
-     * @throws InterruptedException
-     *             if the thread is interrupted
-     * @throws IllegalArgumentException
-     *             if timeoutMs or pollIntervalMs are less than 0
-     */
-    public static boolean blockUntil(long timeoutMs, long pollIntervalMs, Supplier<Boolean> condition) throws InterruptedException {
-        Preconditions.checkArgument(timeoutMs >= 0, "timeoutMs must be 0 or greater");
-        Preconditions.checkArgument(pollIntervalMs >= 0, "pollIntervalMs must be 0 or greater");
-
-        long endTime = System.currentTimeMillis() + timeoutMs;
-        while (!(condition.get())) {
-            if (System.currentTimeMillis() > endTime) {
-                return false;
-            }
-            // noinspection BusyWait
-            Thread.sleep(Math.min(pollIntervalMs, endTime - System.currentTimeMillis()));
-        }
-        return true;
-    }
-
-    private ThreadUtil() {
-        throw new UnsupportedOperationException();
-    }
 }

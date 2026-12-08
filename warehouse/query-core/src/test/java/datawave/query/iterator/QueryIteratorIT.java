@@ -19,13 +19,20 @@ import static datawave.query.iterator.QueryOptions.START_TIME;
 import static datawave.query.iterator.QueryOptions.TERM_FREQUENCIES_REQUIRED;
 import static datawave.query.iterator.QueryOptions.TERM_FREQUENCY_FIELDS;
 import static datawave.query.iterator.QueryOptions.UNIQUE_FIELDS;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.ignoreStubs;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.io.IOException;
 import java.net.URL;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -45,14 +52,11 @@ import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.IteratorEnvironment;
 import org.apache.accumulo.core.util.ConfigurationImpl;
-import org.easymock.EasyMock;
-import org.easymock.EasyMockSupport;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Ignore;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
@@ -77,10 +81,10 @@ import datawave.query.util.TypeMetadata;
  * Integration tests for the QueryIterator
  *
  */
-public class QueryIteratorIT extends EasyMockSupport {
+public class QueryIteratorIT {
 
-    @Rule
-    public TemporaryFolder temporaryFolder = new TemporaryFolder();
+    @TempDir
+    public Path temporaryFolder;
 
     protected TestLookupTask lookupTask;
     protected SortedListKeyValueIterator baseIterator;
@@ -115,11 +119,11 @@ public class QueryIteratorIT extends EasyMockSupport {
         return QueryIterator.class;
     }
 
-    @Before
+    @BeforeEach
     public void setup() throws IOException {
         lookupTask = new TestLookupTask(getIteratorClass());
         options = new HashMap<>();
-        tempPath = temporaryFolder.newFolder().toPath();
+        tempPath = Files.createTempDirectory(temporaryFolder, "query-");
 
         // global options
 
@@ -170,15 +174,15 @@ public class QueryIteratorIT extends EasyMockSupport {
         typeMetadata.put("INDEX_ONLY_FIELD2", DEFAULT_DATATYPE, "datawave.data.type.LcNoDiacriticsType");
         typeMetadata.put("INDEX_ONLY_FIELD3", DEFAULT_DATATYPE, "datawave.data.type.LcNoDiacriticsType");
 
-        iterEnv = createMock(IteratorEnvironment.class);
-        pluginEnv = createMock(PluginEnvironment.class);
-        EasyMock.expect(iterEnv.getConfig()).andReturn(DefaultConfiguration.getInstance()).anyTimes();
-        EasyMock.expect(iterEnv.getPluginEnv()).andReturn(pluginEnv).anyTimes();
-        EasyMock.expect(pluginEnv.getConfiguration()).andReturn(new ConfigurationImpl(DefaultConfiguration.getInstance())).anyTimes();
-        filter = createMock(EventDataQueryFilter.class);
+        iterEnv = mock(IteratorEnvironment.class);
+        pluginEnv = mock(PluginEnvironment.class);
+        lenient().doReturn(DefaultConfiguration.getInstance()).when(iterEnv).getConfig();
+        lenient().doReturn(pluginEnv).when(iterEnv).getPluginEnv();
+        lenient().doReturn(new ConfigurationImpl(DefaultConfiguration.getInstance())).when(pluginEnv).getConfiguration();
+        filter = mock(EventDataQueryFilter.class);
     }
 
-    @After
+    @AfterEach
     public void cleanUp() {
         tempPath.toFile().deleteOnExit();
     }
@@ -186,13 +190,13 @@ public class QueryIteratorIT extends EasyMockSupport {
     protected List<Map.Entry<Key,Value>> addIndexedField(String row, String dataType, String uid, String field, String value, long eventTimestamp) {
         List<Map.Entry<Key,Value>> listSource = new ArrayList<>();
 
-        listSource.add(new AbstractMap.SimpleEntry<>(getEvent(row, field, value, dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getEvent(row, field, value, dataType, uid, eventTimestamp), EMPTY_VALUE));
         String cleanFieldForFi = field;
         int baseFieldIndex = field.indexOf(".");
         if (baseFieldIndex > -1) {
             cleanFieldForFi = cleanFieldForFi.substring(0, baseFieldIndex);
         }
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, cleanFieldForFi, value, dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, cleanFieldForFi, value, dataType, uid, eventTimestamp), EMPTY_VALUE));
 
         return listSource;
     }
@@ -211,46 +215,46 @@ public class QueryIteratorIT extends EasyMockSupport {
         // indexed
         listSource.addAll(addIndexedField(row, dataType, uid, "EVENT_FIELD1", "a", eventTimestamp));
         // unindexed
-        listSource.add(new AbstractMap.SimpleEntry<>(getEvent(row, "EVENT_FIELD2", "b", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getEvent(row, "EVENT_FIELD3", "c", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getEvent(row, "EVENT_FIELD2", "b", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getEvent(row, "EVENT_FIELD3", "c", dataType, uid, eventTimestamp), EMPTY_VALUE));
         // indexed
         listSource.addAll(addIndexedField(row, dataType, uid, "EVENT_FIELD4", "d", eventTimestamp));
 
         // unindexed
-        listSource.add(new AbstractMap.SimpleEntry<>(getEvent(row, "EVENT_FIELD5", "e", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getEvent(row, "EVENT_FIELD5", "e", dataType, uid, eventTimestamp), EMPTY_VALUE));
         // indexed
         listSource.addAll(addIndexedField(row, dataType, uid, "EVENT_FIELD6", "f", eventTimestamp));
 
         // add some indexed TF fields
-        listSource.add(new AbstractMap.SimpleEntry<>(getEvent(DEFAULT_ROW, "TF_FIELD1", "a,, b,,, c,,", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD1", "a b c", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD1", "a", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD1", "b", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD1", "c", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getTF(row, "TF_FIELD1", "a", dataType, uid, eventTimestamp), getTFValue(0)));
-        listSource.add(new AbstractMap.SimpleEntry<>(getTF(row, "TF_FIELD1", "b", dataType, uid, eventTimestamp), getTFValue(1)));
-        listSource.add(new AbstractMap.SimpleEntry<>(getTF(row, "TF_FIELD1", "c", dataType, uid, eventTimestamp), getTFValue(2)));
+        listSource.add(Map.entry(getEvent(DEFAULT_ROW, "TF_FIELD1", "a,, b,,, c,,", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD1", "a b c", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD1", "a", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD1", "b", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD1", "c", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getTF(row, "TF_FIELD1", "a", dataType, uid, eventTimestamp), getTFValue(0)));
+        listSource.add(Map.entry(getTF(row, "TF_FIELD1", "b", dataType, uid, eventTimestamp), getTFValue(1)));
+        listSource.add(Map.entry(getTF(row, "TF_FIELD1", "c", dataType, uid, eventTimestamp), getTFValue(2)));
 
-        listSource.add(new AbstractMap.SimpleEntry<>(getEvent(row, "TF_FIELD2", ",x, ,y, ,z,", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD2", "x y z", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD2", "x", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD2", "y", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD2", "z", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getTF(row, "TF_FIELD2", "x", dataType, uid, eventTimestamp), getTFValue(23)));
-        listSource.add(new AbstractMap.SimpleEntry<>(getTF(row, "TF_FIELD2", "y", dataType, uid, eventTimestamp), getTFValue(24)));
-        listSource.add(new AbstractMap.SimpleEntry<>(getTF(row, "TF_FIELD2", "z", dataType, uid, eventTimestamp), getTFValue(25)));
+        listSource.add(Map.entry(getEvent(row, "TF_FIELD2", ",x, ,y, ,z,", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD2", "x y z", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD2", "x", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD2", "y", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD2", "z", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getTF(row, "TF_FIELD2", "x", dataType, uid, eventTimestamp), getTFValue(23)));
+        listSource.add(Map.entry(getTF(row, "TF_FIELD2", "y", dataType, uid, eventTimestamp), getTFValue(24)));
+        listSource.add(Map.entry(getTF(row, "TF_FIELD2", "z", dataType, uid, eventTimestamp), getTFValue(25)));
 
         // add an index only TF
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "TF_FIELD4", "d", dataType, uid, eventTimestamp), getTFValue(3)));
-        listSource.add(new AbstractMap.SimpleEntry<>(getTF(row, "TF_FIELD4", "d", dataType, uid, eventTimestamp), getTFValue(3)));
+        listSource.add(Map.entry(getFI(row, "TF_FIELD4", "d", dataType, uid, eventTimestamp), getTFValue(3)));
+        listSource.add(Map.entry(getTF(row, "TF_FIELD4", "d", dataType, uid, eventTimestamp), getTFValue(3)));
 
         // add some index only field data
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "INDEX_ONLY_FIELD1", "apple", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "INDEX_ONLY_FIELD1", "pear", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "INDEX_ONLY_FIELD1", "orange", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "INDEX_ONLY_FIELD2", "beef", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "INDEX_ONLY_FIELD2", "chicken", dataType, uid, eventTimestamp), EMPTY_VALUE));
-        listSource.add(new AbstractMap.SimpleEntry<>(getFI(row, "INDEX_ONLY_FIELD2", "pork", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "INDEX_ONLY_FIELD1", "apple", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "INDEX_ONLY_FIELD1", "pear", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "INDEX_ONLY_FIELD1", "orange", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "INDEX_ONLY_FIELD2", "beef", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "INDEX_ONLY_FIELD2", "chicken", dataType, uid, eventTimestamp), EMPTY_VALUE));
+        listSource.add(Map.entry(getFI(row, "INDEX_ONLY_FIELD2", "pork", dataType, uid, eventTimestamp), EMPTY_VALUE));
 
         return listSource;
     }
@@ -439,7 +443,7 @@ public class QueryIteratorIT extends EasyMockSupport {
      * @throws IOException
      *             if something goes wrong
      */
-    @Ignore
+    @Disabled
     @Test
     public void indexOnly_trailingRegex_infiniteRange_secondEvent_test() throws IOException {
         // build an infinite range to make sure the wait window / yielding framework can handle it
@@ -662,7 +666,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         event_test(seekRange, query, false, null, addEvent("123.345.457"), Collections.singletonList(getBaseExpectedEvent("123.345.457")));
     }
 
-    @Test(expected = IOException.class)
+    @Test
     public void event_bogusIvaratorCacheDir_test() throws IOException {
         Range seekRange = getShardRange();
         String query = "((_Value_ = true) && (EVENT_FIELD4 =~ '.*d'))";
@@ -670,7 +674,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         // setup a bogus ivarator cache dir for the config
         options.put(IVARATOR_CACHE_DIR_CONFIG, IvaratorCacheDirConfig.toJson(new IvaratorCacheDirConfig("hddfs://bogusPath")));
 
-        index_test(seekRange, query, false, Collections.emptyList(), Collections.emptyList());
+        assertThrows(IOException.class, () -> index_test(seekRange, query, false, Collections.emptyList(), Collections.emptyList()));
     }
 
     @Test
@@ -1240,8 +1244,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         groupingData.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567", "EVENT_FIELD1.C.B.C.1", "b1", eventTimestamp));
         groupingData.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567", "EVENT_FIELD1.D.B.C.1", "b2", eventTimestamp));
 
-        Map.Entry<Key,Map<String,List<String>>> expectedEvent = new AbstractMap.SimpleEntry<>(getHitKey(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567"),
-                        new HashMap<>());
+        Map.Entry<Key,Map<String,List<String>>> expectedEvent = Map.entry(getHitKey(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567"), new HashMap<>());
 
         expectedEvent.getValue().put("EVENT_FIELD1.A.B.C.0", new ArrayList<>(List.of("a1")));
         expectedEvent.getValue().put("EVENT_FIELD1.X.Y.Z.0", new ArrayList<>(List.of("a2")));
@@ -1264,8 +1267,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         groupingData.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567", "EVENT_FIELD1.C.B.C.1", "b1", eventTimestamp));
         groupingData.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567", "EVENT_FIELD1.D.B.C.1", "b2", eventTimestamp));
 
-        Map.Entry<Key,Map<String,List<String>>> expectedEvent = new AbstractMap.SimpleEntry<>(getHitKey(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567"),
-                        new HashMap<>());
+        Map.Entry<Key,Map<String,List<String>>> expectedEvent = Map.entry(getHitKey(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567"), new HashMap<>());
 
         expectedEvent.getValue().put("EVENT_FIELD1.A.B.C.0", new ArrayList<>(List.of("a1")));
         expectedEvent.getValue().put("EVENT_FIELD1.X.Y.Z.0", new ArrayList<>(List.of("a2")));
@@ -1289,8 +1291,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         groupingData.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567", "EVENT_FIELD1.C.B.C.1", "b1", eventTimestamp));
         groupingData.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567", "EVENT_FIELD1.D.B.C.1", "b2", eventTimestamp));
 
-        Map.Entry<Key,Map<String,List<String>>> expectedEvent = new AbstractMap.SimpleEntry<>(getHitKey(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567"),
-                        new HashMap<>());
+        Map.Entry<Key,Map<String,List<String>>> expectedEvent = Map.entry(getHitKey(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567"), new HashMap<>());
         expectedEvent.getValue().put("EVENT_FIELD1.A.B.C.0", new ArrayList<>(List.of("a1")));
         expectedEvent.getValue().put("EVENT_FIELD1.B.B.C.0", new ArrayList<>(List.of("a2")));
         expectedEvent.getValue().put("EVENT_FIELD1.C.B.C.1", new ArrayList<>(List.of("b1")));
@@ -1312,8 +1313,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         groupingData.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567", "EVENT_FIELD1.A.B.C.1", "b1", eventTimestamp));
         groupingData.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567", "EVENT_FIELD1.A.B.C.1", "b2", eventTimestamp));
 
-        Map.Entry<Key,Map<String,List<String>>> expectedEvent = new AbstractMap.SimpleEntry<>(getHitKey(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567"),
-                        new HashMap<>());
+        Map.Entry<Key,Map<String,List<String>>> expectedEvent = Map.entry(getHitKey(DEFAULT_ROW, DEFAULT_DATATYPE, "123.345.567"), new HashMap<>());
         List<String> values = new ArrayList<>();
         values.add("a1");
         values.add("a2");
@@ -1351,6 +1351,16 @@ public class QueryIteratorIT extends EasyMockSupport {
     protected void event_test(Range seekRange, String query, boolean miss, Map.Entry<Key,Map<String,List<String>>> hitOverride,
                     List<Map.Entry<Key,Value>> otherData, List<Map.Entry<Key,Map<String,List<String>>>> otherHits) throws IOException {
         event_test(seekRange, query, miss, hitOverride, otherData, otherHits, Collections.EMPTY_MAP);
+
+        if (filter != null && mockingDetails(filter).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(filter));
+        }
+        if (iterEnv != null && mockingDetails(iterEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(iterEnv));
+        }
+        if (pluginEnv != null && mockingDetails(pluginEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(pluginEnv));
+        }
     }
 
     /**
@@ -1379,11 +1389,7 @@ public class QueryIteratorIT extends EasyMockSupport {
 
         options.putAll(additionalOptions);
 
-        replayAll();
-
         List<Map.Entry<Key,Document>> results = lookupTask.lookup(baseIterator, options, iterEnv, Collections.singletonList(seekRange));
-
-        verifyAll();
 
         List<Map.Entry<Key,Map<String,List<String>>>> hits = new ArrayList<>();
         if (miss) {
@@ -1397,6 +1403,16 @@ public class QueryIteratorIT extends EasyMockSupport {
         }
         hits.addAll(otherHits);
         eval(results, hits);
+
+        if (filter != null && mockingDetails(filter).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(filter));
+        }
+        if (iterEnv != null && mockingDetails(iterEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(iterEnv));
+        }
+        if (pluginEnv != null && mockingDetails(pluginEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(pluginEnv));
+        }
     }
 
     protected void groupingNotation_test(Range seekRange, String query, boolean miss, List<Map.Entry<Key,Value>> otherData,
@@ -1411,11 +1427,7 @@ public class QueryIteratorIT extends EasyMockSupport {
 
         options.put(QUERY, query);
 
-        replayAll();
-
         List<Map.Entry<Key,Document>> results = lookupTask.lookup(baseIterator, options, iterEnv, Collections.singletonList(seekRange));
-
-        verifyAll();
 
         List<Map.Entry<Key,Map<String,List<String>>>> hits = new ArrayList<>();
         if (miss) {
@@ -1425,6 +1437,16 @@ public class QueryIteratorIT extends EasyMockSupport {
         }
 
         eval(results, hits);
+
+        if (filter != null && mockingDetails(filter).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(filter));
+        }
+        if (iterEnv != null && mockingDetails(iterEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(iterEnv));
+        }
+        if (pluginEnv != null && mockingDetails(pluginEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(pluginEnv));
+        }
     }
 
     /**
@@ -1450,11 +1472,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         // none
         options.put(INDEX_ONLY_FIELDS, "");
 
-        replayAll();
-
         List<Map.Entry<Key,Document>> results = lookupTask.lookup(baseIterator, options, iterEnv, Collections.singletonList(seekRange));
-
-        verifyAll();
 
         List<Map.Entry<Key,Map<String,List<String>>>> hits = new ArrayList<>();
         if (miss) {
@@ -1464,6 +1482,16 @@ public class QueryIteratorIT extends EasyMockSupport {
         }
         hits.addAll(otherHits);
         eval(results, hits);
+
+        if (filter != null && mockingDetails(filter).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(filter));
+        }
+        if (iterEnv != null && mockingDetails(iterEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(iterEnv));
+        }
+        if (pluginEnv != null && mockingDetails(pluginEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(pluginEnv));
+        }
     }
 
     /**
@@ -1493,11 +1521,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         // set because we have index only fields used
         options.put(CONTAINS_INDEX_ONLY_TERMS, "true");
 
-        replayAll();
-
         List<Map.Entry<Key,Document>> results = lookupTask.lookup(baseIterator, options, iterEnv, Collections.singletonList(seekRange));
-
-        verifyAll();
 
         List<Map.Entry<Key,Map<String,List<String>>>> hits = new ArrayList<>();
         if (miss) {
@@ -1511,6 +1535,16 @@ public class QueryIteratorIT extends EasyMockSupport {
 
         hits.addAll(otherHits);
         eval(results, hits);
+
+        if (filter != null && mockingDetails(filter).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(filter));
+        }
+        if (iterEnv != null && mockingDetails(iterEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(iterEnv));
+        }
+        if (pluginEnv != null && mockingDetails(pluginEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(pluginEnv));
+        }
     }
 
     /**
@@ -1538,11 +1572,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         // set to be the term frequency fields required for the query?
         options.put(TERM_FREQUENCY_FIELDS, "TF_FIELD0,TF_FIELD1,TF_FIELD2,TF_FIELD4");
 
-        replayAll();
-
         List<Map.Entry<Key,Document>> results = lookupTask.lookup(baseIterator, options, iterEnv, Collections.singletonList(seekRange));
-
-        verifyAll();
 
         List<Map.Entry<Key,Map<String,List<String>>>> hits = new ArrayList<>();
         if (hit != null) {
@@ -1551,6 +1581,16 @@ public class QueryIteratorIT extends EasyMockSupport {
 
         hits.addAll(otherHits);
         eval(results, hits);
+
+        if (filter != null && mockingDetails(filter).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(filter));
+        }
+        if (iterEnv != null && mockingDetails(iterEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(iterEnv));
+        }
+        if (pluginEnv != null && mockingDetails(pluginEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(pluginEnv));
+        }
     }
 
     @Test
@@ -1614,7 +1654,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         expectedDocument.put("TF_FIELD1", List.of("a,, b,,, c,,"));
         expectedDocument.put("TF_FIELD2", List.of(",x, ,y, ,z,"));
 
-        return new AbstractMap.SimpleEntry<>(hitKey, expectedDocument);
+        return Map.entry(hitKey, expectedDocument);
     }
 
     protected boolean isExpectHitTerm() {
@@ -1626,7 +1666,7 @@ public class QueryIteratorIT extends EasyMockSupport {
             eval(results, evalPair.getKey(), evalPair.getValue());
         }
         // there should be no other hits
-        assertTrue("Should be no more results", results.isEmpty());
+        assertTrue(results.isEmpty(), "Should be no more results");
     }
 
     /**
@@ -1644,7 +1684,7 @@ public class QueryIteratorIT extends EasyMockSupport {
         if (docKeyHit == null) {
             assertTrue(results.isEmpty());
         } else {
-            assertFalse("Expected hit, but got none", results.isEmpty());
+            assertFalse(results.isEmpty(), "Expected hit, but got none");
             Map.Entry<Key,Document> entry = results.remove(0);
             Key next = entry.getKey();
             assertNotNull(next);
@@ -1659,12 +1699,12 @@ public class QueryIteratorIT extends EasyMockSupport {
             int baseSize = d.getDictionary().size() - 1;
             int docSize = isExpectHitTerm() ? baseSize - 1 : baseSize;
 
-            assertEquals("Unexpected doc size: " + d.getDictionary().size() + "\nGot: " + docSize + "\n" + "expected: " + docKeys, docKeys.keySet().size(),
-                            docSize);
+            assertEquals(docKeys.keySet().size(), docSize,
+                            "Unexpected doc size: " + d.getDictionary().size() + "\nGot: " + docSize + "\n" + "expected: " + docKeys);
 
             // validate the hit list
-            assertEquals("HIT_TERM presence expected: " + isExpectHitTerm() + " actual: " + (d.getDictionary().get(JexlEvaluation.HIT_TERM_FIELD) != null),
-                            (d.getDictionary().get(JexlEvaluation.HIT_TERM_FIELD) != null), isExpectHitTerm());
+            assertEquals((d.getDictionary().get(JexlEvaluation.HIT_TERM_FIELD) != null), isExpectHitTerm(),
+                            "HIT_TERM presence expected: " + isExpectHitTerm() + " actual: " + (d.getDictionary().get(JexlEvaluation.HIT_TERM_FIELD) != null));
 
             // verify hits for each specified field
             for (String field : docKeys.keySet()) {
@@ -1672,31 +1712,31 @@ public class QueryIteratorIT extends EasyMockSupport {
                 if (expected.size() == 1) {
                     // verify the only doc
                     Attribute<?> docAttr = d.getDictionary().get(field);
-                    assertNotNull("missing expected field " + field, docAttr);
+                    assertNotNull(docAttr, "missing expected field " + field);
                     if (docAttr instanceof Attributes) {
                         // Special handling of Content attributes, typically when TermFrequencies are looked up.
                         // TFs append Content attributes which results in Attributes coming back instead of a single Attribute
                         Set<?> datas = (Set<?>) docAttr.getData();
                         Set<String> dataStrings = datas.stream().map(Object::toString).collect(Collectors.toSet());
                         boolean stringsMatch = dataStrings.contains(expected.get(0));
-                        assertTrue(field + ": value: " + docAttr.getData() + " did not match expected value: " + expected.get(0), stringsMatch);
+                        assertTrue(stringsMatch, field + ": value: " + docAttr.getData() + " did not match expected value: " + expected.get(0));
                     } else {
                         boolean stringsMatch = docAttr.getData().toString().equals(expected.get(0));
-                        assertTrue(field + ": value: " + docAttr.getData() + " did not match expected value: " + expected.get(0), stringsMatch);
+                        assertTrue(stringsMatch, field + ": value: " + docAttr.getData() + " did not match expected value: " + expected.get(0));
                     }
                 } else {
-                    assertNotNull("null expected field: " + field, d.getDictionary().get(field));
+                    assertNotNull(d.getDictionary().get(field), "null expected field: " + field);
                     // the data should be a set, verify it matches expected
                     Object dictData = d.getDictionary().get(field).getData();
                     assertNotNull(dictData);
-                    assertTrue("Expected " + expected.size() + " values for '" + field + "' found 1, '" + dictData + "'\nexpected: " + expected,
-                                    dictData instanceof Set);
+                    assertTrue(dictData instanceof Set,
+                                    "Expected " + expected.size() + " values for '" + field + "' found 1, '" + dictData + "'\nexpected: " + expected);
                     Set<?> dictSet = (Set<?>) dictData;
-                    assertEquals("Expected " + expected.size() + " values for '" + field + "' found " + dictSet.size() + "\nfound: " + dictSet + "\nexpected: "
-                                    + expected, dictSet.size(), expected.size());
+                    assertEquals(dictSet.size(), expected.size(), "Expected " + expected.size() + " values for '" + field + "' found " + dictSet.size()
+                                    + "\nfound: " + dictSet + "\nexpected: " + expected);
                     for (Attribute<?> attribute : (Iterable<Attribute<?>>) dictSet) {
                         String foundString = attribute.getData().toString();
-                        assertTrue("could not find " + foundString + " in results! Still had " + expected, expected.remove(foundString));
+                        assertTrue(expected.remove(foundString), "could not find " + foundString + " in results! Still had " + expected);
                     }
                     // verify that the expected set is now empty
                     assertEquals(0, expected.size());

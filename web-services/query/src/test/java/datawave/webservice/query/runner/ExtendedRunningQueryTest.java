@@ -45,7 +45,7 @@ import datawave.security.authorization.DatawavePrincipal;
 import datawave.security.authorization.DatawaveUser;
 import datawave.security.authorization.DatawaveUser.UserType;
 import datawave.security.authorization.SubjectIssuerDNPair;
-import datawave.security.util.DnUtils;
+import datawave.security.util.DnProperties;
 import datawave.webservice.query.cache.RunningQueryTimingImpl;
 import datawave.webservice.query.metric.QueryMetricsBean;
 import datawave.webservice.query.util.QueryUncaughtExceptionHandler;
@@ -68,7 +68,7 @@ public class ExtendedRunningQueryTest {
 
     @BeforeEach
     public void beforeEach() {
-        System.setProperty(DnUtils.NPE_OU_PROPERTY, "iamnotaperson");
+        System.setProperty(DnProperties.NPE_OU_PROPERTY, "iamnotaperson");
         System.setProperty("dw.metadatahelper.all.auths", "A,B,C,D");
         executor = Executors.newSingleThreadExecutor();
     }
@@ -135,7 +135,7 @@ public class ExtendedRunningQueryTest {
         // Set expectations
         when(this.queryLogic.getCollectQueryMetrics()).thenReturn(true);
         when(this.query.getUncaughtExceptionHandler()).thenReturn(exceptionHandler);
-        when(this.exceptionHandler.getThrowable()).thenReturn(null);
+        when(this.exceptionHandler.getUncaughtException()).thenReturn(null);
         when(this.query.getId()).thenReturn(queryId);
         when(this.query.getOwner()).thenReturn(userSid);
         when(this.query.getQuery()).thenReturn(query);
@@ -165,7 +165,7 @@ public class ExtendedRunningQueryTest {
         when(this.queryLogic.getMaxWork()).thenReturn(maxWork);
         when(this.queryLogic.getMaxResults()).thenReturn(maxResults);
         when(this.genericConfiguration.getQueryString()).thenReturn(query);
-        when(this.queryLogic.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic.getResultLimit(eq(this.query))).thenReturn(maxResults);
         this.queryLogic.preInitialize(this.query, AuthorizationsUtil.buildAuthorizations(Collections.singleton(Collections.singleton("AUTH_1"))));
         when(this.queryLogic.getUserOperations()).thenReturn(null);
@@ -218,7 +218,7 @@ public class ExtendedRunningQueryTest {
         // Set expectations
         when(this.queryLogic.getCollectQueryMetrics()).thenReturn(true);
         when(this.query.getUncaughtExceptionHandler()).thenReturn(exceptionHandler);
-        when(this.exceptionHandler.getThrowable()).thenReturn(null);
+        when(this.exceptionHandler.getUncaughtException()).thenReturn(null);
         when(this.query.getId()).thenReturn(queryId);
         when(this.query.getOwner()).thenReturn(userSid);
         when(this.query.getQuery()).thenReturn(query);
@@ -247,7 +247,7 @@ public class ExtendedRunningQueryTest {
         when(this.queryLogic.getMaxWork()).thenReturn(maxWork);
         when(this.queryLogic.getMaxResults()).thenReturn(maxResults);
         when(this.genericConfiguration.getQueryString()).thenReturn(query);
-        when(this.queryLogic.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic.getResultLimit(eq(this.query))).thenReturn(maxResults);
         this.queryLogic.preInitialize(this.query, AuthorizationsUtil.buildAuthorizations(Collections.singleton(Collections.singleton("AUTH_1"))));
         when(this.queryLogic.getUserOperations()).thenReturn(null);
@@ -300,7 +300,7 @@ public class ExtendedRunningQueryTest {
         // Set expectations
         when(this.queryLogic.getCollectQueryMetrics()).thenReturn(true);
         when(this.query.getUncaughtExceptionHandler()).thenReturn(exceptionHandler);
-        when(this.exceptionHandler.getThrowable()).thenReturn(null);
+        when(this.exceptionHandler.getUncaughtException()).thenReturn(null);
         when(this.query.getId()).thenReturn(queryId);
         when(this.query.getOwner()).thenReturn(userSid);
         when(this.query.getQuery()).thenReturn(query);
@@ -317,7 +317,7 @@ public class ExtendedRunningQueryTest {
         when(this.queryLogic.initialize(eq(this.client), eq(this.query), isA(Set.class))).thenReturn(this.genericConfiguration);
         this.queryLogic.setupQuery(this.genericConfiguration);
         when(this.queryLogic.getTransformIterator(this.query)).thenReturn(this.transformIterator);
-        when(this.queryLogic.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic.getResultLimit(eq(this.query))).thenReturn(maxResults);
 
         List<Object> resultObjects = Arrays.asList(new Object(), "resultObject1", "resultObject2", "resultObject3", "resultObject4", "resultObject5");
@@ -378,7 +378,7 @@ public class ExtendedRunningQueryTest {
         // Set expectations
         when(this.queryLogic.getCollectQueryMetrics()).thenReturn(true);
         when(this.query.getUncaughtExceptionHandler()).thenReturn(exceptionHandler);
-        when(this.exceptionHandler.getThrowable()).thenReturn(null);
+        when(this.exceptionHandler.getUncaughtException()).thenReturn(null);
         when(this.query.getId()).thenReturn(queryId);
         when(this.query.getUserDN()).thenReturn(userDN);
         when(this.query.getOwner()).thenReturn(userSid);
@@ -397,7 +397,7 @@ public class ExtendedRunningQueryTest {
         when(this.queryLogic.getTransformIterator(this.query)).thenReturn(this.transformIterator);
         when(this.transformIterator.hasNext()).thenReturn(true);
         when(this.genericConfiguration.getQueryString()).thenReturn("query");
-        when(this.queryLogic.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic.getResultLimit(eq(this.query))).thenReturn(maxResults);
         when(this.queryLogic.getMaxResults()).thenReturn(maxResults);
         when(this.query.getPagesize()).thenReturn(pageSize);
@@ -437,7 +437,7 @@ public class ExtendedRunningQueryTest {
         when(this.transformIterator.getTransformer()).thenReturn(transformer);
         when(this.queryLogic.getCollectQueryMetrics()).thenReturn(true);
         when(this.query.getUncaughtExceptionHandler()).thenReturn(exceptionHandler);
-        when(this.exceptionHandler.getThrowable()).thenReturn(null);
+        when(this.exceptionHandler.getUncaughtException()).thenReturn(null);
         when(this.query.getId()).thenReturn(queryId);
         when(this.query.getUserDN()).thenReturn(userDN);
         when(this.query.getOwner()).thenReturn(null);
@@ -451,7 +451,7 @@ public class ExtendedRunningQueryTest {
         when(this.query.getColumnVisibility()).thenReturn(null);
         when(this.queryLogic.initialize(eq(this.client), eq(this.query), isA(Set.class))).thenReturn(this.genericConfiguration);
         when(this.genericConfiguration.getQueryString()).thenReturn("query");
-        when(this.queryLogic.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic.getResultLimit(eq(this.query))).thenReturn(maxResults);
         when(this.queryLogic.getMaxResults()).thenReturn(maxResults);
         this.queryLogic.preInitialize(this.query, AuthorizationsUtil.buildAuthorizations(Collections.singleton(Collections.singleton("AUTH_1"))));
@@ -503,7 +503,7 @@ public class ExtendedRunningQueryTest {
         // Set expectations
         when(this.queryLogic.getCollectQueryMetrics()).thenReturn(true);
         when(this.query.getUncaughtExceptionHandler()).thenReturn(exceptionHandler);
-        when(this.exceptionHandler.getThrowable()).thenReturn(null);
+        when(this.exceptionHandler.getUncaughtException()).thenReturn(null);
         when(this.query.getId()).thenReturn(queryId);
         when(this.query.getOwner()).thenReturn(userSid);
         when(this.query.getQuery()).thenReturn(query);
@@ -520,7 +520,7 @@ public class ExtendedRunningQueryTest {
         when(this.queryLogic.initialize(eq(this.client), eq(this.query), isA(Set.class))).thenReturn(this.genericConfiguration);
         this.queryLogic.setupQuery(this.genericConfiguration);
         when(this.queryLogic.getTransformIterator(this.query)).thenReturn(this.transformIterator);
-        when(this.queryLogic.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic.getResultLimit(eq(this.query))).thenReturn(dnResultLimit);
 
         Iterator<Object> iterator = resultObjects.iterator();

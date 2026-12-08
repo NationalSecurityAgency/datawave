@@ -123,6 +123,7 @@ import datawave.query.transformer.EventQueryDataDecoratorTransformer;
 import datawave.query.transformer.FieldRenameTransform;
 import datawave.query.transformer.GroupingTransform;
 import datawave.query.transformer.QueryValidationResultTransformer;
+import datawave.query.transformer.RemoveHitTermGroupingContextTransform;
 import datawave.query.transformer.UniqueTransform;
 import datawave.query.transformer.annotation.AllHitsFactory;
 import datawave.query.transformer.annotation.AnnotationHitsTransformer;
@@ -141,7 +142,7 @@ import datawave.webservice.query.result.event.ResponseObjectFactory;
 import datawave.webservice.result.QueryValidationResponse;
 
 /**
- * <h1>Overview</h1> QueryTable implementation that works with the JEXL grammar. This QueryTable uses the DATAWAVE metadata, global index, and sharded event
+ * <h2>Overview</h2> QueryTable implementation that works with the JEXL grammar. This QueryTable uses the DATAWAVE metadata, global index, and sharded event
  * table to return results based on the query. The runServerQuery method is the main method that is called from the web service, and it contains the logic used
  * to run the queries against ACCUMULO. Example queries:
  *
@@ -168,10 +169,10 @@ import datawave.webservice.result.QueryValidationResponse;
  * Custom functions can be created and registered with the Jexl engine. The functions can be used in the queries in conjunction with other supported operators.
  * A sample function has been created, called between, and is bound to the 'f' namespace. An example using this function is : "f:between(LATITUDE,60.0, 70.0)"
  *
- * <h1>Constraints on Query Structure</h1> Queries that are sent to this class need to be formatted such that there is a space on either side of the operator.
+ * <h2>Constraints on Query Structure</h2> Queries that are sent to this class need to be formatted such that there is a space on either side of the operator.
  * We are rewriting the query in some cases and the current implementation is expecting a space on either side of the operator.
  *
- * <h1>Notes on Optimization</h1> Queries that meet any of the following criteria will perform a full scan of the events in the sharded event table:
+ * <h2>Notes on Optimization</h2> Queries that meet any of the following criteria will perform a full scan of the events in the sharded event table:
  *
  * <pre>
  *  1. An 'or' conjunction exists in the query but not all of the terms are indexed.
@@ -179,11 +180,11 @@ import datawave.webservice.result.QueryValidationResponse;
  *  3. An unsupported operator exists in the query
  * </pre>
  *
- * <h1>Notes on Features</h1>
+ * <h2>Notes on Features</h2>
  *
  * <pre>
  *  1. If there is no type specified for a field in the metadata table, then it defaults to using the NoOpType. The default
- *     can be overriden by calling setDefaultType()
+ *     can be overridden by calling setDefaultType()
  *  2. We support fields that are indexed, but not in the event. An example of this is for text documents, where the text is tokenized
  *     and indexed, but the tokens are not stored with the event.
  *  3. We support fields that have term frequency records in the shard table containing lists of offsets.  This would be for tokens
@@ -752,7 +753,7 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
         return new DocumentTransformer(logic, settings, markingFunctions, responseObjectFactory, reducedResponse);
     }
 
-    public boolean isLongRunningQuery() {
+    public boolean isIntermediateEmptyPagesEnabled() {
         return getConfig().getGroupFields().hasGroupByFields() || !getUniqueFields().isEmpty();
     }
 
@@ -880,6 +881,11 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
                 }
             }
 
+            // added last so that every other transform still sees the hit term grouping context
+            if (getConfig().isStripHitTermGroupingContext()
+                            && ((DocumentTransformer) this.transformerInstance).containsTransform(RemoveHitTermGroupingContextTransform.class) == null) {
+                ((DocumentTransformer) this.transformerInstance).addTransform(new RemoveHitTermGroupingContextTransform());
+            }
         }
         if (getQueryModel() != null) {
             ((DocumentTransformer) this.transformerInstance).setQm(getQueryModel());
@@ -1162,6 +1168,12 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
         if (StringUtils.isNotBlank(hitListString)) {
             Boolean hitListBool = Boolean.parseBoolean(hitListString);
             config.setHitList(hitListBool);
+        }
+
+        // Get the STRIP_HIT_TERM_GROUPING_CONTEXT parameter if given
+        String stripHitTermGroupingContextString = settings.findParameter(QueryParameters.STRIP_HIT_TERM_GROUPING_CONTEXT).getParameterValue().trim();
+        if (StringUtils.isNotBlank(stripHitTermGroupingContextString)) {
+            config.setStripHitTermGroupingContext(Boolean.parseBoolean(stripHitTermGroupingContextString));
         }
 
         // Get the BYPASS_ACCUMULO parameter if given
@@ -1756,7 +1768,6 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
         if (config == null) {
             config = ShardQueryConfiguration.create();
         }
-
         return config;
     }
 
@@ -2083,6 +2094,14 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
 
     public void setHitList(boolean hitList) {
         getConfig().setHitList(hitList);
+    }
+
+    public boolean isStripHitTermGroupingContext() {
+        return getConfig().isStripHitTermGroupingContext();
+    }
+
+    public void setStripHitTermGroupingContext(boolean stripHitTermGroupingContext) {
+        getConfig().setStripHitTermGroupingContext(stripHitTermGroupingContext);
     }
 
     public int getInitialMaxTermThreshold() {
@@ -2768,6 +2787,7 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
         optionalParams.add(QueryOptions.POSTPROCESSING_CLASSES);
         optionalParams.add(QueryOptions.COMPRESS_SERVER_SIDE_RESULTS);
         optionalParams.add(QueryOptions.HIT_LIST);
+        optionalParams.add(QueryParameters.STRIP_HIT_TERM_GROUPING_CONTEXT);
         optionalParams.add(QueryOptions.DATE_INDEX_TIME_TRAVEL);
         optionalParams.add(QueryParameters.LIMIT_FIELDS);
         optionalParams.add(QueryParameters.MATCHING_FIELD_SETS);
@@ -2947,10 +2967,12 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
         getConfig().setMaxAnyFieldScanTimeMillis(maxAnyFieldScanTimeMillis);
     }
 
+    @Deprecated
     public boolean isUseNewIndexLookups() {
         return getConfig().isUseNewIndexLookups();
     }
 
+    @Deprecated
     public void setUseNewIndexLookups(boolean useNewIndexLookups) {
         getConfig().setUseNewIndexLookups(useNewIndexLookups);
     }
@@ -3630,5 +3652,23 @@ public class ShardQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements
 
     public void setMultDocPerGroup(boolean value) {
         getConfig().getGroupFields().setOneDocPerGroup(!value);
+    }
+
+    public void setQueryLimiterEnabled(boolean value) {
+        getConfig().setQueryLimiterEnabled(value);
+    }
+
+    @Override
+    public boolean isQueryLimiterEnabled() {
+        return getConfig().isQueryLimiterEnabled();
+    }
+
+    public void setUseSynchronousRunningQuery(boolean synchronous) {
+        getConfig().setUseSynchronousRunningQuery(synchronous);
+    }
+
+    @Override
+    public boolean isUseSynchronousRunningQuery() {
+        return getConfig().isUseSynchronousRunningQuery();
     }
 }
