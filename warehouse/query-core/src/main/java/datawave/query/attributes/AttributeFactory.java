@@ -130,7 +130,7 @@ public class AttributeFactory {
     }
 
     protected Attribute<?> getAttribute(Class<?> dataTypeClass, String fieldName, String data, Key key, boolean toKeep) throws Exception {
-        Type<?> type = (Type<?>) dataTypeClass.getDeclaredConstructor().newInstance();
+        Type<?> type = (Type<?>) SerializationConstructors.constructor(dataTypeClass).newInstance();
         try {
             type.setDelegateFromString(data);
             return new TypeAttribute(type, key, toKeep);
