@@ -17,9 +17,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
-import javax.ejb.EJBContext;
-import javax.enterprise.inject.Instance;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +44,8 @@ import datawave.security.cache.ElytronCacheManager;
 import datawave.user.AuthorizationsListBase;
 import datawave.user.DefaultAuthorizationsList;
 import datawave.webservice.query.result.event.ResponseObjectFactory;
+import jakarta.ejb.EJBContext;
+import jakarta.enterprise.inject.Instance;
 
 @ExtendWith(SpringExtension.class)
 @ContextConfiguration(classes = {ListEffectiveAuthorizationsTest.Config.class})

@@ -4,7 +4,7 @@
     <parent>
         <groupId>gov.nsa.datawave.microservice</groupId>
         <artifactId>datawave-microservice-service-parent</artifactId>
-        <version>5.0.16-java17</version>
+        <version>5.0.16-4205-RC1</version>
         <relativePath>../../microservice-service-parent/pom.xml</relativePath>
     </parent>
     <artifactId>spring-boot-starter-datawave-query-metric</artifactId>
@@ -24,14 +24,14 @@
     </scm>
     <properties>
         <version.commons-lang3>3.20.0</version.commons-lang3>
-        <version.datawave>8.0.0</version.datawave>
-        <version.datawave.authorization-api>4.0.5</version.datawave.authorization-api>
-        <version.datawave.query-metric-api>4.1.8</version.datawave.query-metric-api>
-        <version.datawave.starter>4.0.13</version.datawave.starter>
+        <version.datawave>8.8.0-4205-RC1</version.datawave>
+        <version.datawave.authorization-api>4.0.7-4205-RC1</version.datawave.authorization-api>
+        <version.datawave.query-metric-api>4.1.9-4205-RC1</version.datawave.query-metric-api>
+        <version.datawave.starter>4.0.14-4205-RC1</version.datawave.starter>
         <version.guava>31.1-jre</version.guava>
         <!-- version set in datawave-microservice-parent, but can be overridden here -->
-        <!-- 2.14.X is the maximum version of jackson without snakeyaml version 2 causing spring-boot 2.7.1 conflict -->
-        <version.jackson>2.14.3</version.jackson>
+        <!-- keep jackson and snakeyaml in step with spring-boot-dependencies -->
+        <version.jackson>2.21.4</version.jackson>
     </properties>
     <dependencyManagement>
         <dependencies>

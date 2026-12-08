@@ -4,7 +4,7 @@
     <parent>
         <groupId>gov.nsa.datawave.microservice</groupId>
         <artifactId>datawave-microservice-service-parent</artifactId>
-        <version>5.0.16-java17</version>
+        <version>5.0.16-4205-RC1</version>
         <relativePath>../../../microservice-service-parent/pom.xml</relativePath>
     </parent>
 
@@ -21,11 +21,11 @@
 
     <properties>
         <start-class>datawave.microservice.annotationCache.AnnotationCacheService</start-class>
-        <version.datawave>8.2.0</version.datawave>
-        <version.datawave.annotation-cache-api>1.0.1</version.datawave.annotation-cache-api>
-        <version.datawave.annotation-messaging>1.0.1</version.datawave.annotation-messaging>
-        <version.datawave.hazelcast-service>4.0.7</version.datawave.hazelcast-service>
-        <version.datawave.starter>4.0.13</version.datawave.starter>
+        <version.datawave>8.8.0-4205-RC1</version.datawave>
+        <version.datawave.annotation-cache-api>1.0.2-4205-RC1</version.datawave.annotation-cache-api>
+        <version.datawave.annotation-messaging>1.0.2-4205-RC1</version.datawave.annotation-messaging>
+        <version.datawave.hazelcast-service>4.0.8-4205-RC1</version.datawave.hazelcast-service>
+        <version.datawave.starter>4.0.14-4205-RC1</version.datawave.starter>
         <version.testcontainers>1.20.4</version.testcontainers>
     </properties>
 
@@ -105,10 +105,6 @@
             <artifactId>spring-boot-starter-datawave</artifactId>
         </dependency>
         <dependency>
-            <groupId>javax.annotation</groupId>
-            <artifactId>javax.annotation-api</artifactId>
-        </dependency>
-        <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-context</artifactId>
         </dependency>
@@ -170,7 +166,7 @@
         </dependency>
         <dependency>
             <groupId>org.springframework.cloud</groupId>
-            <artifactId>spring-cloud-stream-test-support</artifactId>
+            <artifactId>spring-cloud-stream-test-binder</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

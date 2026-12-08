@@ -4,7 +4,7 @@
     <parent>
         <groupId>gov.nsa.datawave.microservice</groupId>
         <artifactId>datawave-microservice-service-parent</artifactId>
-        <version>5.0.16-java17</version>
+        <version>5.0.16-4205-RC1</version>
         <relativePath>../../../microservice-service-parent/pom.xml</relativePath>
     </parent>
     <artifactId>modification-service</artifactId>
@@ -19,18 +19,18 @@
     </scm>
     <properties>
         <start-class>datawave.microservice.modification.ModificationService</start-class>
-        <version.datawave>8.0.0</version.datawave>
-        <version.datawave.authorization-api>4.0.5</version.datawave.authorization-api>
-        <version.datawave.modification-api>1.0.4</version.datawave.modification-api>
-        <version.datawave.query-api>1.0.4</version.datawave.query-api>
-        <version.datawave.starter>4.0.13</version.datawave.starter>
-        <version.datawave.starter-metadata>3.0.7</version.datawave.starter-metadata>
-        <version.in-memory-accumulo>4.0.6</version.in-memory-accumulo>
+        <version.datawave>8.8.0-4205-RC1</version.datawave>
+        <version.datawave.authorization-api>4.0.7-4205-RC1</version.datawave.authorization-api>
+        <version.datawave.modification-api>1.0.5-4205-RC1</version.datawave.modification-api>
+        <version.datawave.query-api>1.0.5-4205-RC1</version.datawave.query-api>
+        <version.datawave.starter>4.0.14-4205-RC1</version.datawave.starter>
+        <version.datawave.starter-metadata>3.0.8-4205-RC1</version.datawave.starter-metadata>
+        <version.in-memory-accumulo>4.0.7-4205-RC1</version.in-memory-accumulo>
         <!-- dependency declared in datawave-microservice-parent, but the version can be overridden here -->
         <version.log4j>2.26.1</version.log4j>
         <!-- dependency declared in datawave-microservice-parent, but the version can be overridden here -->
         <version.slf4j>2.0.17</version.slf4j>
-        <version.swagger>2.2.42</version.swagger>
+        <version.swagger>2.2.55</version.swagger>
         <version.zookeeper>3.9.2</version.zookeeper>
     </properties>
     <dependencyManagement>
@@ -131,7 +131,7 @@
             </dependency>
             <dependency>
                 <groupId>io.swagger.core.v3</groupId>
-                <artifactId>swagger-annotations</artifactId>
+                <artifactId>swagger-annotations-jakarta</artifactId>
                 <version>${version.swagger}</version>
             </dependency>
             <dependency>
@@ -200,15 +200,16 @@
         </dependency>
         <dependency>
             <groupId>io.swagger.core.v3</groupId>
-            <artifactId>swagger-annotations</artifactId>
+            <artifactId>swagger-annotations-jakarta</artifactId>
         </dependency>
         <dependency>
             <groupId>jakarta.validation</groupId>
             <artifactId>jakarta.validation-api</artifactId>
+            <version>3.0.2</version>
         </dependency>
         <dependency>
-            <groupId>org.apache.httpcomponents</groupId>
-            <artifactId>httpcore</artifactId>
+            <groupId>org.apache.httpcomponents.client5</groupId>
+            <artifactId>httpclient5</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework</groupId>

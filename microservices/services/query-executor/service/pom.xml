@@ -4,7 +4,7 @@
     <parent>
         <groupId>gov.nsa.datawave.microservice</groupId>
         <artifactId>datawave-microservice-service-parent</artifactId>
-        <version>5.0.16-java17</version>
+        <version>5.0.16-4205-RC1</version>
         <relativePath>../../../microservice-service-parent/pom.xml</relativePath>
     </parent>
     <artifactId>query-executor-service</artifactId>
@@ -23,25 +23,25 @@
         <version.commons-collections4>4.3</version.commons-collections4>
         <version.commons-lang3>3.20.0</version.commons-lang3>
         <version.curator>5.2.0</version.curator>
-        <version.datawave>8.0.0</version.datawave>
-        <version.datawave.authorization-api>4.0.5</version.datawave.authorization-api>
-        <version.datawave.query-api>1.0.4</version.datawave.query-api>
-        <version.datawave.query-executor-api>1.0.12</version.datawave.query-executor-api>
-        <version.datawave.query-metric-api>4.1.8</version.datawave.query-metric-api>
-        <version.datawave.starter>4.0.13</version.datawave.starter>
-        <version.datawave.starter-query>1.0.14</version.datawave.starter-query>
-        <version.datawave.starter-query-metric>3.0.8</version.datawave.starter-query-metric>
+        <version.datawave>8.8.0-4205-RC1</version.datawave>
+        <version.datawave.authorization-api>4.0.7-4205-RC1</version.datawave.authorization-api>
+        <version.datawave.query-api>1.0.5-4205-RC1</version.datawave.query-api>
+        <version.datawave.query-executor-api>1.0.13-4205-RC1</version.datawave.query-executor-api>
+        <version.datawave.query-metric-api>4.1.9-4205-RC1</version.datawave.query-metric-api>
+        <version.datawave.starter>4.0.14-4205-RC1</version.datawave.starter>
+        <version.datawave.starter-query>1.0.15-4205-RC1</version.datawave.starter-query>
+        <version.datawave.starter-query-metric>3.0.9-4205-RC1</version.datawave.starter-query-metric>
         <version.guava>31.1-jre</version.guava>
         <version.hadoop>3.3.4</version.hadoop>
-        <version.in-memory-accumulo>4.0.6</version.in-memory-accumulo>
+        <version.in-memory-accumulo>4.0.7-4205-RC1</version.in-memory-accumulo>
         <!-- version set in datawave-microservice-parent, but can be overridden here -->
-        <!-- 2.14.X is the maximum version of jackson without snakeyaml version 2 causing spring-boot 2.7.1 conflict -->
-        <version.jackson>2.14.3</version.jackson>
+        <!-- keep jackson and snakeyaml in step with spring-boot-dependencies -->
+        <version.jackson>2.21.4</version.jackson>
         <!-- dependency declared in datawave-microservice-parent, but the version can be overridden here -->
         <version.log4j>2.26.1</version.log4j>
         <!-- dependency declared in datawave-microservice-parent, but the version can be overridden here -->
         <version.slf4j>2.0.17</version.slf4j>
-        <version.swagger>2.2.42</version.swagger>
+        <version.swagger>2.2.55</version.swagger>
         <version.zookeeper>3.9.2</version.zookeeper>
     </properties>
     <dependencyManagement>
@@ -172,12 +172,12 @@
             </dependency>
             <dependency>
                 <groupId>io.swagger.core.v3</groupId>
-                <artifactId>swagger-annotations</artifactId>
+                <artifactId>swagger-annotations-jakarta</artifactId>
                 <version>${version.swagger}</version>
             </dependency>
             <dependency>
                 <groupId>io.swagger.core.v3</groupId>
-                <artifactId>swagger-models</artifactId>
+                <artifactId>swagger-models-jakarta</artifactId>
                 <version>${version.swagger}</version>
             </dependency>
             <dependency>
@@ -472,11 +472,11 @@
         </dependency>
         <dependency>
             <groupId>io.swagger.core.v3</groupId>
-            <artifactId>swagger-annotations</artifactId>
+            <artifactId>swagger-annotations-jakarta</artifactId>
         </dependency>
         <dependency>
             <groupId>io.swagger.core.v3</groupId>
-            <artifactId>swagger-models</artifactId>
+            <artifactId>swagger-models-jakarta</artifactId>
         </dependency>
         <dependency>
             <groupId>org.apache.accumulo</groupId>
@@ -590,6 +590,13 @@
             <groupId>org.springframework.kafka</groupId>
             <artifactId>spring-kafka-test</artifactId>
             <scope>test</scope>
+            <exclusions>
+                <!-- zookeeper brings in logback, which the root enforcer bans -->
+                <exclusion>
+                    <groupId>ch.qos.logback</groupId>
+                    <artifactId>logback-classic</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
     </dependencies>
     <repositories>
