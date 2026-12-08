@@ -15,18 +15,22 @@ import static datawave.query.iterator.QueryOptions.QUERY;
 import static datawave.query.iterator.QueryOptions.QUERY_ID;
 import static datawave.query.iterator.QueryOptions.SCAN_ID;
 import static datawave.query.iterator.QueryOptions.SERIAL_EVALUATION_PIPELINE;
+import static datawave.query.iterator.QueryOptions.SORTED_UIDS;
 import static datawave.query.iterator.QueryOptions.START_TIME;
 import static datawave.query.iterator.QueryOptions.TERM_FREQUENCIES_REQUIRED;
 import static datawave.query.iterator.QueryOptions.TERM_FREQUENCY_FIELDS;
 import static datawave.query.iterator.QueryOptions.UNIQUE_FIELDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.AbstractMap;
@@ -60,6 +64,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
 
+import datawave.data.hash.UID;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.data.type.Type;
 import datawave.ingest.protobuf.TermWeight;
@@ -1367,6 +1372,37 @@ public class QueryIteratorIT extends EasyMockSupport {
         verifyAll();
 
         eval(results, Collections.singletonList(getBaseExpectedEvent("123.345.458")));
+    }
+
+    @Test
+    public void unique_after_teardown_with_unsorted_uids() throws IOException {
+        assumeTrue(QueryIterator.class.equals(getIteratorClass()), "Exercises the base iterator's unsorted field-index resume");
+
+        String uidA = UID.builder().newId("event A".getBytes(StandardCharsets.UTF_8)).toString();
+        String uidB = UID.builder().newId("event B".getBytes(StandardCharsets.UTF_8)).toString();
+        assertNotEquals(uidA, uidB);
+
+        // Assign x to the later event key so the field-index scan encounters it first.
+        boolean aSortsLater = getEvent("EVENT_FIELD4", "d", uidA, 11).compareTo(getEvent("EVENT_FIELD4", "d", uidB, 11)) > 0;
+        String firstUid = aSortsLater ? uidA : uidB;
+        String secondUid = aSortsLater ? uidB : uidA;
+        assertTrue(getFI("EVENT_FIELD4", "x", firstUid, 11).compareTo(getFI("EVENT_FIELD4", "y", secondUid, 12)) < 0);
+        assertTrue(getEvent("EVENT_FIELD4", "x", firstUid, 11).compareTo(getEvent("EVENT_FIELD4", "y", secondUid, 12)) > 0);
+        List<Map.Entry<Key,Value>> data = new ArrayList<>(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, firstUid, "EVENT_FIELD4", "x", 11));
+        data.addAll(addIndexedField(DEFAULT_ROW, DEFAULT_DATATYPE, secondUid, "EVENT_FIELD4", "y", 12));
+        baseIterator = new SortedListKeyValueIterator(data);
+
+        configureIterator();
+        options.put(QUERY, "((_Value_ = true) && (EVENT_FIELD4 =~ '[xy]'))");
+        options.put(SORTED_UIDS, "false");
+        options.put(UNIQUE_FIELDS, "EVENT_FIELD4[ALL]");
+
+        replayAll();
+        List<Map.Entry<Key,Document>> results = lookupTask.lookupWithTeardown(baseIterator, options, iterEnv, getShardRange());
+        verifyAll();
+
+        assertEquals(List.of(firstUid, secondUid),
+                        results.stream().map(result -> result.getKey().getColumnFamily().toString().split("\0")[2]).collect(Collectors.toList()));
     }
 
     protected void configureIterator() {

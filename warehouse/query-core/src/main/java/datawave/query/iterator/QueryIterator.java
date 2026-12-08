@@ -490,7 +490,7 @@ public class QueryIterator extends QueryOptions implements YieldingKeyValueItera
             UniqueTransform uniquify = getUniqueTransform();
             if (uniquify != null) {
                 pipelineDocuments = uniquify.getIterator(pipelineDocuments, this.yieldCallback);
-                if (range.getStartKey() != null && !WaitWindowObserver.hasMarker(range.getStartKey())) {
+                if (getUniqueFields().isMostRecent() && range.getStartKey() != null && !WaitWindowObserver.hasMarker(range.getStartKey())) {
                     // After a teardown the unique transform reloads what it persisted before the rebuild, so it can hand back documents that were already
                     // returned and sort before the seek range. A tablet server passes such keys straight to the client, so drop them here. Subclasses such
                     // as AncestorQueryIterator turn the teardown range into an inclusive one before calling this, so the start key's inclusivity is not a
