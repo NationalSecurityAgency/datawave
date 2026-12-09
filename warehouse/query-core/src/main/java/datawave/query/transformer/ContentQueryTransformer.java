@@ -110,6 +110,13 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
         return metadataIdMap;
     }
 
+    /**
+     * Transforms content into an event with markings and column visibility on its fields.
+     *
+     * @param entry
+     *            the content entry
+     * @return the transformed event, or null when both the key and value are null
+     */
     @Override
     public EventBase transform(Entry<Key,Value> entry) {
 
@@ -141,6 +148,7 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
 
         // store the content in a field based on it's view name.
         field.setMarkings(ckv.getMarkings());
+        field.setColumnVisibility(ckv.getMarkings() == null ? null : ckv.getMarkings().toAccessExpression());
         field.setName(ckv.getViewName());
         field.setTimestamp(entry.getKey().getTimestamp());
         if (this.decodeView) {
@@ -159,6 +167,7 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
         if (identifier != null) {
             FieldBase idField = responseObjectFactory.getField();
             idField.setMarkings(ckv.getMarkings());
+            idField.setColumnVisibility(ckv.getMarkings() == null ? null : ckv.getMarkings().toAccessExpression());
             idField.setName("IDENTIFIER");
             idField.setTimestamp(entry.getKey().getTimestamp());
             idField.setValue(identifier);
