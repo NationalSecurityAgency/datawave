@@ -1,17 +1,15 @@
 package datawave.ingest.mapreduce.job.count;
 
-import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
+import java.util.Objects;
 import java.util.Set;
 
-import org.apache.accumulo.core.client.Accumulo;
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.client.Scanner;
 import org.apache.accumulo.core.conf.ConfigurationCopy;
@@ -24,6 +22,7 @@ import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.data.TableId;
 import org.apache.accumulo.core.data.Value;
+import org.apache.accumulo.core.dataImpl.KeyExtent;
 import org.apache.accumulo.core.file.FileOperations;
 import org.apache.accumulo.core.file.FileSKVIterator;
 import org.apache.accumulo.core.iterators.SortedKeyValueIterator;
@@ -33,17 +32,19 @@ import org.apache.accumulo.core.iteratorsImpl.system.EmptyIterator;
 import org.apache.accumulo.core.iteratorsImpl.system.MultiIterator;
 import org.apache.accumulo.core.iteratorsImpl.system.SystemIteratorUtil;
 import org.apache.accumulo.core.iteratorsImpl.system.TimeSettingIterator;
+import org.apache.accumulo.core.metadata.StoredTabletFile;
+import org.apache.accumulo.core.metadata.schema.DataFileValue;
+import org.apache.accumulo.core.metadata.schema.TabletMetadata;
+import org.apache.accumulo.core.metadata.schema.TabletsMetadata;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.accumulo.core.spi.crypto.CryptoEnvironment;
 import org.apache.accumulo.core.spi.crypto.CryptoService;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.ByteWritable;
-import org.apache.hadoop.io.LongWritable;
 import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Mapper;
-import org.apache.hadoop.mapreduce.lib.output.MultipleOutputs;
 import org.apache.log4j.Logger;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -52,27 +53,25 @@ import com.google.common.io.Closer;
 
 import datawave.scan.ScannerBuilder;
 
-/** Each manifest line describes the active files of one tablet and its exclusive lower and inclusive upper row bounds. */
-public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWritable> {
+/** Resolve current tablet files immediately before scanning each assigned row range. */
+public class FieldIndexCountMapper extends Mapper<NullWritable,KeyExtent,Text,ByteWritable> {
     static final String PREFIX = "datawave.field.count.";
     static final ObjectMapper JSON = new ObjectMapper();
 
-    static final String RETRY_OUTPUT = "retry";
-    static final Text FALLBACK_CLIENT = new Text(PREFIX + "fallbackClient");
+    static final String FALLBACK = PREFIX + "accumuloFallback";
 
     enum Counters {
         TABLETS_WITH_MISSING_RFILES, TABLETS_SCANNED_IN_ACCUMULO
     }
 
     private static final Logger log = Logger.getLogger(FieldIndexCountMapper.class);
-    private MultipleOutputs<Text,ByteWritable> outputs;
 
     private ConfigurationCopy table;
     private Authorizations auths;
     private byte[] defaultVisibility;
     private CryptoService crypto;
     private IteratorBuilder scanIterators;
-    private AccumuloClient liveClient;
+    private AccumuloClient client;
     private final Text event = new Text();
     private final ByteWritable retained = new ByteWritable();
 
@@ -87,56 +86,67 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWri
         defaultVisibility = table.get(Property.TABLE_DEFAULT_SCANTIME_VISIBILITY).getBytes(StandardCharsets.UTF_8);
         crypto = CryptoFactoryLoader.getServiceForClient(CryptoEnvironment.Scope.TABLE, table.getAllPropertiesWithPrefix(Property.TABLE_CRYPTO_PREFIX));
         scanIterators = TableScanIterators.build(table, TableId.of(conf.get(TableScanIterators.TABLE_ID)), conf.get(TableScanIterators.TABLE_NAME), auths);
-        outputs = new MultipleOutputs<>(context);
+        client = FieldIndexCountJob.newClient(context);
     }
 
     @Override
-    protected void cleanup(Context context) throws IOException, InterruptedException {
-        try {
-            outputs.close();
-        } finally {
-            if (liveClient != null) {
-                liveClient.close();
+    protected void cleanup(Context context) {
+        if (client != null) {
+            client.close();
+        }
+    }
+
+    @Override
+    protected void map(NullWritable key, KeyExtent assigned, Context context) throws IOException, InterruptedException {
+        Configuration conf = context.getConfiguration();
+        int retries = conf.getInt(FieldIndexCountJob.MISSING_FILE_RETRIES, 2);
+        Text previous = assigned.prevEndRow();
+        int attempt = 0;
+        do {
+            TabletMetadata tablet;
+            try (TabletsMetadata tablets = TabletsMetadata.builder(client).forTable(assigned.tableId()).overlapping(previous, assigned.endRow())
+                            .fetch(TabletMetadata.ColumnType.PREV_ROW, TabletMetadata.ColumnType.FILES).checkConsistency().build()) {
+                Iterator<TabletMetadata> iter = tablets.iterator();
+                if (!iter.hasNext()) {
+                    throw new IOException("Incomplete tablet metadata for " + assigned);
+                }
+                tablet = iter.next();
             }
-        }
+            // A split or merge since submission can change the current tablet, but never our assigned rows.
+            KeyExtent extent = TabletInputFormat.clip(tablet, previous, assigned.endRow());
+            Range bounds = extent.toDataRange();
+            context.setStatus("Scanning tablet " + bounds + " with " + tablet.getFilesMap().size() + " RFiles");
+            Path missing = scanFiles(tablet, bounds, context);
+            if (missing != null) {
+                context.getCounter(Counters.TABLETS_WITH_MISSING_RFILES).increment(1);
+                if (attempt < retries) {
+                    log.warn("Refreshing metadata for " + bounds + " after missing RFile " + missing);
+                    attempt++;
+                    continue;
+                }
+                if (!conf.getBoolean(FALLBACK, false)) {
+                    throw new IOException("Missing RFile " + missing + " for " + bounds + " after " + retries + " retries");
+                }
+                log.warn("Scanning " + bounds + " in Accumulo after missing RFile " + missing);
+                context.setStatus("Scanning tablet " + bounds + " in Accumulo");
+                scanAccumulo(bounds, context);
+                context.getCounter(Counters.TABLETS_SCANNED_IN_ACCUMULO).increment(1);
+            }
+            previous = extent.endRow();
+            attempt = 0;
+            if (Objects.equals(previous, assigned.endRow())) {
+                return;
+            }
+        } while (true);
     }
 
-    public static class Tablet {
-        public byte[] previous;
-        public byte[] end;
-        // Accumulo bulk imports can assign a logical timestamp to all keys in an RFile.
-        public Map<String,Long> files = new LinkedHashMap<>();
-    }
-
-    @Override
-    protected void map(LongWritable offset, Text line, Context context) throws IOException, InterruptedException {
-        Tablet tablet = JSON.readValue(line.getBytes(), 0, line.getLength(), Tablet.class);
-        Range bounds = new Range(tablet.previous == null ? null : new Text(tablet.previous), false, tablet.end == null ? null : new Text(tablet.end), true);
-        context.setStatus("Scanning tablet " + bounds + " with " + tablet.files.size() + " RFiles");
-        Path missing = scanFiles(tablet, bounds, context);
-        if (missing == null) {
-            return;
-        }
-        context.getCounter(Counters.TABLETS_WITH_MISSING_RFILES).increment(1);
-        byte[] properties = context.getCredentials().getSecretKey(FALLBACK_CLIENT);
-        if (properties == null) {
-            log.warn("Deferring tablet after missing RFile " + missing);
-            outputs.write(RETRY_OUTPUT, NullWritable.get(), line);
-        } else {
-            log.warn("Scanning " + bounds + " in Accumulo after missing RFile " + missing);
-            context.setStatus("Scanning tablet " + bounds + " in Accumulo");
-            scanAccumulo(bounds, properties, context);
-            context.getCounter(Counters.TABLETS_SCANNED_IN_ACCUMULO).increment(1);
-        }
-    }
-
-    private Path scanFiles(Tablet tablet, Range bounds, Context context) throws IOException, InterruptedException {
+    private Path scanFiles(TabletMetadata tablet, Range bounds, Context context) throws IOException, InterruptedException {
         Configuration conf = context.getConfiguration();
         ByteSequence family = new ArrayByteSequence("fi\0" + conf.get(PREFIX + "field"));
         try (Closer resources = Closer.create()) {
             List<SortedKeyValueIterator<Key,Value>> files = new ArrayList<>();
-            for (Map.Entry<String,Long> file : tablet.files.entrySet()) {
-                Path path = new Path(file.getKey());
+            for (Map.Entry<StoredTabletFile,DataFileValue> file : tablet.getFilesMap().entrySet()) {
+                Path path = file.getKey().getPath();
                 FileSKVIterator reader;
                 try {
                     reader = FileOperations.getInstance().newReaderBuilder().forFile(path.toString(), path.getFileSystem(conf), conf, crypto)
@@ -146,7 +156,7 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWri
                     return path;
                 }
                 resources.register(reader::close);
-                files.add(file.getValue() == null ? reader : new TimeSettingIterator(reader, file.getValue()));
+                files.add(file.getValue().isTimeSet() ? new TimeSettingIterator(reader, file.getValue().getTime()) : reader);
             }
             // Apply deletes across files and enforce visibility before counting distinct event identities.
             SortedKeyValueIterator<Key,Value> entries = SystemIteratorUtil.setupSystemScanIterators(new MultiIterator(files, false), Set.of(), auths,
@@ -166,14 +176,9 @@ public class FieldIndexCountMapper extends Mapper<LongWritable,Text,Text,ByteWri
         return null;
     }
 
-    private void scanAccumulo(Range bounds, byte[] serialized, Context context) throws IOException, InterruptedException {
+    private void scanAccumulo(Range bounds, Context context) throws IOException, InterruptedException {
         Configuration conf = context.getConfiguration();
-        if (liveClient == null) {
-            Properties properties = new Properties();
-            properties.load(new ByteArrayInputStream(serialized));
-            liveClient = Accumulo.newClient().from(properties).build();
-        }
-        try (Scanner scanner = ScannerBuilder.create(liveClient).setTableName(conf.get(TableScanIterators.TABLE_NAME)).setAuthorizations(auths).build()) {
+        try (Scanner scanner = ScannerBuilder.create(client).setTableName(conf.get(TableScanIterators.TABLE_NAME)).setAuthorizations(auths).build()) {
             scanner.setRange(bounds);
             scanner.fetchColumnFamily(new Text("fi\0" + conf.get(PREFIX + "field")));
             TableScanIterators.setScanTime(scanner, table);

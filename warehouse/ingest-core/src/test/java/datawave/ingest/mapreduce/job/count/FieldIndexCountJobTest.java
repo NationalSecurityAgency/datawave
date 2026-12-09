@@ -1,7 +1,9 @@
 package datawave.ingest.mapreduce.job.count;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -31,6 +34,8 @@ import org.apache.accumulo.core.client.Scanner;
 import org.apache.accumulo.core.client.admin.NewTableConfiguration;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Mutation;
+import org.apache.accumulo.core.data.TableId;
+import org.apache.accumulo.core.dataImpl.KeyExtent;
 import org.apache.accumulo.core.iterators.IteratorUtil.IteratorScope;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.accumulo.core.security.ColumnVisibility;
@@ -39,14 +44,20 @@ import org.apache.accumulo.minicluster.MiniAccumuloConfig;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.LocalFileSystem;
+import org.apache.hadoop.io.ByteWritable;
+import org.apache.hadoop.io.DataInputBuffer;
+import org.apache.hadoop.io.DataOutputBuffer;
 import org.apache.hadoop.io.LongWritable;
+import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.InputSplit;
 import org.apache.hadoop.mapreduce.Job;
+import org.apache.hadoop.mapreduce.OutputCommitter;
 import org.apache.hadoop.mapreduce.RecordReader;
+import org.apache.hadoop.mapreduce.RecordWriter;
 import org.apache.hadoop.mapreduce.TaskAttemptContext;
 import org.apache.hadoop.mapreduce.TaskAttemptID;
-import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
+import org.apache.hadoop.mapreduce.TaskType;
 import org.apache.hadoop.mapreduce.lib.input.NLineInputFormat;
 import org.apache.hadoop.mapreduce.task.TaskAttemptContextImpl;
 import org.apache.hadoop.util.ToolRunner;
@@ -75,32 +86,36 @@ class FieldIndexCountJobTest {
     }
 
     @Test
-    void interleavesManifestEntriesAcrossMaps() throws Exception {
-        Job job = Job.getInstance(new Configuration());
-        Path manifest = Files.createFile(temp.resolve("tablets"));
-        FileInputFormat.addInputPath(job, new org.apache.hadoop.fs.Path(manifest.toUri()));
-        NLineInputFormat.setNumLinesPerSplit(job, 3);
-        TabletManifestInputFormat format = new TabletManifestInputFormat();
-        assertTrue(format.getSplits(job).isEmpty());
+    void partitionsOnShardDayAcrossShardsAndEventIdentities() {
+        FieldIndexCountReducer.DayPartitioner partitioner = new FieldIndexCountReducer.DayPartitioner();
+        ByteWritable value = new ByteWritable();
+        int first = partitioner.getPartition(new Text("20250101_0\0a\0uid"), value, 7);
+        assertEquals(first, partitioner.getPartition(new Text("20250101_99\0b\0anotherUid"), value, 7));
+        assertNotEquals(first, partitioner.getPartition(new Text("20250102_0\0a\0uid"), value, 7));
+    }
 
-        // Four neighboring shards from the busy day must go to four different maps.
-        List<String> entries = List.of("20250101_0", "20250101_1", "20250101_2", "20250101_3", "20250102_0", "20250102_1", "20250103_0", "20250103_1",
-                        "20250104_0", "20250104_10");
-        List<List<String>> expected = List.of(List.of(entries.get(0), entries.get(4), entries.get(8)), List.of(entries.get(1), entries.get(5), entries.get(9)),
-                        List.of(entries.get(2), entries.get(6)), List.of(entries.get(3), entries.get(7)));
-        String contents = String.join("\r\n", entries);
-        Files.writeString(manifest, contents);
-        List<InputSplit> splits = format.getSplits(job);
-        assertEquals(expected.size(), splits.size());
-        TaskAttemptContext context = new TaskAttemptContextImpl(job.getConfiguration(), new TaskAttemptID());
+    @Test
+    void interleavesTabletBoundsAcrossMaps() throws Exception {
+        TableId id = TableId.of("42");
+        List<KeyExtent> extents = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            extents.add(new KeyExtent(id, i == 9 ? null : new Text("row" + i), i == 0 ? null : new Text("row" + (i - 1))));
+        }
+        assertTrue(TabletInputFormat.batch(List.of(), 3).isEmpty());
+        List<InputSplit> splits = TabletInputFormat.batch(extents, 3);
+        assertEquals(4, splits.size());
         for (int i = 0; i < splits.size(); i++) {
-            InputSplit split = splits.get(i);
-            try (RecordReader<LongWritable,Text> reader = format.createRecordReader(split, context)) {
-                reader.initialize(split, context);
-                for (String entry : expected.get(i)) {
+            TabletInputFormat.ExtentSplit split = new TabletInputFormat.ExtentSplit();
+            DataOutputBuffer out = new DataOutputBuffer();
+            ((TabletInputFormat.ExtentSplit) splits.get(i)).write(out);
+            DataInputBuffer in = new DataInputBuffer();
+            in.reset(out.getData(), out.getLength());
+            split.readFields(in);
+            try (RecordReader<NullWritable,KeyExtent> reader = new TabletInputFormat().createRecordReader(split, null)) {
+                reader.initialize(split, null);
+                for (int j = i; j < extents.size(); j += splits.size()) {
                     assertTrue(reader.nextKeyValue());
-                    assertEquals(entry, reader.getCurrentValue().toString());
-                    assertEquals(contents.indexOf(entry), reader.getCurrentKey().get());
+                    assertEquals(extents.get(j), reader.getCurrentValue());
                 }
                 assertFalse(reader.nextKeyValue());
             }
@@ -110,10 +125,14 @@ class FieldIndexCountJobTest {
     // Exercise missing RFiles in the local job runner without depending on garbage collection timing.
     public static class MissingRFileSystem extends LocalFileSystem {
         static final AtomicInteger failuresRemaining = new AtomicInteger();
+        static volatile Runnable onMissingFile;
 
         @Override
         public FSDataInputStream open(org.apache.hadoop.fs.Path path, int bufferSize) throws IOException {
             if (path.getName().endsWith(".rf") && failuresRemaining.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                if (onMissingFile != null) {
+                    onMissingFile.run();
+                }
                 throw new FileNotFoundException(path.toString());
             }
             return super.open(path, bufferSize);
@@ -122,7 +141,7 @@ class FieldIndexCountJobTest {
 
     @Test
     void rejectsInvalidShardDatesBeforeConnecting() throws Exception {
-        String[] base = {"client.properties", "shard", "F", "counts", "work", "1", "--shard-date-range"};
+        String[] base = {"client.properties", "shard", "F", "counts", "1", "--shard-date-range"};
         for (String[] dates : List.of(new String[] {"20250101"}, new String[] {"20250229", "20250301"}, new String[] {"20250101", "20241231"},
                         new String[] {"2025-01-01", "20250102"})) {
             String[] args = Arrays.copyOf(base, base.length + dates.length);
@@ -192,8 +211,7 @@ class FieldIndexCountJobTest {
                 Configuration conf = new Configuration();
                 conf.set("mapreduce.framework.name", "local");
                 conf.set("fs.defaultFS", "file:///");
-                String[] args = {"shard", "F", "counts", temp.resolve("work").toString(), "2", "-i", cluster.getInstanceName(), "-zk", cluster.getZooKeepers(),
-                        "-u", "root", "-p", "test"};
+                String[] args = {"shard", "F", "counts", "2", "-i", cluster.getInstanceName(), "-zk", cluster.getZooKeepers(), "-u", "root", "-p", "test"};
                 Configuration missingFileConf = new Configuration(conf);
                 missingFileConf.setClass("fs.file.impl", MissingRFileSystem.class, LocalFileSystem.class);
                 missingFileConf.setBoolean("fs.file.impl.disable.cache", true);
@@ -231,10 +249,89 @@ class FieldIndexCountJobTest {
                 verifyFallback(client, missingFileConf, legacy);
                 verifyScanAgeOff(client, missingFileConf, args);
                 verifyShardDateRange(client, missingFileConf, legacy);
+                verifyMetadataRefresh(client, missingFileConf, args);
+                verifyReducerCommits(client, props, conf);
+                assertFalse(Files.exists(temp.resolve("work")));
             }
         } finally {
             cluster.stop();
         }
+    }
+
+    private void verifyReducerCommits(AccumuloClient client, Properties props, Configuration conf) throws Exception {
+        client.tableOperations().create("commitCounts");
+        Job job = Job.getInstance(conf);
+        job.setNumReduceTasks(2);
+        FieldIndexCountJob.configureClient(job, props);
+        FieldIndexCountOutputFormat.configure(job, "commitCounts", "observation", Map.of());
+        OutputCommitter committer = new FieldIndexCountOutputFormat().getOutputCommitter(null);
+        committer.setupJob(job);
+        commitPartition(job, 0, 0, "20250101", 19);
+        assertThrows(IOException.class, () -> committer.commitJob(job));
+        assertFalse(FieldIndexCountJob.published(client, "commitCounts", "observation"));
+
+        commitPartition(job, 0, 1, "20250101", 2);
+        commitPartition(job, 1, 0, "20250102", 3);
+        committer.commitJob(job);
+        committer.commitJob(job);
+        Map<String,String> cells = new TreeMap<>();
+        try (Scanner scanner = client.createScanner("commitCounts", Authorizations.EMPTY)) {
+            for (var entry : scanner) {
+                Key key = entry.getKey();
+                assertEquals("observation", key.getRow().toString());
+                cells.put(key.getColumnFamily() + "/" + key.getColumnQualifier(), entry.getValue().toString());
+            }
+        }
+        assertEquals(Map.of("count/20250101", "2", "count/20250102", "3", "status/complete", "1"), cells);
+    }
+
+    private void commitPartition(Job job, int partition, int attempt, String day, long count) throws Exception {
+        TaskAttemptContext task = new TaskAttemptContextImpl(job.getConfiguration(), new TaskAttemptID("local", 1, TaskType.REDUCE, partition, attempt));
+        FieldIndexCountOutputFormat format = new FieldIndexCountOutputFormat();
+        OutputCommitter committer = format.getOutputCommitter(task);
+        RecordWriter<Key,LongWritable> writer = format.getRecordWriter(task);
+        writer.write(new Key("count", day), new LongWritable(count));
+        writer.close(task);
+        committer.commitTask(task);
+    }
+
+    private void verifyMetadataRefresh(AccumuloClient client, Configuration conf, String[] args) throws Exception {
+        String[] jobArgs = args.clone();
+        jobArgs[0] = "changingTablets";
+        jobArgs[1] = "F";
+        client.tableOperations().create(jobArgs[0]);
+        try (BatchWriter writer = client.createBatchWriter(jobArgs[0])) {
+            Mutation first = new Mutation("20250101_0");
+            first.put("fi\0F", "value\0dt\0first", "1");
+            writer.addMutation(first);
+        }
+        client.tableOperations().flush(jobArgs[0], null, null, true);
+        // Change both the tablet boundaries and the active files after the mapper's first lookup.
+        MissingRFileSystem.onMissingFile = () -> assertDoesNotThrow(() -> {
+            client.tableOperations().addSplits(jobArgs[0], new TreeSet<>(List.of(new Text("20250101_1"))));
+            try (BatchWriter writer = client.createBatchWriter(jobArgs[0])) {
+                Mutation second = new Mutation("20250102_0");
+                second.put("fi\0F", "value\0dt\0second", "1");
+                writer.addMutation(second);
+            }
+            client.tableOperations().flush(jobArgs[0], null, null, true);
+        });
+        try {
+            MissingRFileSystem.failuresRemaining.set(1);
+            assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), jobArgs));
+        } finally {
+            MissingRFileSystem.onMissingFile = null;
+        }
+        Map<String,String> counts = new TreeMap<>();
+        try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
+            scanner.fetchColumnFamily(new Text("count"));
+            scanner.forEach(entry -> {
+                if (entry.getKey().getRow().toString().startsWith("changingTablets\0F\0")) {
+                    counts.put(entry.getKey().getColumnQualifier().toString(), entry.getValue().toString());
+                }
+            });
+        }
+        assertEquals(Map.of("20250101", "1", "20250102", "1"), counts);
     }
 
     private void verifyFallback(AccumuloClient client, Configuration conf, String[] legacy) throws Exception {
@@ -246,7 +343,7 @@ class FieldIndexCountJobTest {
         MissingRFileSystem.failuresRemaining.set(2);
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
         assertEquals(0, MissingRFileSystem.failuresRemaining.get());
-        // One map handles both ranges in manifest order. Only January 1 needs a live scan.
+        // One map handles both ranges in split order. Only January 1 needs a live scan.
         Configuration noRetries = new Configuration(conf);
         noRetries.setInt(FieldIndexCountJob.MISSING_FILE_RETRIES, 0);
         noRetries.setInt(NLineInputFormat.LINES_PER_MAP, 32);

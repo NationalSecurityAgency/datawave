@@ -4,23 +4,27 @@
 
 ## Running the job
 
-Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. The job writes counts with empty column visibility. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read/write access to the results table. The Hadoop identity needs read access to the warehouse RFiles and write access to its HDFS work directory.
+Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. The job writes counts with empty column visibility. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read/write access to the results table. Map workers need access to Accumulo metadata and read access to the warehouse RFiles.
 
-From a deployed ingest installation with its job cache loaded, run the launcher with the source table, field name, result table, HDFS work directory and reducer count. The launcher gets `WAREHOUSE_INSTANCE_NAME`, `WAREHOUSE_ZOOKEEPERS`, `USERNAME`, and `PASSWORD` from the ingest environment. For example, this service-account crontab entry runs daily at 02:00 UTC on a host supporting `CRON_TZ`:
+From a deployed ingest installation with its job cache loaded, run the launcher with the source table, field name, result table and reducer count. The launcher gets `WAREHOUSE_INSTANCE_NAME`, `WAREHOUSE_ZOOKEEPERS`, `USERNAME`, and `PASSWORD` from the ingest environment. For example, this service-account crontab entry runs daily at 02:00 UTC on a host supporting `CRON_TZ`:
 
 ```cron
 CRON_TZ=UTC
-0 2 * * * /opt/datawave/ingest/bin/ingest/daily-field-index-count.sh -Dmapreduce.job.queuename=batch shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64
+0 2 * * * /opt/datawave/ingest/bin/ingest/daily-field-index-count.sh -Dmapreduce.job.queuename=batch shard EVENT_ID shardFieldCounts 64
 ```
 
-Set the paths, queue, field and parallelism for your installation. By default each mapper handles up to 32 nonempty tablets in sequence. For example, 3,200 nonempty tablets use 100 mappers on the first pass. The driver assigns consecutive manifest entries round-robin across those mappers. In that example, the first mapper receives entries 1, 101, 201 and so on. This spreads neighboring shards of a busy day across tasks. A single large tablet is still scanned by one mapper. The running map task reports its current row range and RFile count in its status. Set `-Dmapreduce.input.lineinputformat.linespermap=8` before the positional arguments to use smaller batches, or increase it to use fewer mappers. An explicit Hadoop site setting also takes precedence over the job default. The final positional argument controls reducers. The work directory holds a temporary manifest and reducer subtotals. The mapper reads only the requested FI family and the shuffle groups entries by shard, datatype and UID, so multiple values and versions count once per event.
+The driver distributes tablet row boundaries through Hadoop input splits. By default each mapper handles up to 32 tablet ranges, assigned round-robin. For 3,200 tablets this gives 100 mappers, with ranges 1, 101, 201 and so on assigned to the first mapper. This spreads neighboring shards of a busy day across tasks. The running task reports its current row range and RFile count. Set `-Dmapreduce.input.lineinputformat.linespermap=8` before the positional arguments to use smaller batches. An explicit Hadoop site setting also takes precedence over the default. Existing launcher commands may still supply the old work path before the reducer count. The job ignores that path.
+
+The last positional argument sets the number of reducers. The mapper reads the requested FI family. Hadoop partitions by shard day and groups by the full shard, datatype and UID, so multiple values and versions count once per event. One reducer owns each day, and a reducer can own several days. For a single-day scan, one reducer handles all matching events.
+
+Each reducer commits its final daily counts to a temporary row in the counts table. Each partition has its own cell so a retried reducer can replace its output. Once all reducers succeed, the job committer publishes their values in the observation row with `status:complete` and clears the temporary row. The abort handler also clears that row. The job writes no HDFS manifests, retry files, or reducer output files.
 
 ## Limiting the shard dates
 
 By default the job scans all shard days. Use `--shard-date-range START END` to scan the shard days from START through END, inclusive. Supply both dates in `yyyyMMdd` format. For a single day, use the same date twice. This example scans December 1 through December 7.
 
 ```sh
-daily-field-index-count.sh shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64 \
+daily-field-index-count.sh shard EVENT_ID shardFieldCounts 64 \
     --shard-date-range 20261201 20261207
 ```
 
@@ -46,23 +50,23 @@ Compare the same event day across two completed rows that cover that event day. 
 
 ## What the count measures
 
-The driver streams tablet extents and active file references from Accumulo metadata. Each worker merges its tablet's RFiles directly from the filesystem, bounded to that tablet's rows, and applies delete markers, visibility checks and the source table’s configured scan iterators in priority order. An event counts once if any persisted FI entry for the field survives scan-time age-off. An expired entry can still occupy disk space after it disappears from the count. For ranges read from RFiles, in-memory writes enter the count after a flush. Workers need the scan iterator classes on their classpath and read access to any referenced age-off rule files. DataWave’s configurable age-off filter and Accumulo’s AgeOffFilter use the job start time across mappers and retries unless the table sets an explicit evaluation time. Keep the service account's authorizations stable when comparing dates.
+The driver reads tablet boundaries from Accumulo metadata. Immediately before scanning each assigned range, the mapper looks up the current tablet and its files. If tablets split or merge after submission, the mapper clips each scan to its assigned rows. It merges the RFiles directly from the filesystem and applies delete markers, visibility checks and the source table’s configured scan iterators in priority order. An event counts once if any persisted FI entry for the field survives scan-time age-off. An expired entry can still occupy disk space after it disappears from the count. For ranges read from RFiles, in-memory writes enter the count after a flush. Workers need the scan iterator classes on their classpath and read access to any referenced age-off rule files. DataWave’s configurable age-off filter and Accumulo’s AgeOffFilter use the job start time across mappers and retries unless the table sets an explicit evaluation time. Keep the service account's authorizations stable when comparing dates.
 
-Metadata is collected across the table over time. Concurrent ingest, corrections and explicit deletions can all affect the difference between daily observations. Shared storage bandwidth and YARN capacity still matter. If compaction and garbage collection remove a planned RFile before a worker opens it, the worker logs the path and increments the Hadoop counter `TABLETS_WITH_MISSING_RFILES` once for the affected tablet. It defers that entire tablet, including its delete markers. The driver keeps the completed subtotals, looks up current files for the deferred row ranges, and runs a follow-up job for those ranges. The default allows two follow-up jobs. Set `-Ddatawave.field.count.missingFileRetries=N` before the positional arguments to change this limit (`0` disables retries). By default, a missing file on the final pass fails the run before publication.
+The observation spans the time when mappers scan the table. Concurrent ingest, corrections and explicit deletions can affect daily differences. If a planned RFile disappears before the mapper opens it, the mapper increments `TABLETS_WITH_MISSING_RFILES`, refreshes metadata for the unprocessed rows, and retries. It opens every file for a tablet before emitting events for that tablet. The default allows two metadata refreshes per missing tablet in a task attempt. Set `-Ddatawave.field.count.missingFileRetries=N` before the positional arguments to change the limit. By default a missing file on the last try fails the task attempt. Hadoop applies its configured task retry policy, and publishes counts only when the whole job succeeds.
 
 ## Scanning Accumulo after missing-file retries
 
-Append `--accumulo-fallback` to allow a live scan when a tablet still has a missing RFile on the final pass. This example allows one metadata refresh and RFile retry before using Accumulo.
+Append `--accumulo-fallback` to allow a live scan when a tablet still has a missing RFile after the last file-open attempt. This example allows one metadata refresh and RFile retry before using Accumulo.
 
 ```sh
 daily-field-index-count.sh -Ddatawave.field.count.missingFileRetries=1 \
-    shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64 \
+    shard EVENT_ID shardFieldCounts 64 \
     --shard-date-range 20261201 20261207 --accumulo-fallback
 ```
 
-With zero retries, the mapper tries the RFiles once before switching. It scans only the affected row range and field, using the job's authorizations and the table's live scan iterators. Live scans can see unflushed writes. Other ranges keep their RFile counts. The same event deduplication and age-off comparison apply to both paths. A failed fallback scan fails its task attempt, and the driver publishes only after all ranges succeed.
+With zero retries, the mapper tries the RFiles once before switching. It scans only the affected row range and field, using the job's authorizations and the table's live scan iterators. Live scans can see unflushed writes. Other ranges keep their RFile counts. The same event deduplication and age-off comparison apply to both paths. A failed fallback scan fails its task attempt, and the output committer publishes only after all ranges succeed.
 
-The Hadoop counter `TABLETS_SCANNED_IN_ACCUMULO` reports how many ranges completed through a live scan. The mapper needs network access to Accumulo and access to any local files referenced by the Accumulo client properties. The flag uses the same result row as an ordinary run, so rerunning an already published observation skips it.
+The Hadoop counter `TABLETS_SCANNED_IN_ACCUMULO` reports how many ranges completed through a live scan. The submission host, map workers, and job committer need access to Accumulo and any local files referenced by the client properties. The flag uses the same result row as an ordinary run, so rerunning an already published observation skips it.
 
 ## Testing an age-off change
 
@@ -79,7 +83,7 @@ configurationFilePath=hdfs://warehouse/rules/v1/shard-ageoff.xml
 A new properties file can use a different default TTL, a different XML ruleset, or both. Omit `configurationFilePath` for a default-TTL-only policy. The properties files are read by the launcher. Use versioned paths for the XML and any parent XML, readable by every worker. Keep those files immutable across runs using that version. The comparison ID includes the option values, XML paths and evaluation instant. Custom rule classes must be on the worker classpath.
 
 ```sh
-daily-field-index-count.sh shard EVENT_ID shardFieldCounts /datawave/work/field-counts 64 \
+daily-field-index-count.sh shard EVENT_ID shardFieldCounts 64 \
     --compare-age-off /etc/datawave/old.properties /etc/datawave/new.properties 2026-12-05T02:00:00Z
 ```
 

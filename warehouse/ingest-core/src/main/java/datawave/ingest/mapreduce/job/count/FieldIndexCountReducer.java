@@ -7,9 +7,10 @@ import org.apache.hadoop.io.ByteWritable;
 import org.apache.hadoop.io.LongWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.WritableComparator;
+import org.apache.hadoop.mapreduce.Partitioner;
 import org.apache.hadoop.mapreduce.Reducer;
 
-/** Hash partitioning spreads a busy day across reducers. Sorted event identities keep each day's subtotal contiguous. */
+/** One reducer owns each shard day. Full event identities remain the sort and grouping keys. */
 public class FieldIndexCountReducer extends Reducer<Text,ByteWritable,Key,LongWritable> {
     private final Text day = new Text();
     private long stored;
@@ -72,6 +73,13 @@ public class FieldIndexCountReducer extends Reducer<Text,ByteWritable,Key,LongWr
                 context.write(new Key("newlyRetained", date), new LongWritable(newOnly));
             }
             stored = both = oldOnly = newOnly = 0;
+        }
+    }
+
+    public static class DayPartitioner extends Partitioner<Text,ByteWritable> {
+        @Override
+        public int getPartition(Text event, ByteWritable value, int partitions) {
+            return Math.floorMod(WritableComparator.hashBytes(event.getBytes(), 8), partitions);
         }
     }
 
