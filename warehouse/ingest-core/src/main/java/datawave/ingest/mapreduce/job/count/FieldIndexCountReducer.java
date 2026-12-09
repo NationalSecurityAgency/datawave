@@ -10,7 +10,7 @@ import org.apache.hadoop.io.WritableComparator;
 import org.apache.hadoop.mapreduce.Partitioner;
 import org.apache.hadoop.mapreduce.Reducer;
 
-/** One reducer owns each shard day. Full event identities remain the sort and grouping keys. */
+/** One reducer owns each shard and emits daily subtotals. Full event identities remain the sort and grouping keys. */
 public class FieldIndexCountReducer extends Reducer<Text,ByteWritable,Key,LongWritable> {
     private final Text day = new Text();
     private long stored;
@@ -76,10 +76,18 @@ public class FieldIndexCountReducer extends Reducer<Text,ByteWritable,Key,LongWr
         }
     }
 
-    public static class DayPartitioner extends Partitioner<Text,ByteWritable> {
+    public static class ShardPartitioner extends Partitioner<Text,ByteWritable> {
         @Override
         public int getPartition(Text event, ByteWritable value, int partitions) {
-            return Math.floorMod(WritableComparator.hashBytes(event.getBytes(), 8), partitions);
+            // The key starts with yyyyMMdd_N followed by NUL, datatype and UID. Consecutive shard numbers
+            // rotate through all reducers; the day offset distributes shard zero across multi-day scans.
+            byte[] bytes = event.getBytes();
+            long shard = 0;
+            for (int i = 9; i < event.getLength() && bytes[i] != 0; i++) {
+                shard = shard * 10 + (bytes[i] - '0');
+            }
+            int dayHash = WritableComparator.hashBytes(bytes, 8);
+            return Math.floorMod(dayHash + shard, partitions);
         }
     }
 

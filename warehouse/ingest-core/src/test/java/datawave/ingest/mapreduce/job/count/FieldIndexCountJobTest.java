@@ -3,7 +3,6 @@ package datawave.ingest.mapreduce.job.count;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -86,12 +85,19 @@ class FieldIndexCountJobTest {
     }
 
     @Test
-    void partitionsOnShardDayAcrossShardsAndEventIdentities() {
-        FieldIndexCountReducer.DayPartitioner partitioner = new FieldIndexCountReducer.DayPartitioner();
+    void distributesConsecutiveShardsEvenlyAndKeepsEachShardTogether() {
+        FieldIndexCountReducer.ShardPartitioner partitioner = new FieldIndexCountReducer.ShardPartitioner();
         ByteWritable value = new ByteWritable();
-        int first = partitioner.getPartition(new Text("20250101_0\0a\0uid"), value, 7);
-        assertEquals(first, partitioner.getPartition(new Text("20250101_99\0b\0anotherUid"), value, 7));
-        assertNotEquals(first, partitioner.getPartition(new Text("20250102_0\0a\0uid"), value, 7));
+        int[] shardsPerPartition = new int[7];
+        for (int i = 0; i < 70; i++) {
+            String shard = "20250101_" + i;
+            int partition = partitioner.getPartition(new Text(shard + "\0a\0uid"), value, shardsPerPartition.length);
+            assertEquals(partition, partitioner.getPartition(new Text(shard + "\0b\0anotherUid"), value, shardsPerPartition.length));
+            shardsPerPartition[partition]++;
+        }
+        for (int count : shardsPerPartition) {
+            assertEquals(10, count);
+        }
     }
 
     @Test
@@ -184,6 +190,10 @@ class FieldIndexCountJobTest {
                         first.put("fi\0COMPARE", qualifier, 5000, "1");
                     }
                     writer.addMutation(first);
+                    Mutation sameDay = new Mutation("20250101_11");
+                    sameDay.put("fi\0COMPARE", "a\0dt\0both", 5000, "1");
+                    sameDay.put("fi\0COMPARE", "b\0dt\0both", 5000, "1");
+                    writer.addMutation(sameDay);
                     Mutation second = new Mutation("20250102_1");
                     second.put("fi\0F", "a\0type\0uid", "1");
                     writer.addMutation(second);
@@ -271,7 +281,7 @@ class FieldIndexCountJobTest {
         assertFalse(FieldIndexCountJob.published(client, "commitCounts", "observation"));
 
         commitPartition(job, 0, 1, "20250101", 2);
-        commitPartition(job, 1, 0, "20250102", 3);
+        commitPartition(job, 1, 0, "20250101", 3);
         committer.commitJob(job);
         committer.commitJob(job);
         Map<String,String> cells = new TreeMap<>();
@@ -282,7 +292,7 @@ class FieldIndexCountJobTest {
                 cells.put(key.getColumnFamily() + "/" + key.getColumnQualifier(), entry.getValue().toString());
             }
         }
-        assertEquals(Map.of("count/20250101", "2", "count/20250102", "3", "status/complete", "1"), cells);
+        assertEquals(Map.of("count/20250101", "5", "status/complete", "1"), cells);
     }
 
     private void commitPartition(Job job, int partition, int attempt, String day, long count) throws Exception {
@@ -418,7 +428,7 @@ class FieldIndexCountJobTest {
         daily[1] = "COMPARE";
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), daily));
 
-        // Both policies retain two events, but keep different values of the multivalued event.
+        // Both policies retain three events across two shards, but keep different values of each multivalued event.
         String[] compare = Arrays.copyOf(daily, daily.length + 4);
         compare[daily.length] = "--compare-age-off";
         compare[daily.length + 1] = policy("old", "^a");
@@ -442,12 +452,12 @@ class FieldIndexCountJobTest {
         }
         assertEquals(3, rows.size());
         for (Map<String,String> metrics : rows.values()) {
-            assertEquals("4", metrics.get("count/20250101"));
+            assertEquals("5", metrics.get("count/20250101"));
             assertEquals("1", metrics.get("status/complete"));
             if (metrics.containsKey("policy/old")) {
                 boolean oldDisabled = "off".equals(metrics.get("policy/old"));
-                assertEquals(oldDisabled ? "4" : "2", metrics.get("oldRetained/20250101"));
-                assertEquals("2", metrics.get("newRetained/20250101"));
+                assertEquals(oldDisabled ? "5" : "3", metrics.get("oldRetained/20250101"));
+                assertEquals("3", metrics.get("newRetained/20250101"));
                 assertEquals(oldDisabled ? "2" : "1", metrics.get("newlyExpired/20250101"));
                 assertEquals(oldDisabled ? "0" : "1", metrics.get("newlyRetained/20250101"));
                 assertEquals(compare[daily.length + 3], metrics.get("policy/asOf"));

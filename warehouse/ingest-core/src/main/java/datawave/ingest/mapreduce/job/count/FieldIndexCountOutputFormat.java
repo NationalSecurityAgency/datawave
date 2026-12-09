@@ -33,7 +33,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 
 import datawave.scan.ScannerBuilder;
 
-/** Each reducer commits its final daily values to Accumulo. Publish the complete observation in one mutation. */
+/** Sum the committed reducer subtotals for each day and metric, then publish the complete observation in one mutation. */
 public class FieldIndexCountOutputFormat extends OutputFormat<Key,LongWritable> {
     private static final String COUNTS = FieldIndexCountMapper.PREFIX + "countsTable";
     private static final String ROW = FieldIndexCountMapper.PREFIX + "resultRow";
@@ -166,9 +166,7 @@ public class FieldIndexCountOutputFormat extends OutputFormat<Key,LongWritable> 
                 lastPartition = partition;
                 for (var day : FieldIndexCountMapper.JSON.readValue(part.getValue().get(), DAYS).entrySet()) {
                     for (var metric : day.getValue().entrySet()) {
-                        if (totals.put(new Key(metric.getKey(), day.getKey()), metric.getValue()) != null) {
-                            throw new IOException("Duplicate reducer output for " + day.getKey() + " " + metric.getKey());
-                        }
+                        totals.merge(new Key(metric.getKey(), day.getKey()), metric.getValue(), Math::addExact);
                     }
                 }
                 partitions++;

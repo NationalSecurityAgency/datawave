@@ -155,7 +155,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.setMapperClass(FieldIndexCountMapper.class);
             job.setCombinerClass(FieldIndexCountReducer.DistinctCombiner.class);
             job.setReducerClass(FieldIndexCountReducer.class);
-            job.setPartitionerClass(FieldIndexCountReducer.DayPartitioner.class);
+            job.setPartitionerClass(FieldIndexCountReducer.ShardPartitioner.class);
             job.setNumReduceTasks(reducers);
             job.setInputFormatClass(TabletInputFormat.class);
             configureTabletBatchSize(job);
