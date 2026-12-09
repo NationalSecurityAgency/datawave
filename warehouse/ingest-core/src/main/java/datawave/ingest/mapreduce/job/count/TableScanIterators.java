@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.accumulo.core.client.Scanner;
 import org.apache.accumulo.core.clientImpl.ClientServiceEnvironmentImpl;
 import org.apache.accumulo.core.conf.ConfigurationCopy;
 import org.apache.accumulo.core.conf.DefaultConfiguration;
@@ -43,8 +44,11 @@ final class TableScanIterators {
         Map<String,Map<String,String>> options = new HashMap<>();
         for (IterInfo iterator : IteratorConfigUtil.parseIterConf(IteratorScope.scan, List.of(), options, new ConfigurationCopy(properties))) {
             String prefix = Property.TABLE_ITERATOR_SCAN_PREFIX.getKey() + iterator.iterName + ".opt.";
+            String clock = scanTimeOption(iterator.className);
+            if (clock != null) {
+                properties.putIfAbsent(prefix + clock, Long.toString(scanStart));
+            }
             if (iterator.className.equals(ConfigurableAgeOffFilter.class.getName())) {
-                properties.putIfAbsent(prefix + AgeOffConfigParams.SCAN_START_TIMESTAMP, Long.toString(scanStart));
                 String xml = properties.get(prefix + AgeOffConfigParams.FILTER_CONFIG);
                 if (xml != null) {
                     Path path = new Path(xml);
@@ -52,12 +56,27 @@ final class TableScanIterators {
                     properties.put(prefix + AgeOffConfigParams.FILTER_CONFIG, path.toString());
                     policyPaths.add(path);
                 }
-            } else if (iterator.className.equals(AgeOffFilter.class.getName())) {
-                properties.putIfAbsent(prefix + "currentTime", Long.toString(scanStart));
             }
         }
         // Iterator options, table custom properties, and crypto settings may contain sensitive values.
         job.getCredentials().addSecretKey(TABLE_PROPERTIES, FieldIndexCountMapper.JSON.writeValueAsBytes(properties));
+    }
+
+    static void setScanTime(Scanner scanner, ConfigurationCopy table) {
+        Map<String,Map<String,String>> options = new HashMap<>();
+        for (IterInfo iterator : IteratorConfigUtil.parseIterConf(IteratorScope.scan, List.of(), options, table)) {
+            String clock = scanTimeOption(iterator.className);
+            if (clock != null) {
+                scanner.updateScanIteratorOption(iterator.iterName, clock, options.get(iterator.iterName).get(clock));
+            }
+        }
+    }
+
+    private static String scanTimeOption(String className) {
+        if (className.equals(ConfigurableAgeOffFilter.class.getName())) {
+            return AgeOffConfigParams.SCAN_START_TIMESTAMP;
+        }
+        return className.equals(AgeOffFilter.class.getName()) ? "currentTime" : null;
     }
 
     static IteratorBuilder build(ConfigurationCopy table, TableId id, String name, Authorizations auths) {

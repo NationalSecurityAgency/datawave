@@ -21,7 +21,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.accumulo.core.client.Accumulo;
 import org.apache.accumulo.core.client.AccumuloClient;
@@ -109,14 +109,25 @@ class FieldIndexCountJobTest {
 
     // Exercise missing RFiles in the local job runner without depending on garbage collection timing.
     public static class MissingRFileSystem extends LocalFileSystem {
-        static final AtomicBoolean failNext = new AtomicBoolean();
+        static final AtomicInteger failuresRemaining = new AtomicInteger();
 
         @Override
         public FSDataInputStream open(org.apache.hadoop.fs.Path path, int bufferSize) throws IOException {
-            if (path.getName().endsWith(".rf") && failNext.compareAndSet(true, false)) {
+            if (path.getName().endsWith(".rf") && failuresRemaining.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                 throw new FileNotFoundException(path.toString());
             }
             return super.open(path, bufferSize);
+        }
+    }
+
+    @Test
+    void rejectsInvalidShardDatesBeforeConnecting() throws Exception {
+        String[] base = {"client.properties", "shard", "F", "counts", "work", "1", "--shard-date-range"};
+        for (String[] dates : List.of(new String[] {"20250101"}, new String[] {"20250229", "20250301"}, new String[] {"20250101", "20241231"},
+                        new String[] {"2025-01-01", "20250102"})) {
+            String[] args = Arrays.copyOf(base, base.length + dates.length);
+            System.arraycopy(dates, 0, args, base.length, dates.length);
+            assertEquals(2, ToolRunner.run(new Configuration(), new FieldIndexCountJob(), args));
         }
     }
 
@@ -140,7 +151,7 @@ class FieldIndexCountJobTest {
             try (AccumuloClient client = Accumulo.newClient().from(props).build()) {
                 client.tableOperations().create("shard");
                 client.tableOperations().create("counts");
-                client.tableOperations().addSplits("shard", new TreeSet<>(List.of(new Text("20250101_0"))));
+                client.tableOperations().addSplits("shard", new TreeSet<>(List.of(new Text("20241230_0"), new Text("20250101_0"))));
                 try (BatchWriter writer = client.createBatchWriter("shard")) {
                     Mutation first = new Mutation("20250101_0");
                     first.put("fi\0F", "a\0b\0type\0uid", "1");
@@ -170,7 +181,12 @@ class FieldIndexCountJobTest {
                 try (BatchWriter writer = client.createBatchWriter("shard")) {
                     Mutation pending = new Mutation("20250102_1");
                     pending.put("fi\0F", "a\0type\0pending", "1");
+                    pending.put("fi\0F", "b\0type\0pending", "1");
+                    pending.put("fi\0F", "c\0type\0hidden", new ColumnVisibility("X"), "1");
                     writer.addMutation(pending);
+                    Mutation outside = new Mutation("20250103_1");
+                    outside.put("fi\0F", "a\0type\0outside", "1");
+                    writer.addMutation(outside);
                 }
 
                 Configuration conf = new Configuration();
@@ -182,16 +198,16 @@ class FieldIndexCountJobTest {
                 missingFileConf.setClass("fs.file.impl", MissingRFileSystem.class, LocalFileSystem.class);
                 missingFileConf.setBoolean("fs.file.impl.disable.cache", true);
                 missingFileConf.setInt(FieldIndexCountJob.MISSING_FILE_RETRIES, 0);
-                MissingRFileSystem.failNext.set(true);
+                MissingRFileSystem.failuresRemaining.set(1);
                 assertEquals(1, ToolRunner.run(missingFileConf, new FieldIndexCountJob(), args));
                 try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
                     assertFalse(scanner.iterator().hasNext());
                 }
 
                 missingFileConf.setInt(FieldIndexCountJob.MISSING_FILE_RETRIES, 1);
-                MissingRFileSystem.failNext.set(true);
+                MissingRFileSystem.failuresRemaining.set(1);
                 assertEquals(0, ToolRunner.run(missingFileConf, new FieldIndexCountJob(), args));
-                assertFalse(MissingRFileSystem.failNext.get());
+                assertEquals(0, MissingRFileSystem.failuresRemaining.get());
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
                 String[] legacy = {properties.toString(), "shard", "F", "counts", temp.resolve("work").toString(), "2"};
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), legacy));
@@ -212,11 +228,92 @@ class FieldIndexCountJobTest {
                 }
                 assertEquals(Map.of("F/count/20250101", "2", "F/count/20250102", "1", "F/status/complete", "1", "MISSING/status/complete", "1"), actual);
                 verifyComparison(client, conf, args);
-                verifyScanAgeOff(client, conf, args);
+                verifyFallback(client, missingFileConf, legacy);
+                verifyScanAgeOff(client, missingFileConf, args);
+                verifyShardDateRange(client, missingFileConf, legacy);
             }
         } finally {
             cluster.stop();
         }
+    }
+
+    private void verifyFallback(AccumuloClient client, Configuration conf, String[] legacy) throws Exception {
+        client.tableOperations().create("fallbackCounts");
+        String[] args = Arrays.copyOf(legacy, legacy.length + 4);
+        args[3] = "fallbackCounts";
+        System.arraycopy(new String[] {"--accumulo-fallback", "--shard-date-range", "20250102", "20250102"}, 0, args, legacy.length, 4);
+        // The only tablet in range fails its initial file open and the configured retry.
+        MissingRFileSystem.failuresRemaining.set(2);
+        assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
+        assertEquals(0, MissingRFileSystem.failuresRemaining.get());
+        // One map handles both ranges in manifest order. Only January 1 needs a live scan.
+        Configuration noRetries = new Configuration(conf);
+        noRetries.setInt(FieldIndexCountJob.MISSING_FILE_RETRIES, 0);
+        noRetries.setInt(NLineInputFormat.LINES_PER_MAP, 32);
+        args[legacy.length + 2] = "20250101";
+        MissingRFileSystem.failuresRemaining.set(1);
+        assertEquals(0, ToolRunner.run(noRetries, new FieldIndexCountJob(), args));
+        // A malformed visible FI entry also fails a live scan. The driver must leave that result row unpublished.
+        args[2] = "BROKEN";
+        MissingRFileSystem.failuresRemaining.set(1);
+        assertEquals(1, ToolRunner.run(noRetries, new FieldIndexCountJob(), args));
+        Map<String,String> cells = new TreeMap<>();
+        try (Scanner scanner = client.createScanner("fallbackCounts", Authorizations.EMPTY)) {
+            for (var entry : scanner) {
+                Key key = entry.getKey();
+                String[] row = key.getRow().toString().split("\0");
+                assertEquals("F", row[1]);
+                cells.put(row[4] + "/" + key.getColumnFamily() + "/" + key.getColumnQualifier(), entry.getValue().toString());
+            }
+        }
+        assertEquals(Map.of("20250102/count/20250102", "2", "20250102/status/complete", "1", "20250101/count/20250101", "2", "20250101/count/20250102", "1",
+                        "20250101/status/complete", "1"), cells);
+    }
+
+    private void verifyShardDateRange(AccumuloClient client, Configuration conf, String[] legacy) throws Exception {
+        // The split at 20250101_0 puts January 1 on two tablets. Both edge tablets also hold an out-of-range shard.
+        try (BatchWriter writer = client.createBatchWriter("shard")) {
+            for (String shard : List.of("20241231_9", "20250101_10", "20250103_0")) {
+                Mutation mutation = new Mutation(shard);
+                mutation.put("fi\0F", "v\0dt\0uid", "1");
+                writer.addMutation(mutation);
+            }
+        }
+        client.tableOperations().flush("shard", null, null, true);
+        String[] args = Arrays.copyOf(legacy, legacy.length + 3);
+        args[legacy.length] = "--shard-date-range";
+        args[legacy.length + 1] = "20250101";
+        args[legacy.length + 2] = "20250101";
+        MissingRFileSystem.failuresRemaining.set(1);
+        assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
+        assertEquals(0, MissingRFileSystem.failuresRemaining.get());
+        args[legacy.length + 2] = "20250102";
+        assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
+
+        // The February range lies wholly within an empty tablet. Reading an unrelated tablet's RFile would trip the fault.
+        args[legacy.length + 1] = "20240229";
+        args[legacy.length + 2] = "20240229";
+        MissingRFileSystem.failuresRemaining.set(1);
+        try {
+            assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
+            assertEquals(1, MissingRFileSystem.failuresRemaining.get());
+        } finally {
+            MissingRFileSystem.failuresRemaining.set(0);
+        }
+
+        Map<String,String> cells = new TreeMap<>();
+        try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
+            for (var entry : scanner) {
+                Key key = entry.getKey();
+                String[] row = key.getRow().toString().split("\0");
+                if (row.length == 6 && row[1].equals("F") && row[3].equals("range")) {
+                    cells.put(row[5] + "/" + key.getColumnFamily() + "/" + key.getColumnQualifier(), entry.getValue().toString());
+                }
+            }
+        }
+        // The flush also persisted the previously in-memory event for January 2.
+        assertEquals(Map.of("20250101/count/20250101", "3", "20250101/status/complete", "1", "20250102/count/20250101", "3", "20250102/count/20250102", "2",
+                        "20250102/status/complete", "1", "20240229/status/complete", "1"), cells);
     }
 
     private void verifyComparison(AccumuloClient client, Configuration conf, String[] args) throws Exception {
@@ -292,16 +389,23 @@ class FieldIndexCountJobTest {
         }
         assertEquals(Set.of("fresh\0dt\0mixed", "extended\0dt\0keptByRule"), visible);
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), daily));
-        String[] compare = Arrays.copyOf(daily, daily.length + 4);
-        System.arraycopy(new String[] {"--compare-age-off", "off", "off", Instant.ofEpochMilli(now).toString()}, 0, compare, daily.length, 4);
-        assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), compare));
+        String[] options = {"--compare-age-off", "off", "off", Instant.ofEpochMilli(now - 2 * day).toString(), "--shard-date-range", "20250101", "20250101",
+                "--accumulo-fallback"};
+        String[] compare = Arrays.copyOf(daily, daily.length + options.length);
+        System.arraycopy(options, 0, compare, daily.length, options.length);
+        Configuration noRetries = new Configuration(conf);
+        noRetries.setInt(FieldIndexCountJob.MISSING_FILE_RETRIES, 0);
+        MissingRFileSystem.failuresRemaining.set(1);
+        assertEquals(0, ToolRunner.run(noRetries, new FieldIndexCountJob(), compare));
+        assertEquals(0, MissingRFileSystem.failuresRemaining.get());
 
         int counts = 0;
         try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
             scanner.fetchColumn(new Text("count"), new Text("20250101"));
             for (var entry : scanner) {
                 if (entry.getKey().getRow().toString().startsWith("scanShard\0SCAN\0")) {
-                    assertEquals(Integer.toString(visible.size()), entry.getValue().toString());
+                    boolean comparison = entry.getKey().getRow().toString().contains("\0ageoff\0");
+                    assertEquals(comparison ? "3" : Integer.toString(visible.size()), entry.getValue().toString());
                     counts++;
                 }
             }

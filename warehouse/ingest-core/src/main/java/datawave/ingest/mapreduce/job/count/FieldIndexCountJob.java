@@ -3,6 +3,7 @@ package datawave.ingest.mapreduce.job.count;
 import static datawave.ingest.mapreduce.job.count.FieldIndexCountMapper.PREFIX;
 
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
@@ -10,10 +11,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -78,14 +81,24 @@ public class FieldIndexCountJob extends Configured implements Tool {
 
     @Override
     public int run(String[] args) throws Exception {
-        // The original standalone invocation supplied a client properties file followed by five job arguments.
-        boolean fileInvocation = args.length == 6 || (args.length == 10 && "--compare-age-off".equals(args[6]));
         AccumuloCliOptions connection = new AccumuloCliOptions();
-        Options options = fileInvocation ? new Options() : connection.getOptions();
+        Options options = new Options();
+        // Validate credentials after parsing since standalone invocations can supply a client properties file instead.
+        for (Option option : connection.getOptions().getOptions()) {
+            option.setRequired(false);
+            options.addOption(option);
+        }
         options.addOption(Option.builder().longOpt("compare-age-off").numberOfArgs(3).build());
+        options.addOption(Option.builder().longOpt("shard-date-range").numberOfArgs(2).build());
+        options.addOption(Option.builder().longOpt("accumulo-fallback").build());
         CommandLine cli;
+        String[] shardDates;
         try {
             cli = new DefaultParser().parse(options, args);
+            shardDates = cli.getOptionValues("shard-date-range");
+            if (shardDates != null) {
+                validateShardDates(shardDates);
+            }
         } catch (ParseException e) {
             System.err.println(e.getMessage());
             return 2;
@@ -93,9 +106,11 @@ public class FieldIndexCountJob extends Configured implements Tool {
         List<String> positional = cli.getArgList();
         // Also accept the original file argument when the ingest launcher supplies its warehouse options.
         String clientProperties = positional.size() == 6 ? positional.remove(0) : null;
-        if (positional.size() != 5 || (clientProperties == null && !connection.hasRequiredOptions(cli))) {
+        boolean hasConnectionOptions = connection.getOptions().getOptions().stream().anyMatch(option -> cli.hasOption(option.getOpt()));
+        if (positional.size() != 5 || ((clientProperties == null || hasConnectionOptions) && !connection.hasRequiredOptions(cli))) {
             System.err.println("Usage: FieldIndexCountJob [Hadoop options] -i <instance> -zk <zookeepers> -u <user> -p <password|env:VAR> "
-                            + "<source table> <field> <counts table> <HDFS work dir> <reducers> [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]");
+                            + "<source table> <field> <counts table> <HDFS work dir> <reducers> [--shard-date-range <yyyyMMdd> <yyyyMMdd>] "
+                            + "[--accumulo-fallback] [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]");
             return 2;
         }
         String source = positional.get(0);
@@ -113,6 +128,10 @@ public class FieldIndexCountJob extends Configured implements Tool {
         String day = LocalDate.ofInstant(started, ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE);
         String row = source + "\0" + field + "\0" + day;
         Job job = Job.getInstance(getConf(), "Field index count " + source + " " + field + " " + day);
+        if (shardDates != null) {
+            row += "\0range\0" + shardDates[0] + "\0" + shardDates[1];
+            job.setJobName(job.getJobName() + " shards " + shardDates[0] + "-" + shardDates[1]);
+        }
         Set<Path> policyPaths = new HashSet<>();
         Map<String,String> policies = Map.of();
         if (comparison != null) {
@@ -122,9 +141,10 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.setJobName(job.getJobName() + " ageoff " + comparisonId);
             log.info("Age-off comparison " + comparisonId + " for " + source + " " + field + " " + day);
         }
-        try (AccumuloClient client = openClient(clientProperties, connection, cli)) {
+        Properties properties = clientProperties(clientProperties, connection, cli);
+        try (AccumuloClient client = Accumulo.newClient().from(properties).build()) {
             if (published(client, counts, row)) {
-                log.info("Already published " + source + " " + field + " for " + day);
+                log.info("Already published " + job.getJobName());
                 return 0;
             }
             if (!client.securityOperations().hasTablePermission(client.whoami(), source, TablePermission.READ)) {
@@ -161,7 +181,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             fs.mkdirs(work, new FsPermission((short) 0700));
             try {
                 Map<Key,Long> totals = new TreeMap<>();
-                if (!countTablets(client, source, job, fs, work, policyPaths, totals)) {
+                if (!countTablets(client, source, job, fs, work, policyPaths, totals, shardDates, cli.hasOption("accumulo-fallback") ? properties : null)) {
                     return 1;
                 }
                 publish(client, counts, row, totals, policies);
@@ -172,16 +192,31 @@ public class FieldIndexCountJob extends Configured implements Tool {
         }
     }
 
-    private static AccumuloClient openClient(String properties, AccumuloCliOptions connection, CommandLine cli) {
+    private static void validateShardDates(String[] dates) throws ParseException {
+        if (dates.length != 2 || dates[0].length() != 8 || dates[1].length() != 8) {
+            throw new ParseException("--shard-date-range requires two dates in yyyyMMdd format");
+        }
+        try {
+            LocalDate.parse(dates[0], DateTimeFormatter.BASIC_ISO_DATE);
+            LocalDate.parse(dates[1], DateTimeFormatter.BASIC_ISO_DATE);
+        } catch (DateTimeParseException e) {
+            throw new ParseException("Invalid shard date '" + e.getParsedString() + "'. Expected yyyyMMdd.");
+        }
+        if (dates[0].compareTo(dates[1]) > 0) {
+            throw new ParseException("--shard-date-range start day must be on or before the end day");
+        }
+    }
+
+    private static Properties clientProperties(String properties, AccumuloCliOptions connection, CommandLine cli) {
         if (properties != null) {
-            return Accumulo.newClient().from(properties).build();
+            return Accumulo.newClientProperties().from(properties).build();
         }
         Configuration driverConf = new Configuration(false);
         connection.setCommandLine(cli);
         connection.setAccumuloConfiguration(driverConf);
         AccumuloHelper helper = new AccumuloHelper();
         helper.setup(driverConf);
-        return helper.newClient();
+        return helper.newClientProperties();
     }
 
     static void configureTabletBatchSize(Job job) {
@@ -194,8 +229,8 @@ public class FieldIndexCountJob extends Configured implements Tool {
         NLineInputFormat.setNumLinesPerSplit(job, tablets);
     }
 
-    private boolean countTablets(AccumuloClient client, String source, Job template, FileSystem fs, Path work, Set<Path> policyPaths, Map<Key,Long> totals)
-                    throws Exception {
+    private boolean countTablets(AccumuloClient client, String source, Job template, FileSystem fs, Path work, Set<Path> policyPaths, Map<Key,Long> totals,
+                    String[] shardDates, Properties fallbackProperties) throws Exception {
         String id = client.tableOperations().tableIdMap().get(source);
         if (id == null) {
             throw new IllegalArgumentException("Unknown table " + source);
@@ -214,7 +249,10 @@ public class FieldIndexCountJob extends Configured implements Tool {
             Set<Path> volumes = new HashSet<>(policyPaths);
             try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(fs.create(manifest, false), StandardCharsets.UTF_8))) {
                 if (retryFiles == null) {
-                    writeTablets(client, tableId, writer, volumes, null, null);
+                    // Tablet ranges are (previous, end]. Decimal shard numbers sort after the bare prefix and before ':'.
+                    Text previous = shardDates == null ? null : new Text(shardDates[0] + "_");
+                    Text end = shardDates == null ? null : new Text(shardDates[1] + "_:");
+                    writeTablets(client, tableId, writer, volumes, previous, end);
                 } else {
                     long refreshed = writeRefreshedTablets(client, tableId, writer, volumes, retryFiles);
                     if (refreshed != pending) {
@@ -224,6 +262,11 @@ public class FieldIndexCountJob extends Configured implements Tool {
             }
             Job job = Job.getInstance(template.getConfiguration());
             job.getCredentials().addAll(template.getCredentials());
+            if (attempt == retries && fallbackProperties != null) {
+                ByteArrayOutputStream serialized = new ByteArrayOutputStream();
+                fallbackProperties.store(serialized, null);
+                job.getCredentials().addSecretKey(FieldIndexCountMapper.FALLBACK_CLIENT, serialized.toByteArray());
+            }
             TokenCache.obtainTokensForNamenodes(job.getCredentials(), volumes.toArray(new Path[0]), job.getConfiguration());
             FileInputFormat.addInputPath(job, manifest);
             Path output = new Path(work, "counts-" + attempt);
@@ -233,6 +276,11 @@ public class FieldIndexCountJob extends Configured implements Tool {
             }
             retryFiles = fs.globStatus(new Path(output, FieldIndexCountMapper.RETRY_OUTPUT + "-m-*"));
             pending = job.getCounters().findCounter(FieldIndexCountMapper.Counters.TABLETS_WITH_MISSING_RFILES).getValue();
+            long recovered = job.getCounters().findCounter(FieldIndexCountMapper.Counters.TABLETS_SCANNED_IN_ACCUMULO).getValue();
+            if (recovered > 0) {
+                log.info("Completed " + recovered + " tablet ranges using Accumulo fallback");
+                pending -= recovered;
+            }
             if ((pending == 0) != (retryFiles.length == 0)) {
                 throw new IOException("Missing RFile counter disagrees with committed retry outputs");
             }

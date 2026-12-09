@@ -1,7 +1,7 @@
 #!/bin/bash
 # Hadoop generic options may precede the five positional job arguments.
 if [[ $# -lt 5 ]]; then
-    echo "Usage: $0 [Hadoop options] <shard table> <indexed field> <counts table> <HDFS work dir> <reducers> [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]" >&2
+    echo "Usage: $0 [Hadoop options] <shard table> <indexed field> <counts table> <HDFS work dir> <reducers> [--shard-date-range <yyyyMMdd> <yyyyMMdd>] [--accumulo-fallback] [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]" >&2
     exit 2
 fi
 
