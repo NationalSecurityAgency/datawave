@@ -1,5 +1,20 @@
 package datawave.annotation.projection;
 
+import static datawave.annotation.projection.ProjectionProperties.BINDINGS;
+import static datawave.annotation.projection.ProjectionProperties.EXPRESSION;
+import static datawave.annotation.projection.ProjectionProperties.FIELD;
+import static datawave.annotation.projection.ProjectionProperties.FORMAT;
+import static datawave.annotation.projection.ProjectionProperties.GROUPING;
+import static datawave.annotation.projection.ProjectionProperties.HASH_STRATEGY;
+import static datawave.annotation.projection.ProjectionProperties.ID;
+import static datawave.annotation.projection.ProjectionProperties.KIND;
+import static datawave.annotation.projection.ProjectionProperties.OMIT_BLANK;
+import static datawave.annotation.projection.ProjectionProperties.OUTPUT;
+import static datawave.annotation.projection.ProjectionProperties.REQUIRED;
+import static datawave.annotation.projection.ProjectionProperties.SCOPE;
+import static datawave.annotation.projection.ProjectionProperties.SELECTOR_DIALECT;
+import static datawave.annotation.projection.ProjectionProperties.TRIM;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -24,13 +39,13 @@ import datawave.annotation.protobuf.v1.SegmentValue;
  */
 public final class CompiledSemanticProfile {
     private static final Pattern BASE = Pattern.compile("[A-Z][A-Z0-9_]*");
-    private static final String HASH_STRATEGY = "murmur3-32-unencoded-chars-v1";
+    private static final String SOURCE_LABEL_HASH_STRATEGY = "murmur3-32-unencoded-chars-v1";
     private static final String TRIM_STRATEGY = "java-string-trim";
     // Source-label grouping uses this synthetic segment label rather than an annotation segment's supplied identity.
     private static final String SYNTHETIC_ALL_LABEL = "ALL";
     private final String id;
     private final String annotationType;
-    final List<Binding> bindings;
+    private final List<Binding> bindings;
 
     private CompiledSemanticProfile(String id, String annotationType, List<Binding> bindings) {
         this.id = id;
@@ -57,24 +72,24 @@ public final class CompiledSemanticProfile {
      *             if an identifier or semantic rule is invalid or unsupported
      */
     public static CompiledSemanticProfile compile(String id, String annotationType, Map<String,?> semantic) {
-        SemanticDefinition.nonblank(id);
-        SemanticDefinition.nonblank(annotationType);
+        SemanticDefinition.checkNonBlankString(id);
+        SemanticDefinition.checkNonBlankString(annotationType);
         try {
-            SemanticDefinition.object(semantic);
-            SemanticDefinition.keys(semantic, "selectorDialect", "output", "bindings");
-            if (!ScopedSelector.DIALECT.equals(SemanticDefinition.string(semantic.get("selectorDialect")))) {
+            SemanticDefinition.checkInstanceOf(semantic, Map.class);
+            SemanticDefinition.checkKeysExact(semantic, SELECTOR_DIALECT, OUTPUT, BINDINGS);
+            if (!ScopedSelector.DIALECT.equals(SemanticDefinition.asString(semantic.get(SELECTOR_DIALECT)))) {
                 throw new ProjectionException("Unsupported selector dialect");
             }
-            Map<?,?> output = SemanticDefinition.object(semantic.get("output"));
-            SemanticDefinition.keys(output, "trim", "omitBlank");
-            if (!TRIM_STRATEGY.equals(SemanticDefinition.string(output.get("trim"))) || !SemanticDefinition.bool(output.get("omitBlank"))) {
+            Map<?,?> output = SemanticDefinition.asMap(semantic.get(OUTPUT));
+            SemanticDefinition.checkKeysExact(output, TRIM, OMIT_BLANK);
+            if (!TRIM_STRATEGY.equals(SemanticDefinition.asString(output.get(TRIM))) || !SemanticDefinition.asBoolean(output.get(OMIT_BLANK))) {
                 throw new ProjectionException("Unsupported semantic output settings");
             }
             List<Binding> bindings = new ArrayList<>();
             Set<String> ids = new HashSet<>();
-            for (Object entry : SemanticDefinition.nonemptyList(semantic.get("bindings"))) {
-                Map<?,?> binding = SemanticDefinition.object(entry);
-                String bindingId = SemanticDefinition.nonblank(binding.get("id"));
+            for (Object entry : SemanticDefinition.asNonEmptyList(semantic.get(BINDINGS))) {
+                Map<?,?> binding = SemanticDefinition.asMap(entry);
+                String bindingId = SemanticDefinition.asNonBlankString(binding.get(ID));
                 if (!ids.add(bindingId)) {
                     throw new ProjectionException("Duplicate binding id: " + bindingId);
                 }
@@ -106,6 +121,11 @@ public final class CompiledSemanticProfile {
      */
     public String annotationType() {
         return annotationType;
+    }
+
+    /** Returns the immutable bindings in configuration order for the package's projector. */
+    List<Binding> bindings() {
+        return bindings;
     }
 
     enum Scope {
@@ -165,40 +185,40 @@ public final class CompiledSemanticProfile {
         }
 
         static Binding compile(Map<?,?> binding, String id, String profileId) {
-            SemanticDefinition.keys(binding, "id", "scope", "field", "required", "expression", "format", "grouping");
-            String field = SemanticDefinition.string(binding.get("field"));
+            SemanticDefinition.checkKeysExact(binding, ID, SCOPE, FIELD, REQUIRED, EXPRESSION, FORMAT, GROUPING);
+            String field = SemanticDefinition.asString(binding.get(FIELD));
             if (!BASE.matcher(field).matches()) {
                 throw new ProjectionException("Invalid configured base field: " + field);
             }
-            Scope scope = Scope.named(SemanticDefinition.string(binding.get("scope")));
+            Scope scope = Scope.named(SemanticDefinition.asString(binding.get(SCOPE)));
             String context = "Profile " + profileId + ", binding " + id + ", scope " + scope.name;
-            boolean required = SemanticDefinition.bool(binding.get("required"));
-            SemanticExpression expression = SemanticExpression.compile(binding.get("expression"), scope.descriptor, 1, context);
-            ScalarFormat format = ScalarFormat.named(SemanticDefinition.string(binding.get("format")));
+            boolean required = SemanticDefinition.asBoolean(binding.get(REQUIRED));
+            SemanticExpression expression = SemanticExpression.compile(binding.get(EXPRESSION), scope.descriptor, 1, context);
+            ScalarFormat format = ScalarFormat.named(SemanticDefinition.asString(binding.get(FORMAT)));
             format.requireCompatible(expression.kind);
-            Map<?,?> group = SemanticDefinition.object(binding.get("grouping"));
+            Map<?,?> group = SemanticDefinition.asMap(binding.get(GROUPING));
             Grouping grouping;
-            switch (SemanticDefinition.string(group.get("kind"))) {
+            switch (SemanticDefinition.asString(group.get(KIND))) {
                 case "none":
-                    SemanticDefinition.keys(group, "kind");
+                    SemanticDefinition.checkKeysExact(group, KIND);
                     grouping = Grouping.NONE;
                     break;
                 case "source-segment-value":
-                    SemanticDefinition.keys(group, "kind");
+                    SemanticDefinition.checkKeysExact(group, KIND);
                     if (scope != Scope.VALUE) {
                         throw new ProjectionException("Value grouping requires value scope");
                     }
                     grouping = Grouping.VALUE;
                     break;
                 case "source-all-label":
-                    SemanticDefinition.keys(group, "kind", "hashStrategy");
-                    if (scope != Scope.SOURCE || format != ScalarFormat.TEXT || !HASH_STRATEGY.equals(group.get("hashStrategy"))) {
-                        throw new ProjectionException("Source-label grouping requires source scope, text and " + HASH_STRATEGY);
+                    SemanticDefinition.checkKeysExact(group, KIND, HASH_STRATEGY);
+                    if (scope != Scope.SOURCE || format != ScalarFormat.TEXT || !SOURCE_LABEL_HASH_STRATEGY.equals(group.get(HASH_STRATEGY))) {
+                        throw new ProjectionException("Source-label grouping requires source scope, text and " + SOURCE_LABEL_HASH_STRATEGY);
                     }
                     grouping = Grouping.SOURCE_LABEL;
                     break;
                 default:
-                    throw new ProjectionException("Unknown grouping kind: " + group.get("kind"));
+                    throw new ProjectionException("Unknown grouping kind: " + group.get(KIND));
             }
             return new Binding(id, field, scope, required, expression, format, grouping, context);
         }

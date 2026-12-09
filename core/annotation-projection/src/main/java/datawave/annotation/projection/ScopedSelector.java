@@ -1,5 +1,8 @@
 package datawave.annotation.projection;
 
+import static datawave.annotation.projection.ProjectionProperties.EXTENSION;
+import static datawave.annotation.projection.ProjectionProperties.VALUE;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -49,11 +52,11 @@ final class ScopedSelector {
         try {
             Parser parser = new Parser(path);
             List<Step> steps = parser.parse();
-            Shape shape = Shape.object(frame);
+            Structure structure = Structure.object(frame);
             for (Step step : steps) {
-                shape = shape.child(step);
+                structure = structure.child(step);
             }
-            return new ScopedSelector(steps, shape.kind, context);
+            return new ScopedSelector(steps, structure.kind, context);
         } catch (JsonPathException invalid) {
             throw new ProjectionException("Library rejected validated selector " + path, invalid);
         }
@@ -68,18 +71,36 @@ final class ScopedSelector {
         return visit(frame, 0, work, output);
     }
 
+    /**
+     * Applies the remaining selector steps to the current node. Reaching the end delivers that node as one match, even when it is a container. Each lookup
+     * attempt consumes work before access, and a wildcard admits all immediate child work before allocating or sorting its traversal state.
+     * <p>
+     * Map children use sorted String keys; list children retain their existing order. Every matching branch is visited, and the return value records whether
+     * any branch matched without short-circuiting later output. Missing properties and indexes return false; wrong container kinds, budget failures and
+     * consumer exceptions propagate.
+     *
+     * @param node
+     *            the value reached by the preceding selector steps
+     * @param offset
+     *            the index of the next step, or the step count when this node is a complete match
+     * @param work
+     *            the annotation's shared traversal and allocation budget
+     * @param output
+     *            the consumer of each complete match
+     * @return true if at least one complete match was delivered
+     */
     private boolean visit(Object node, int offset, ProjectionWorkGuard work, Consumer<Object> output) {
         if (offset == steps.size()) {
             output.accept(node);
             return true;
         }
         Step step = steps.get(offset);
-        work.chargeSelectorSteps(1);
+        work.incrementSelectorSteps(1);
         if (step.wildcard) {
             boolean matched = false;
             if (node instanceof Map) {
                 Map<?,?> map = (Map<?,?>) node;
-                work.chargeSelectorSteps(map.size());
+                work.incrementSelectorSteps(map.size());
                 List<String> keys = new ArrayList<>();
                 for (Object key : map.keySet()) {
                     keys.add((String) key);
@@ -92,7 +113,7 @@ final class ScopedSelector {
                 }
             } else if (node instanceof List) {
                 List<?> list = (List<?>) node;
-                work.chargeSelectorSteps(list.size());
+                work.incrementSelectorSteps(list.size());
                 for (Object child : list) {
                     if (visit(child, offset + 1, work, output)) {
                         matched = true;
@@ -168,22 +189,22 @@ final class ScopedSelector {
      * Tracks the expected property type while compiling a selector. Protobuf descriptors identify message properties, and map/list element types determine
      * which traversal steps are allowed. An extension entry's decoded type depends on its prepared content, so its final type check happens during evaluation.
      */
-    private static final class Shape {
+    private static final class Structure {
         final Kind kind;
         final Descriptor descriptor;
-        final Shape child;
+        final Structure child;
 
-        private Shape(Kind kind, Descriptor descriptor, Shape child) {
+        private Structure(Kind kind, Descriptor descriptor, Structure child) {
             this.kind = kind;
             this.descriptor = descriptor;
             this.child = child;
         }
 
-        static Shape object(Descriptor descriptor) {
-            return new Shape(Kind.OBJECT, descriptor, null);
+        static Structure object(Descriptor descriptor) {
+            return new Structure(Kind.OBJECT, descriptor, null);
         }
 
-        Shape child(Step step) {
+        Structure child(Step step) {
             if (kind == Kind.DYNAMIC) {
                 return this;
             }
@@ -210,31 +231,31 @@ final class ScopedSelector {
             for (FieldDescriptor field : descriptor.getFields()) {
                 if (field.getJsonName().equals(step.key)) {
                     if (field.isMapField()) {
-                        Shape mapValue = field.getJsonName().equals(ProjectionEvaluationState.EXTENSION_PROPERTY) ? new Shape(Kind.DYNAMIC, null, null)
-                                        : fieldShape(field.getMessageType().findFieldByName("value"));
-                        return new Shape(Kind.OBJECT, null, mapValue);
+                        Structure mapValue = field.getJsonName().equals(EXTENSION) ? new Structure(Kind.DYNAMIC, null, null)
+                                        : fieldStructure(field.getMessageType().findFieldByName(VALUE));
+                        return new Structure(Kind.OBJECT, null, mapValue);
                     }
-                    Shape value = fieldShape(field);
-                    return field.isRepeated() ? new Shape(Kind.ARRAY, null, value) : value;
+                    Structure value = fieldStructure(field);
+                    return field.isRepeated() ? new Structure(Kind.ARRAY, null, value) : value;
                 }
             }
             throw new ProjectionException("Unknown property " + step.key + " in " + descriptor.getName());
         }
 
-        private static Shape fieldShape(FieldDescriptor field) {
+        private static Structure fieldStructure(FieldDescriptor field) {
             switch (field.getJavaType()) {
                 case MESSAGE:
                     return object(field.getMessageType());
                 case STRING:
                 case ENUM:
-                    return new Shape(Kind.STRING, null, null);
+                    return new Structure(Kind.STRING, null, null);
                 case FLOAT:
-                    return new Shape(Kind.FLOAT, null, null);
+                    return new Structure(Kind.FLOAT, null, null);
                 case INT:
                 case LONG:
-                    return new Shape(Kind.NUMBER, null, null);
+                    return new Structure(Kind.NUMBER, null, null);
                 case BOOLEAN:
-                    return new Shape(Kind.BOOLEAN, null, null);
+                    return new Structure(Kind.BOOLEAN, null, null);
                 default:
                     throw new ProjectionException("Unsupported annotation scalar: " + field.getJavaType());
             }
@@ -251,6 +272,7 @@ final class ScopedSelector {
         }
 
         List<Step> parse() {
+            // Every selector starts at the current scope object; all remaining input must be a supported child step.
             if (text.isEmpty() || text.charAt(0) != '$') {
                 throw invalid();
             }
@@ -259,6 +281,7 @@ final class ScopedSelector {
             while (offset < text.length()) {
                 char c = text.charAt(offset++);
                 if (c == '.') {
+                    // Dot notation admits an immediate wildcard or an ASCII property identifier.
                     if (take('*')) {
                         steps.add(Step.wildcard());
                     } else {
@@ -272,11 +295,13 @@ final class ScopedSelector {
                         steps.add(Step.key(text.substring(start, offset)));
                     }
                 } else if (c == '[') {
+                    // Brackets admit one child wildcard, one quoted property key or one nonnegative integer index.
                     if (take('*')) {
                         steps.add(Step.wildcard());
                     } else if (offset < text.length() && (text.charAt(offset) == '\'' || text.charAt(offset) == '"')) {
                         steps.add(Step.key(quoted()));
                     } else {
+                        // Parse only decimal digits and reject indexes that cannot fit the library's integer lookup.
                         int start = offset;
                         while (offset < text.length() && text.charAt(offset) >= '0' && text.charAt(offset) <= '9') {
                             offset++;
@@ -290,16 +315,29 @@ final class ScopedSelector {
                             throw invalid();
                         }
                     }
+                    // A valid bracket operand is insufficient unless its closing delimiter is also present.
                     if (!take(']')) {
                         throw invalid();
                     }
                 } else {
+                    // Any suffix that is not a dot or bracket child step is unsupported.
                     throw invalid();
                 }
             }
             return steps;
         }
 
+        /**
+         * Reads one bracket property key, starting at its single- or double-quote delimiter. JSON escapes are decoded into the exact key; an escaped apostrophe
+         * is additionally allowed for a single-quoted key. Raw control characters, unsupported escapes and unterminated keys fail at the current parser offset.
+         * <p>
+         * Unicode escapes require exactly four ASCII hexadecimal digits. The completed key is checked for paired UTF-16 surrogates before it can become a
+         * library lookup. The closing quote is consumed here; the caller still requires the closing bracket.
+         *
+         * @return the decoded property key, without its quote delimiters
+         * @throws ProjectionException
+         *             if the key is malformed, unterminated or contains an unpaired surrogate
+         */
         private String quoted() {
             char quote = text.charAt(offset++);
             StringBuilder key = new StringBuilder();

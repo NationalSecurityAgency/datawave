@@ -121,6 +121,8 @@ Each operand inside `concat`, `join-nonblank` or a nested `format` must produce 
 
 These formats check the actual selected type. A string containing `"12"` remains a string; it is not automatically accepted by `json-number-text`. Similarly, `false` is a present Boolean value and produces a field. [scalar-format-vectors.json](src/test/resources/annotation-projection/oracles/scalar-format-vectors.json) contains concrete successful and rejected conversions.
 
+Exact numbers use `BigDecimal.stripTrailingZeros().toString()`, preserving mathematical value rather than the input spelling. Whole numbers can also use scientific notation: `100`, `100L`, BigInteger 100 and BigDecimal 100.000 all produce `1E+2`, while `101` produces `101` and one million produces `1E+6`. This rule also keeps large positive and negative exponents compact. DataWave Type normalization happens afterward in the calling component.
+
 ### Required values, blank output, and trimming
 
 `required` controls what happens when an expression has no result. An optional missing score produces no score field; a required missing score raises `ProjectionException`. A selected value with the wrong type raises an error regardless of `required`. Presence is checked before blank omission: an existing empty string satisfies required selection, then produces no field under `omitBlank`. Protobuf optional scores distinguish absence from an explicitly supplied zero. The protobuf value string has an implicit empty-string default, so an omitted string can still be present as `""` in the accepted model.
@@ -152,10 +154,10 @@ projector.project(state, profile, fieldCollector);
 
 | Method | Work or allocation checked |
 | --- | --- |
-| `chargeTreeNode(depth)` | Counts each object, array or scalar in the internal selection data, and checks nesting before allocating its representation. |
-| `chargeSelectorSteps(count)` | Counts scope traversal, property lookups including misses, and wildcard children before expanding them. |
-| `checkStringLength(length)` | Checks space for a temporary string before composition or numeric formatting. Length is measured in Java UTF-16 code units; downstream UTF-8 field and mutation limits are separate checks. |
-| `chargeCandidate()` | Counts each produced field before delivering it to the callback, including equal values that the calling component may later combine. |
+| `incrementTreeNodeCount(depth)` | Counts each object, array or scalar in the internal selection data, and checks nesting before allocating its representation. |
+| `incrementSelectorSteps(count)` | Counts scope traversal, property lookups including misses, and wildcard children before expanding them. |
+| `checkTemporaryStringLength(length)` | Checks the total proposed UTF-16 length of one temporary string, or a conservative upper bound, before composition or numeric formatting. Also checks existing strings and map keys during preparation of the property view. This is a length check, not an incremental append size or cumulative counter; downstream UTF-8 field and mutation limits are separate checks. |
+| `incrementCandidateCount()` | Counts each produced field before delivering it to the callback, including equal values that the calling component may later combine. |
 
 The projector uses the supplied budget throughout and does not reset it when processing another binding or reusing prepared state. The finite `CountingGuard` in [AnnotationProjectorTest](src/test/java/datawave/annotation/projection/AnnotationProjectorTest.java) demonstrates these checks. Production limits, field overflow policies and mutation accounting belong to the calling integration.
 

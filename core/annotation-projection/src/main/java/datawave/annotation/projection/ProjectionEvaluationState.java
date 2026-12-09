@@ -1,5 +1,9 @@
 package datawave.annotation.projection;
 
+import static datawave.annotation.projection.ProjectionProperties.CONFIGURATION;
+import static datawave.annotation.projection.ProjectionProperties.EXTENSION;
+import static datawave.annotation.projection.ProjectionProperties.METADATA;
+
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,9 +28,6 @@ import datawave.annotation.protobuf.v1.SegmentValue;
  * changes by the caller cannot alter projection results. The internal representation is private to the core module.
  */
 public final class ProjectionEvaluationState {
-    /** Protobuf JSON property whose entries may expose prepared decoded values instead of their stored strings. */
-    static final String EXTENSION_PROPERTY = "extension";
-
     /**
      * Supplies the prepared value to expose for a stored extension entry. Preparation selects the codec and validates the decoded content before this callback
      * returns it. For an undeclared key, the callback returns the original stored string.
@@ -116,26 +117,26 @@ public final class ProjectionEvaluationState {
      * entry messages.
      */
     private static Map<String,Object> message(Message message, ExtensionValues extensions, ProjectionWorkGuard work, int depth) {
-        work.chargeTreeNode(depth);
+        work.incrementTreeNodeCount(depth);
         Map<String,Object> result = new LinkedHashMap<>();
         for (FieldDescriptor field : message.getDescriptorForType().getFields()) {
             String name = field.getJsonName();
             if (field.isMapField()) {
-                work.chargeTreeNode(depth + 1);
+                work.incrementTreeNodeCount(depth + 1);
                 Map<String,Object> entries = new LinkedHashMap<>();
                 // Generated map getters avoid reflection's conversion of the entire map into entry messages.
                 for (Map.Entry<String,String> entry : storedMap(message, name).entrySet()) {
                     String key = entry.getKey();
                     Object value = entry.getValue();
-                    work.checkStringLength(key.length());
-                    if (message instanceof SegmentValue && name.equals(EXTENSION_PROPERTY)) {
+                    work.checkTemporaryStringLength(key.length());
+                    if (message instanceof SegmentValue && name.equals(EXTENSION)) {
                         value = extensions.value(key, (String) value);
                     }
                     entries.put(key, copy(value, work, depth + 1));
                 }
                 result.put(name, Collections.unmodifiableMap(entries));
             } else if (field.isRepeated()) {
-                work.chargeTreeNode(depth + 1);
+                work.incrementTreeNodeCount(depth + 1);
                 List<Object> values = new ArrayList<>();
                 int count = message.getRepeatedFieldCount(field);
                 for (int i = 0; i < count; i++) {
@@ -144,14 +145,14 @@ public final class ProjectionEvaluationState {
                                     : copy(value, work, depth + 1));
                 }
                 result.put(name, Collections.unmodifiableList(values));
-            } else if (present(message, field)) {
+            } else if (isPresent(message, field)) {
                 Object value = message.getField(field);
                 if (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
                     result.put(name, message((Message) value, extensions, work, depth + 1));
                 } else if (field.getJavaType() == FieldDescriptor.JavaType.ENUM) {
                     result.put(name, copy(((com.google.protobuf.Descriptors.EnumValueDescriptor) value).getName(), work, depth));
                 } else if (field.getJavaType() == FieldDescriptor.JavaType.FLOAT) {
-                    work.chargeTreeNode(depth);
+                    work.incrementTreeNodeCount(depth);
                     if (!Float.isFinite((Float) value)) {
                         throw new ProjectionException("Present annotation scores must be finite");
                     }
@@ -171,39 +172,38 @@ public final class ProjectionEvaluationState {
     private static Object copy(Object value, ProjectionWorkGuard work, int parentDepth) {
         if (value == null) {
             throw new ProjectionException("Prepared extension entries and elements cannot be null");
-        }
-        if (value instanceof Map) {
-            work.chargeTreeNode(parentDepth + 1);
+        } else if (value instanceof Map) {
+            work.incrementTreeNodeCount(parentDepth + 1);
             Map<String,Object> result = new LinkedHashMap<>();
             for (Map.Entry<?,?> entry : ((Map<?,?>) value).entrySet()) {
                 if (!(entry.getKey() instanceof String)) {
                     throw new ProjectionException("Prepared extension objects require string keys");
                 }
                 String key = (String) entry.getKey();
-                work.checkStringLength(key.length());
+                work.checkTemporaryStringLength(key.length());
                 result.put(key, copy(entry.getValue(), work, parentDepth + 1));
             }
             return Collections.unmodifiableMap(result);
-        }
-        if (value instanceof List) {
-            work.chargeTreeNode(parentDepth + 1);
+        } else if (value instanceof List) {
+            work.incrementTreeNodeCount(parentDepth + 1);
             List<Object> result = new ArrayList<>();
             for (Object child : (List<?>) value) {
                 result.add(copy(child, work, parentDepth + 1));
             }
             return Collections.unmodifiableList(result);
-        }
-        work.chargeTreeNode(parentDepth);
-        if (value instanceof String) {
-            work.checkStringLength(((String) value).length());
-        } else if (!(value instanceof Boolean)) {
-            BigDecimal number = ScalarFormat.exactNumber(value);
-            if (number == null) {
-                throw new ProjectionException("Unsupported prepared scalar kind: " + value.getClass().getSimpleName());
+        } else {
+            work.incrementTreeNodeCount(parentDepth);
+            if (value instanceof String) {
+                work.checkTemporaryStringLength(((String) value).length());
+            } else if (!(value instanceof Boolean)) {
+                BigDecimal number = ScalarFormat.exactNumber(value);
+                if (number == null) {
+                    throw new ProjectionException("Unsupported prepared scalar kind: " + value.getClass().getSimpleName());
+                }
+                ScalarFormat.checkNumber(number);
             }
-            ScalarFormat.checkNumber(number);
+            return value;
         }
-        return value;
     }
 
     /**
@@ -212,20 +212,20 @@ public final class ProjectionEvaluationState {
      * <p>
      * For example, an absent optional score is omitted, an explicitly supplied zero score remains present, and a point with unset x exposes x as zero.
      */
-    private static boolean present(Message message, FieldDescriptor field) {
+    private static boolean isPresent(Message message, FieldDescriptor field) {
         boolean explicitPresence = field.getJavaType() == FieldDescriptor.JavaType.MESSAGE || field.getContainingOneof() != null;
         return !explicitPresence || message.hasField(field);
     }
 
     /** Resolves only the known string-map fields, so a future schema map cannot silently reuse an unrelated getter. */
     private static Map<String,String> storedMap(Message message, String name) {
-        if (name.equals(EXTENSION_PROPERTY) && message instanceof SegmentValue) {
+        if (name.equals(EXTENSION) && message instanceof SegmentValue) {
             return ((SegmentValue) message).getExtensionMap();
         }
-        if (name.equals("configuration") && message instanceof AnnotationSource) {
+        if (name.equals(CONFIGURATION) && message instanceof AnnotationSource) {
             return ((AnnotationSource) message).getConfigurationMap();
         }
-        if (name.equals("metadata")) {
+        if (name.equals(METADATA)) {
             if (message instanceof Annotation) {
                 return ((Annotation) message).getMetadataMap();
             }

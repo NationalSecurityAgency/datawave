@@ -8,10 +8,49 @@ import java.math.BigInteger;
  * explicit format. Numeric-looking strings remain strings, and exact JSON numbers are rendered without conversion through Float or Double.
  */
 enum ScalarFormat {
-    TEXT("text", ScopedSelector.Kind.STRING),
-    FLOAT("java-float-text", ScopedSelector.Kind.FLOAT),
-    NUMBER("json-number-text", ScopedSelector.Kind.NUMBER),
-    BOOLEAN("boolean-text", ScopedSelector.Kind.BOOLEAN);
+    TEXT("text", ScopedSelector.Kind.STRING) {
+        @Override
+        String render(Object value, ProjectionWorkGuard work, String context) {
+            if (!(value instanceof String)) {
+                throw wrongKind(value, context);
+            }
+            work.checkTemporaryStringLength(((String) value).length());
+            return (String) value;
+        }
+    },
+    FLOAT("java-float-text", ScopedSelector.Kind.FLOAT) {
+        @Override
+        String render(Object value, ProjectionWorkGuard work, String context) {
+            if (!(value instanceof Float) || !Float.isFinite((Float) value)) {
+                throw wrongKind(value, context);
+            }
+            work.checkTemporaryStringLength(FLOAT_TEXT_BOUND);
+            return Float.toString((Float) value);
+        }
+    },
+    NUMBER("json-number-text", ScopedSelector.Kind.NUMBER) {
+        @Override
+        String render(Object value, ProjectionWorkGuard work, String context) {
+            BigDecimal decimal = exactNumber(value);
+            if (decimal == null) {
+                throw wrongKind(value, context);
+            }
+            checkNumber(decimal);
+            // BigDecimal.toString uses bounded scientific notation rather than expanding a large exponent.
+            work.checkTemporaryStringLength((long) decimal.precision() + DECIMAL_TEXT_OVERHEAD);
+            return decimal.stripTrailingZeros().toString();
+        }
+    },
+    BOOLEAN("boolean-text", ScopedSelector.Kind.BOOLEAN) {
+        @Override
+        String render(Object value, ProjectionWorkGuard work, String context) {
+            if (!(value instanceof Boolean)) {
+                throw wrongKind(value, context);
+            }
+            work.checkTemporaryStringLength(5);
+            return value.toString();
+        }
+    };
 
     private static final int MAX_NUMERIC_DIGITS = 8 * 1024;
     private static final int MAX_EXPLICIT_EXPONENT = 10_000;
@@ -54,39 +93,10 @@ enum ScalarFormat {
      * Checks that the selected value has the type required by this format, then checks the proposed string size before rendering. Exact numbers remove trailing
      * zeros and may use scientific notation so a large exponent does not allocate a long run of zeros.
      */
-    String render(Object value, ProjectionWorkGuard work, String context) {
-        switch (this) {
-            case TEXT:
-                if (value instanceof String) {
-                    work.checkStringLength(((String) value).length());
-                    return (String) value;
-                }
-                break;
-            case FLOAT:
-                if (value instanceof Float && Float.isFinite((Float) value)) {
-                    work.checkStringLength(FLOAT_TEXT_BOUND);
-                    return Float.toString((Float) value);
-                }
-                break;
-            case NUMBER:
-                BigDecimal decimal = exactNumber(value);
-                if (decimal != null) {
-                    checkNumber(decimal);
-                    // BigDecimal.toString uses bounded scientific notation rather than expanding a large exponent.
-                    work.checkStringLength((long) decimal.precision() + DECIMAL_TEXT_OVERHEAD);
-                    return decimal.stripTrailingZeros().toString();
-                }
-                break;
-            case BOOLEAN:
-                if (value instanceof Boolean) {
-                    work.checkStringLength(5);
-                    return value.toString();
-                }
-                break;
-            default:
-                throw new AssertionError(this);
-        }
-        throw new ProjectionException(
+    abstract String render(Object value, ProjectionWorkGuard work, String context);
+
+    final ProjectionException wrongKind(Object value, String context) {
+        return new ProjectionException(
                         context + ": format " + configuredName + " cannot consume " + (value == null ? "null" : value.getClass().getSimpleName()));
     }
 

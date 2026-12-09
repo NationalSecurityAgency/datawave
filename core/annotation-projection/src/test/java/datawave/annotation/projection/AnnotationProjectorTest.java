@@ -216,6 +216,34 @@ class AnnotationProjectorTest {
     }
 
     /**
+     * Supplies supported Java representations of whole numbers with literal expected text. Trailing-zero normalization must produce the same text for every
+     * representation of one hundred, including a BigDecimal with a fractional scale.
+     */
+    static Stream<Arguments> wholeNumberCases() {
+        //@formatter:off
+        return Stream.of(
+                Arguments.of("byte-hundred", (byte) 100, "1E+2"),
+                Arguments.of("short-hundred", (short) 100, "1E+2"),
+                Arguments.of("integer-hundred", 100, "1E+2"),
+                Arguments.of("long-hundred", 100L, "1E+2"),
+                Arguments.of("big-integer-hundred", BigInteger.valueOf(100), "1E+2"),
+                Arguments.of("decimal-hundred", new BigDecimal("100"), "1E+2"),
+                Arguments.of("scaled-hundred", new BigDecimal("100.000"), "1E+2"),
+                Arguments.of("million", 1_000_000L, "1E+6"),
+                Arguments.of("no-trailing-zeros", 101L, "101"),
+                Arguments.of("large-exact-integer", 9007199254740993L, "9007199254740993")
+        );
+        //@formatter:on
+    }
+
+    /** Projects each whole number through prepared extension state and a numeric binding, retaining exact values and the approved compact spelling. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("wholeNumberCases")
+    void wholeNumbersUseConsistentExactText(String id, Object input, String expected) throws Exception {
+        assertEquals(List.of(expected), decodedValues(input, "$.extension.test", "json-number-text"));
+    }
+
+    /**
      * Projects an undeclared JSON-looking string as text, then supplies a prepared string that also looks like JSON. Both remain strings. A selector that tries
      * to traverse the undeclared text as an object must fail rather than triggering implicit or repeated decoding.
      */
@@ -460,6 +488,38 @@ class AnnotationProjectorTest {
         assertThrows(ProjectionException.class, () -> profile("FUTURE", strict));
         assertThrows(ProjectionException.class, () -> profile("FUTURE", binding("duplicate", "value", "$.value", "text", false),
                         binding("duplicate", "value", "$.value", "text", false)));
+    }
+
+    /**
+     * Supplies invalid profile containers as a case ID, the property to replace and its invalid value. A null property identifies a missing semantic object;
+     * all other cases modify one container in an otherwise valid profile.
+     */
+    static Stream<Arguments> invalidProfileContainers() {
+        //@formatter:off
+        return Stream.of(
+                Arguments.of("null-semantic", null, null),
+                Arguments.of("null-output", "output", null),
+                Arguments.of("non-object-output", "output", List.of()),
+                Arguments.of("null-bindings", "bindings", null),
+                Arguments.of("non-list-bindings", "bindings", "not an array"),
+                Arguments.of("empty-bindings", "bindings", List.of()),
+                Arguments.of("non-object-binding", "bindings", List.of("not an object"))
+        );
+        //@formatter:on
+    }
+
+    /** Requires invalid parsed containers to fail profile compilation with contextual ProjectionException diagnostics rather than cast or null failures. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidProfileContainers")
+    void invalidProfileContainersFailWithConfigurationDiagnostics(String id, String property, Object invalid) {
+        Map<String,Object> semantic = new HashMap<>(Map.of("selectorDialect", "scoped-paths-v1", "output",
+                        Map.of("trim", "java-string-trim", "omitBlank", true), "bindings", List.of(binding("value", "value", "$.value", "text", false))));
+        if (property != null) {
+            semantic.put(property, invalid);
+        }
+        ProjectionException failure = assertThrows(ProjectionException.class,
+                        () -> CompiledSemanticProfile.compile("invalid-containers", "FUTURE", property == null ? null : semantic));
+        assertTrue(failure.getMessage().contains("Profile invalid-containers (FUTURE)"));
     }
 
     /**
@@ -788,7 +848,7 @@ class AnnotationProjectorTest {
         int depthLimit = 32;
 
         @Override
-        public void chargeSelectorSteps(long additionalSteps) {
+        public void incrementSelectorSteps(long additionalSteps) {
             lastSelectorCharge = additionalSteps;
             if (additionalSteps > selectorLimit - steps) {
                 throw failure;
@@ -797,7 +857,7 @@ class AnnotationProjectorTest {
         }
 
         @Override
-        public void chargeCandidate() {
+        public void incrementCandidateCount() {
             if (candidates == candidateLimit) {
                 throw failure;
             }
@@ -805,14 +865,14 @@ class AnnotationProjectorTest {
         }
 
         @Override
-        public void checkStringLength(long prospectiveLength) {
+        public void checkTemporaryStringLength(long prospectiveLength) {
             if (prospectiveLength > stringLimit) {
                 throw failure;
             }
         }
 
         @Override
-        public void chargeTreeNode(int containerDepth) {
+        public void incrementTreeNodeCount(int containerDepth) {
             if (containerDepth > depthLimit || nodes == nodeLimit) {
                 throw failure;
             }
