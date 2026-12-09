@@ -11,54 +11,62 @@ import java.util.Set;
 final class SemanticDefinition {
     private SemanticDefinition() {}
 
-    static Map<?,?> object(Object value) {
-        if (!(value instanceof Map)) {
-            throw new ProjectionException("Expected a semantic object");
-        }
+    static Map<?,?> asMap(Object value) {
+        checkInstanceOf(value, Map.class, "Expected a semantic object");
         return (Map<?,?>) value;
     }
 
-    static void keys(Map<?,?> object, String... expected) {
+    static void checkKeysExact(Map<?,?> object, String... expected) {
         Set<String> keys = Set.of(expected);
         if (!object.keySet().equals(keys)) {
             throw new ProjectionException("Expected exactly keys " + keys + "; received " + object.keySet());
         }
     }
 
-    static String string(Object value) {
-        if (!(value instanceof String)) {
-            throw new ProjectionException("Expected a configured string");
-        }
+    static String asString(Object value) {
+        checkInstanceOf(value, String.class, "Expected a configured string");
         return (String) value;
     }
 
-    static String nonblank(Object value) {
-        String text = string(value);
-        if (blank(text)) {
-            throw new ProjectionException("Configured identity must be nonblank");
-        }
-        return text;
+    static String asNonBlankString(Object value) {
+        checkNonBlankString(value);
+        return (String) value;
     }
 
-    static boolean bool(Object value) {
-        if (!(value instanceof Boolean)) {
-            throw new ProjectionException("Expected a configured Boolean");
+    static void checkNonBlankString(Object value) {
+        if (isBlank(asString(value))) {
+            throw new ProjectionException("Configured identity must be nonblank");
         }
+    }
+
+    static boolean asBoolean(Object value) {
+        checkInstanceOf(value, Boolean.class, "Expected a configured Boolean");
         return (Boolean) value;
     }
 
-    static List<?> nonemptyList(Object value) {
-        if (!(value instanceof List) || ((List<?>) value).isEmpty()) {
+    static List<?> asNonEmptyList(Object value) {
+        checkInstanceOf(value, List.class, "Expected a nonempty configured array");
+        if (((List<?>) value).isEmpty()) {
             throw new ProjectionException("Expected a nonempty configured array");
         }
         return (List<?>) value;
     }
 
+    static void checkInstanceOf(Object value, Class<?> type) {
+        checkInstanceOf(value, type, "Expected a configured " + type.getSimpleName());
+    }
+
+    static void checkInstanceOf(Object value, Class<?> type, String message) {
+        if (!type.isInstance(value)) {
+            throw new ProjectionException(message);
+        }
+    }
+
     /**
      * Returns whether every Java character is whitespace according to {@link Character#isWhitespace(char)}. This test runs before final {@link String#trim()}:
-     * em-space is blank, while nonbreaking space and some control characters are not. Empty strings are also blank.
+     * em-space is blank, while non-breaking space and some control characters are not. Empty strings are also blank.
      */
-    static boolean blank(String value) {
+    static boolean isBlank(String value) {
         for (int i = 0; i < value.length(); i++) {
             if (!Character.isWhitespace(value.charAt(i))) {
                 return false;

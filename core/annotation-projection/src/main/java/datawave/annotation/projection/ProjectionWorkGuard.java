@@ -15,22 +15,24 @@ public interface ProjectionWorkGuard {
      * @param additionalSteps
      *            the number of traversal steps to add to the annotation's cumulative work
      */
-    void chargeSelectorSteps(long additionalSteps);
+    void incrementSelectorSteps(long additionalSteps);
 
     /**
      * Counts one field after formatting and blank omission, before constructing its {@link ProjectedField} and invoking the consumer. Repeated equal fields
      * each count once, even when the consumer later removes duplicates or chooses not to store them.
      */
-    void chargeCandidate();
+    void incrementCandidateCount();
 
     /**
-     * Checks a temporary string's proposed size before appending composed text or rendering a number. The size is measured in UTF-16 code units, as returned by
-     * {@link String#length()}. The caller separately enforces its UTF-8 payload and field-length policies, including any WARN or DROP behavior.
+     * Checks the total proposed length of one temporary string, or a conservative upper bound, before appending composed text or rendering a number. This also
+     * checks existing strings and map keys while the property view is copied. The length is measured in UTF-16 code units, as returned by
+     * {@link String#length()}; it is not an incremental append size or a cumulative counter. The caller separately enforces its UTF-8 payload and field-length
+     * policies, including any WARN or DROP behavior.
      *
      * @param prospectiveLength
-     *            the proposed size or a conservative upper bound for the temporary string
+     *            the total proposed length or a conservative upper bound for this temporary string
      */
-    void checkStringLength(long prospectiveLength);
+    void checkTemporaryStringLength(long prospectiveLength);
 
     /**
      * Counts one object, array or scalar in the annotation property view before allocating its representation. The implementation checks both the cumulative
@@ -39,5 +41,5 @@ public interface ProjectionWorkGuard {
      * @param containerDepth
      *            the container depth, with the root annotation object at one; a scalar uses the depth of its containing object or array
      */
-    void chargeTreeNode(int containerDepth);
+    void incrementTreeNodeCount(int containerDepth);
 }

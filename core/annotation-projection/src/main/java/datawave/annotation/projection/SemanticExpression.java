@@ -1,5 +1,13 @@
 package datawave.annotation.projection;
 
+import static datawave.annotation.projection.ProjectionProperties.DELIMITER;
+import static datawave.annotation.projection.ProjectionProperties.FORMAT;
+import static datawave.annotation.projection.ProjectionProperties.OP;
+import static datawave.annotation.projection.ProjectionProperties.OPERAND;
+import static datawave.annotation.projection.ProjectionProperties.OPERANDS;
+import static datawave.annotation.projection.ProjectionProperties.PATH;
+import static datawave.annotation.projection.ProjectionProperties.VALUE;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -47,12 +55,12 @@ abstract class SemanticExpression {
         if (depth > MAX_EXPRESSION_DEPTH) {
             throw new ProjectionException("Semantic expression nesting exceeds " + MAX_EXPRESSION_DEPTH + " levels");
         }
-        Map<?,?> object = SemanticDefinition.object(definition);
-        String operation = SemanticDefinition.string(object.get("op"));
+        Map<?,?> object = SemanticDefinition.asMap(definition);
+        String operation = SemanticDefinition.asString(object.get(OP));
         switch (operation) {
             case "select":
-                SemanticDefinition.keys(object, "op", "path");
-                ScopedSelector selector = ScopedSelector.compile(SemanticDefinition.string(object.get("path")), scope, context);
+                SemanticDefinition.checkKeysExact(object, OP, PATH);
+                ScopedSelector selector = ScopedSelector.compile(SemanticDefinition.asString(object.get(PATH)), scope, context);
                 return new SemanticExpression(selector.resultKind, selector.multiple) {
                     @Override
                     boolean evaluate(Object frame, ProjectionWorkGuard work, Consumer<Object> output) {
@@ -60,20 +68,20 @@ abstract class SemanticExpression {
                     }
                 };
             case "literal":
-                SemanticDefinition.keys(object, "op", "value");
-                String literal = SemanticDefinition.string(object.get("value"));
+                SemanticDefinition.checkKeysExact(object, OP, VALUE);
+                String literal = SemanticDefinition.asString(object.get(VALUE));
                 return new SemanticExpression(ScopedSelector.Kind.STRING, false) {
                     @Override
                     boolean evaluate(Object frame, ProjectionWorkGuard work, Consumer<Object> output) {
-                        work.checkStringLength(literal.length());
+                        work.checkTemporaryStringLength(literal.length());
                         output.accept(literal);
                         return true;
                     }
                 };
             case "format":
-                SemanticDefinition.keys(object, "op", "format", "operand");
-                ScalarFormat format = ScalarFormat.named(SemanticDefinition.string(object.get("format")));
-                SemanticExpression operand = compile(object.get("operand"), scope, depth + 1, context);
+                SemanticDefinition.checkKeysExact(object, OP, FORMAT, OPERAND);
+                ScalarFormat format = ScalarFormat.named(SemanticDefinition.asString(object.get(FORMAT)));
+                SemanticExpression operand = compile(object.get(OPERAND), scope, depth + 1, context);
                 definite(operand);
                 format.requireCompatible(operand.kind);
                 return new SemanticExpression(ScopedSelector.Kind.STRING, false) {
@@ -84,10 +92,10 @@ abstract class SemanticExpression {
                 };
             case "concat":
             case JOIN_NONBLANK:
-                SemanticDefinition.keys(object, "op", "delimiter", "operands");
-                String delimiter = SemanticDefinition.string(object.get("delimiter"));
+                SemanticDefinition.checkKeysExact(object, OP, DELIMITER, OPERANDS);
+                String delimiter = SemanticDefinition.asString(object.get(DELIMITER));
                 List<SemanticExpression> operands = new ArrayList<>();
-                for (Object child : SemanticDefinition.nonemptyList(object.get("operands"))) {
+                for (Object child : SemanticDefinition.asNonEmptyList(object.get(OPERANDS))) {
                     SemanticExpression expression = compile(child, scope, depth + 1, context);
                     definite(expression);
                     ScalarFormat.TEXT.requireCompatible(expression.kind);
@@ -132,11 +140,11 @@ abstract class SemanticExpression {
                     return false;
                 }
                 String text = ScalarFormat.TEXT.render(selected, work, context);
-                if (skipBlank && SemanticDefinition.blank(text)) {
+                if (skipBlank && SemanticDefinition.isBlank(text)) {
                     continue;
                 }
                 long length = (long) composed.length() + text.length() + (present ? delimiter.length() : 0);
-                work.checkStringLength(length);
+                work.checkTemporaryStringLength(length);
                 if (present) {
                     composed.append(delimiter);
                 }

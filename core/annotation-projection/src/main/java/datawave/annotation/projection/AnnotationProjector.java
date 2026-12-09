@@ -1,5 +1,11 @@
 package datawave.annotation.projection;
 
+import static datawave.annotation.projection.ProjectionProperties.SEGMENTS;
+import static datawave.annotation.projection.ProjectionProperties.SEGMENT_HASH;
+import static datawave.annotation.projection.ProjectionProperties.SOURCE;
+import static datawave.annotation.projection.ProjectionProperties.VALUES;
+import static datawave.annotation.projection.ProjectionProperties.VALUE_HASH;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -60,37 +66,37 @@ public final class AnnotationProjector {
         Objects.requireNonNull(state, "state");
         Objects.requireNonNull(output, "output");
         requireType(state.annotation, profile);
-        for (CompiledSemanticProfile.Binding binding : profile.bindings) {
+        for (CompiledSemanticProfile.Binding binding : profile.bindings()) {
             switch (binding.scope) {
                 case ANNOTATION:
                     projectFrame(state, binding, state.root, null, output);
                     break;
                 case SOURCE:
-                    state.work.chargeSelectorSteps(1);
-                    Object source = state.root.get("source");
+                    state.work.incrementSelectorSteps(1);
+                    Object source = state.root.get(SOURCE);
                     if (source != null) {
-                        projectFrame(state, binding, object(source), null, output);
+                        projectFrame(state, binding, asMap(source), null, output);
                     }
                     break;
                 case SEGMENT:
                 case VALUE:
-                    state.work.chargeSelectorSteps(1);
-                    for (Object segmentNode : (List<?>) state.root.get("segments")) {
-                        Map<String,Object> segment = object(segmentNode);
+                    state.work.incrementSelectorSteps(1);
+                    for (Object segmentNode : (List<?>) state.root.get(SEGMENTS)) {
+                        Map<String,Object> segment = asMap(segmentNode);
                         if (binding.scope == CompiledSemanticProfile.Scope.SEGMENT) {
                             projectFrame(state, binding, segment, null, output);
                         } else {
                             // Enter the enclosing segment and look up its values before entering individual value frames.
-                            state.work.chargeSelectorSteps(2);
-                            for (Object valueNode : (List<?>) segment.get("values")) {
-                                Map<String,Object> value = object(valueNode);
+                            state.work.incrementSelectorSteps(2);
+                            for (Object valueNode : (List<?>) segment.get(VALUES)) {
+                                Map<String,Object> value = asMap(valueNode);
                                 projectFrame(state, binding, value, segment, output);
                             }
                         }
                     }
                     break;
                 default:
-                    throw new AssertionError(binding.scope);
+                    throw new ProjectionException("Unable to project unsupported scope " + binding.scope + ": " + binding.context);
             }
         }
     }
@@ -110,13 +116,13 @@ public final class AnnotationProjector {
      */
     private static void projectFrame(ProjectionEvaluationState state, CompiledSemanticProfile.Binding binding, Map<String,Object> frame,
                     Map<String,Object> segment, Consumer<ProjectedField> output) {
-        state.work.chargeSelectorSteps(1);
+        state.work.incrementSelectorSteps(1);
         boolean present = binding.expression.evaluate(frame, state.work, selected -> {
             String text = binding.format.render(selected, state.work, binding.context);
             List<String> group = groupingComponents(state, binding, segment, frame, text);
             // A present blank satisfies required selection but does not produce a candidate. Do not omit again after trim.
-            if (!SemanticDefinition.blank(text)) {
-                state.work.chargeCandidate();
+            if (!SemanticDefinition.isBlank(text)) {
+                state.work.incrementCandidateCount();
                 output.accept(new ProjectedField(binding.id, binding.field, group, text.trim()));
             }
         });
@@ -134,23 +140,23 @@ public final class AnnotationProjector {
         if (binding.grouping == CompiledSemanticProfile.Grouping.NONE) {
             return List.of();
         }
-        if (!state.annotation.hasSource() || SemanticDefinition.blank(state.annotation.getSource().getAnalyticHash())) {
+        if (!state.annotation.hasSource() || SemanticDefinition.isBlank(state.annotation.getSource().getAnalyticHash())) {
             throw new ProjectionException(binding.context + ": requires an accepted source analyticHash");
         }
         String source = state.annotation.getSource().getAnalyticHash();
         if (binding.grouping == CompiledSemanticProfile.Grouping.SOURCE_LABEL) {
             return List.of(source, binding.allHash, CompiledSemanticProfile.scalarHash(text));
         }
-        String segmentHash = (String) segment.get("segmentHash");
-        String valueHash = (String) value.get("valueHash");
-        if (SemanticDefinition.blank(segmentHash) || SemanticDefinition.blank(valueHash)) {
+        String segmentHash = (String) segment.get(SEGMENT_HASH);
+        String valueHash = (String) value.get(VALUE_HASH);
+        if (SemanticDefinition.isBlank(segmentHash) || SemanticDefinition.isBlank(valueHash)) {
             throw new ProjectionException(binding.context + ": requires accepted segmentHash and valueHash");
         }
         return List.of(source, segmentHash, valueHash);
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String,Object> object(Object value) {
+    private static Map<String,Object> asMap(Object value) {
         return (Map<String,Object>) value;
     }
 }
