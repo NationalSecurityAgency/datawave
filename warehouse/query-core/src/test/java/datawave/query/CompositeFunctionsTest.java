@@ -240,20 +240,15 @@ public class CompositeFunctionsTest extends AbstractQueryTest {
         planAndExecuteQuery();
     }
 
-    /**
-     * The {@link datawave.query.jexl.visitors.RegexFunctionVisitor} enforces the rule that a regex filter function cannot contain an index-only field. The
-     * excludeRegex function is rewritten as a negated regex, which is not executable.
-     */
     @Test
-    public void testWithIndexOnlyFieldsAndModelExpansionFailureState() {
+    public void testExcludeRegexWithIndexOnlyFieldsAndModelExpansion() throws Exception {
         givenGroupingContext();
-        // see above, but this will fail with the correct exception,because index-only fields
-        // are mixed with expressions that cannot be run against the index
+        // LOC model-maps to LOCATION and POSIZIONE, both of which are index-only.
         givenQuery("UUID =~ '^[CS].*' AND filter:excludeRegex(LOC,'new.*')");
-        // rewritten query is not executable:
-        // (UUID == 'soprano' || UUID == 'corleone' || UUID == 'capone') && LOCATION !~ 'new.*' && POSIZIONE !~ 'new.*'
+        expectPlan("(UUID == 'capone' || UUID == 'corleone' || UUID == 'soprano') && !(LOCATION == 'newjersey') && !(POSIZIONE == 'newyork')");
+        expectResultCount(1);
         expectUUIDs(Set.of("CAPONE"));
-        assertThrows(DatawaveFatalQueryException.class, this::planAndExecuteQuery);
+        planAndExecuteQuery();
     }
 
     @Test

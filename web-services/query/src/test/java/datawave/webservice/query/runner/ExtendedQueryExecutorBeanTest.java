@@ -317,6 +317,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.qlCache.poll(queryId.toString())).thenReturn(null);
         when(this.cache.get(queryId.toString())).thenReturn(this.runningQuery);
         when(this.runningQuery.getSettings()).thenReturn(this.query);
+        when(this.runningQuery.getLogic()).thenReturn((QueryLogic) this.queryLogic1);
         this.runningQuery.cancel();
         this.runningQuery.closeConnection(this.connectionFactory);
         when(this.query.getId()).thenReturn(queryId);
@@ -560,6 +561,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.cache.get(queryId.toString())).thenReturn(this.runningQuery);
         this.closedCache.remove(queryId.toString());
         when(this.runningQuery.getSettings()).thenReturn(this.query);
+        when(this.runningQuery.getLogic()).thenReturn((QueryLogic) this.queryLogic1);
         when(this.query.getOwner()).thenReturn(userSid);
         this.runningQuery.cancel();
         this.runningQuery.closeConnection(this.connectionFactory);
@@ -713,8 +715,8 @@ public class ExtendedQueryExecutorBeanTest {
         op.add(PrivateAuditConstants.USER_DN, userDNpair.subjectDN());
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
-        this.queryLimiter.countQueryTowardsLimits(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
+        when(this.queryLimiter.checkLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        this.queryLimiter.markActive(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
 
         // Set expectations of the create logic
         queryLogic1.validate(queryParameters);
@@ -734,7 +736,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.queryLogic1.getAuditType(this.query)).thenReturn(AuditType.NONE);
         when(this.queryLogic1.getConnectionPriority()).thenReturn(Priority.NORMAL);
         when(this.queryLogic1.getConnPoolName()).thenReturn("connPool1");
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.connectionFactory.getTrackingMap(isA(StackTraceElement[].class))).thenReturn(null);
         this.query.populateTrackingMap(null);
         this.connectionRequestBean.requestBegin(queryId.toString(), userDN.toLowerCase(), null);
@@ -870,8 +872,8 @@ public class ExtendedQueryExecutorBeanTest {
         op.add(PrivateAuditConstants.USER_DN, userDNpair.subjectDN());
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
-        this.queryLimiter.countQueryTowardsLimits(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
+        when(this.queryLimiter.checkLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        this.queryLimiter.markActive(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
 
         // Set expectations of the create logic
         queryLogic1.validate(queryParametersWithOverride);
@@ -891,7 +893,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.queryLogic1.getAuditType(this.query)).thenReturn(AuditType.NONE);
         when(this.queryLogic1.getConnectionPriority()).thenReturn(Priority.NORMAL);
         when(this.queryLogic1.getConnPoolName()).thenReturn("connPool1");
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.connectionFactory.getTrackingMap(isA(StackTraceElement[].class))).thenReturn(null);
         this.query.populateTrackingMap(null);
         this.connectionRequestBean.requestBegin(queryId.toString(), userDN.toLowerCase(), null);
@@ -1027,9 +1029,9 @@ public class ExtendedQueryExecutorBeanTest {
         op.add(PrivateAuditConstants.USER_DN, userDNpair.subjectDN());
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
-        this.queryLimiter.countQueryTowardsLimits(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
-        this.queryLimiter.stopCountingQueryTowardsLimits(queryId.toString());
+        when(this.queryLimiter.checkLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        this.queryLimiter.markActive(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
+        this.queryLimiter.markInactive(queryId.toString());
 
         // Set expectations of the create logic
         queryLogic1.validate(queryParameters);
@@ -1049,7 +1051,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.queryLogic1.getAuditType(this.query)).thenReturn(AuditType.NONE);
         when(this.queryLogic1.getConnectionPriority()).thenReturn(Priority.NORMAL);
         when(this.queryLogic1.getConnPoolName()).thenReturn("connPool1");
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.connectionFactory.getTrackingMap(isA(StackTraceElement[].class))).thenReturn(null);
         this.query.populateTrackingMap(null);
         this.connectionRequestBean.requestBegin(queryId.toString(), userDN.toLowerCase(), null);
@@ -1211,8 +1213,8 @@ public class ExtendedQueryExecutorBeanTest {
         op.putSingle(PrivateAuditConstants.USER_DN, userDNpair.subjectDN());
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
-        this.queryLimiter.countQueryTowardsLimits(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
+        when(this.queryLimiter.checkLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        this.queryLimiter.markActive(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
 
         // Set expectations of the create logic
         queryLogic1.validate(queryParameters);
@@ -1231,7 +1233,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.queryLogic1.getAuditType(this.query)).thenReturn(AuditType.NONE);
         when(this.queryLogic1.getConnectionPriority()).thenReturn(Priority.NORMAL);
         when(this.queryLogic1.getConnPoolName()).thenReturn("connPool1");
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.connectionFactory.getTrackingMap(isA(StackTraceElement[].class))).thenReturn(null);
         this.query.populateTrackingMap(null);
         this.connectionRequestBean.requestBegin(queryId.toString(), userDN.toLowerCase(), null);
@@ -1398,7 +1400,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.queryLogic1.getAuditType(this.query)).thenReturn(AuditType.NONE);
         when(this.queryLogic1.getConnectionPriority()).thenReturn(Priority.NORMAL);
         when(this.queryLogic1.getConnPoolName()).thenReturn("connPool1");
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.connectionFactory.getTrackingMap(isA(StackTraceElement[].class))).thenReturn(null);
         this.connectionRequestBean.requestBegin(queryId.toString(), userDN.toLowerCase(), null);
         when(this.connectionFactory.getClient("connPool1", new ArrayList<>(), Priority.NORMAL, null)).thenReturn(this.client);
@@ -1557,7 +1559,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.queryLogic1.getAuditType(this.query)).thenReturn(AuditType.NONE);
         when(this.queryLogic1.getConnectionPriority()).thenReturn(Priority.NORMAL);
         when(this.queryLogic1.getConnPoolName()).thenReturn("connPool1");
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.connectionFactory.getTrackingMap(isA(StackTraceElement[].class))).thenReturn(null);
         this.connectionRequestBean.requestBegin(queryId.toString(), userDN.toLowerCase(), null);
         when(this.connectionFactory.getClient("connPool1", new ArrayList<>(), Priority.NORMAL, null)).thenReturn(this.client);
@@ -1721,9 +1723,9 @@ public class ExtendedQueryExecutorBeanTest {
         op.putSingle(PrivateAuditConstants.USER_DN, userDNpair.subjectDN());
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
-        this.queryLimiter.countQueryTowardsLimits(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
-        this.queryLimiter.stopCountingQueryTowardsLimits(queryId.toString());
+        when(this.queryLimiter.checkLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        this.queryLimiter.markActive(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
+        this.queryLimiter.markInactive(queryId.toString());
 
         // Set expectations of the create logic
         queryLogic1.validate(queryParameters);
@@ -1772,7 +1774,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.query.getUserDN()).thenReturn(userDN);
         when(this.query.getDnList()).thenReturn(dnList);
         when(this.query.getSystemFrom()).thenReturn(systemFrom);
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic1.getResultLimit(this.query)).thenReturn(-1L);
         when(this.queryLogic1.getMaxResults()).thenReturn(-1L);
         this.queryLogic1.preInitialize(this.query, WSAuthorizationsUtil.buildAuthorizations(Collections.singleton(Sets.newHashSet("AUTH_1"))));
@@ -1903,11 +1905,11 @@ public class ExtendedQueryExecutorBeanTest {
         op.putSingle(PrivateAuditConstants.USER_DN, userDNpair.subjectDN());
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        when(this.queryLimiter.checkLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
 
-        this.queryLimiter.countQueryTowardsLimits(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
+        this.queryLimiter.markActive(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
 
-        this.queryLimiter.stopCountingQueryTowardsLimits(queryId.toString());
+        this.queryLimiter.markInactive(queryId.toString());
 
         // Set expectations
         when(context.getCallerPrincipal()).thenReturn(principal);
@@ -2035,11 +2037,11 @@ public class ExtendedQueryExecutorBeanTest {
         op.putSingle(PrivateAuditConstants.USER_DN, userDNpair.subjectDN());
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        when(this.queryLimiter.checkLimits(userDN.toLowerCase(), systemFrom, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
 
-        this.queryLimiter.countQueryTowardsLimits(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
+        this.queryLimiter.markActive(queryId.toString(), userDN.toLowerCase(), systemFrom, queryLogicName);
 
-        this.queryLimiter.stopCountingQueryTowardsLimits(queryId.toString());
+        this.queryLimiter.markInactive(queryId.toString());
 
         // Set expectations of the create logic
         queryLogic1.validate(queryParameters);
@@ -2087,7 +2089,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.query.getUserDN()).thenReturn(userDN);
         when(this.query.getDnList()).thenReturn(dnList);
         when(this.query.getSystemFrom()).thenReturn(systemFrom);
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic1.getResultLimit(this.query)).thenReturn(-1L);
         when(this.queryLogic1.getMaxResults()).thenReturn(-1L);
         when(this.queryLogic1.initialize(eq(this.client), eq(this.query), isA(Set.class))).thenReturn(this.genericConfiguration);
@@ -3523,9 +3525,9 @@ public class ExtendedQueryExecutorBeanTest {
         auditMap.putAll(map);
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userDN, null, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        when(this.queryLimiter.checkLimits(userDN, null, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
 
-        this.queryLimiter.countQueryTowardsLimits(queryName, userDN, null, queryLogicName);
+        this.queryLimiter.markActive(queryName, userDN, null, queryLogicName);
 
         // Set expectations
         when(this.context.getUserTransaction()).thenReturn(this.transaction);
@@ -3560,7 +3562,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.query.getUserDN()).thenReturn(userDN);
         when(this.query.getDnList()).thenReturn(dnList);
         when(this.query.getSystemFrom()).thenReturn(null);
-        when(this.queryLogic1.isLongRunningQuery()).thenReturn(false);
+        when(this.queryLogic1.isIntermediateEmptyPagesEnabled()).thenReturn(false);
         when(this.queryLogic1.getResultLimit(this.query)).thenReturn(-1L);
         when(this.queryLogic1.getMaxResults()).thenReturn(-1L);
         this.queryLogic1.preInitialize(this.query, WSAuthorizationsUtil.buildAuthorizations(Collections.singleton(Sets.newHashSet("AUTH_1"))));
@@ -3668,9 +3670,9 @@ public class ExtendedQueryExecutorBeanTest {
         doThrow(new IllegalStateException("INTENTIONALLY THROWN 3RD-LEVEL TEST EXCEPTION")).when(this.transaction).commit();
 
         // Set expectations of the query limiter.
-        when(this.queryLimiter.checkForLimits(userSid, null, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
+        when(this.queryLimiter.checkLimits(userSid, null, queryLogicName)).thenReturn(QueryLimiterResponse.hasNotMetLimit());
 
-        queryLimiter.stopCountingQueryTowardsLimits(queryName);
+        queryLimiter.markInactive(queryName);
 
         // Run the test
         QueryExecutorBean subject = new QueryExecutorBean();
@@ -3716,6 +3718,7 @@ public class ExtendedQueryExecutorBeanTest {
         when(this.principal.getAuthorizations()).thenReturn((Collection) Arrays.asList(Arrays.asList(authorization)));
         when(this.cache.get(queryName)).thenReturn(this.runningQuery);
         when(this.runningQuery.getSettings()).thenReturn(this.query);
+        when(this.runningQuery.getLogic()).thenReturn((QueryLogic) this.queryLogic1);
         when(this.query.getOwner()).thenReturn(userSid);
         // when(this.runningQuery.getTraceInfo()).thenReturn(this.traceInfo);
         when(this.cache.lock(queryName)).thenReturn(false);
