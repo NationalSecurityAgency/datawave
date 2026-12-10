@@ -72,9 +72,9 @@ identifiers, retries and updates. Shared normalization and index-entry construct
 From the worktree root:
 
 ```sh
-mvn -o -B -pl core/annotation,core/annotation-projection,warehouse/ingest-annotation test \
-  -Dtest=AnnotationProjectionFixtureContractTest,IngestAnnotationProjectionFixtureContractTest,AnnotationUtilsSortSegmentsTest,SegmentValueCompatibilityTest,AnnotationHelperTest,SimpleAnnotationIngestHelperTest,SimpleAnnotationRecordReaderTest \
-  -Dsurefire.failIfNoSpecifiedTests=false -Dspotless.skip=true -Dsort.skip=true
+mvn -o -B -pl core/annotation,core/annotation-projection,warehouse/ingest-annotation -am test \
+  -Dtest=AnnotationProjectorTest,AnnotationProjectionFixtureContractTest,IngestAnnotationProjectionFixtureContractTest,AnnotationUtilsSortSegmentsTest,SegmentValueCompatibilityTest,AnnotationHelperTest,SimpleAnnotationIngestHelperTest,SimpleAnnotationRecordReaderTest \
+  -Dsurefire.failIfNoSpecifiedTests=false -DskipFormat -Dmaven.build.cache.enabled=false
 ```
 
 ## See also

@@ -216,31 +216,62 @@ class AnnotationProjectorTest {
     }
 
     /**
-     * Supplies supported Java representations of whole numbers with literal expected text. Trailing-zero normalization must produce the same text for every
-     * representation of one hundred, including a BigDecimal with a fractional scale.
+     * Supplies whole numbers with literal expected text across supported Java representations. Scientific notation starts at six trailing zeros, regardless of
+     * the total digit count, sign or supplied decimal scale. Zero and every significant digit remain exact.
      */
     static Stream<Arguments> wholeNumberCases() {
         //@formatter:off
         return Stream.of(
-                Arguments.of("byte-hundred", (byte) 100, "1E+2"),
-                Arguments.of("short-hundred", (short) 100, "1E+2"),
-                Arguments.of("integer-hundred", 100, "1E+2"),
-                Arguments.of("long-hundred", 100L, "1E+2"),
-                Arguments.of("big-integer-hundred", BigInteger.valueOf(100), "1E+2"),
-                Arguments.of("decimal-hundred", new BigDecimal("100"), "1E+2"),
-                Arguments.of("scaled-hundred", new BigDecimal("100.000"), "1E+2"),
-                Arguments.of("million", 1_000_000L, "1E+6"),
+                Arguments.of("byte-hundred", (byte) 100, "100"),
+                Arguments.of("short-hundred", (short) 100, "100"),
+                Arguments.of("integer-hundred", 100, "100"),
+                Arguments.of("long-hundred", 100L, "100"),
+                Arguments.of("big-integer-hundred", BigInteger.valueOf(100), "100"),
+                Arguments.of("decimal-hundred", new BigDecimal("100"), "100"),
+                Arguments.of("scaled-hundred", new BigDecimal("100.000"), "100"),
+                Arguments.of("five-trailing-zeros", 100_000L, "100000"),
+                Arguments.of("negative-five-trailing-zeros", -100_000L, "-100000"),
+                Arguments.of("exponent-below-cutoff", new BigDecimal("1E+5"), "100000"),
+                Arguments.of("integer-million", 1_000_000, "1E+6"),
+                Arguments.of("long-million", 1_000_000L, "1E+6"),
+                Arguments.of("big-integer-million", BigInteger.valueOf(1_000_000), "1E+6"),
+                Arguments.of("decimal-million", new BigDecimal("1000000"), "1E+6"),
+                Arguments.of("scaled-million", new BigDecimal("1000000.000"), "1E+6"),
+                Arguments.of("negative-million", -1_000_000L, "-1E+6"),
+                Arguments.of("seven-trailing-zeros", 10_000_000L, "1E+7"),
+                Arguments.of("multiple-significant-digits-at-cutoff", 12_000_000L, "1.2E+7"),
+                Arguments.of("negative-multiple-significant-digits-at-cutoff", new BigDecimal("-12000000.000"), "-1.2E+7"),
+                Arguments.of("wide-number-below-cutoff", 1_250_000L, "1250000"),
+                Arguments.of("wide-scaled-number-below-cutoff", new BigDecimal("1250000.000"), "1250000"),
                 Arguments.of("no-trailing-zeros", 101L, "101"),
-                Arguments.of("large-exact-integer", 9007199254740993L, "9007199254740993")
+                Arguments.of("large-exact-integer", 9007199254740993L, "9007199254740993"),
+                Arguments.of("large-exact-integer-below-cutoff", new BigInteger("900719925474099300000"), "900719925474099300000"),
+                Arguments.of("large-exact-integer-at-cutoff", new BigInteger("9007199254740993000000"), "9.007199254740993E+21"),
+                Arguments.of("zero", 0L, "0"),
+                Arguments.of("scaled-zero", new BigDecimal("0.000000"), "0"),
+                Arguments.of("exponent-zero", new BigDecimal("0E+10000"), "0")
         );
         //@formatter:on
     }
 
-    /** Projects each whole number through prepared extension state and a numeric binding, retaining exact values and the approved compact spelling. */
+    /** Projects each whole number through prepared extension state and a numeric binding, applying the trailing-zero cutoff without rounding. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("wholeNumberCases")
     void wholeNumbersUseConsistentExactText(String id, Object input, String expected) throws Exception {
         assertEquals(List.of(expected), decodedValues(input, "$.extension.test", "json-number-text"));
+    }
+
+    /** Rejects a plain whole-number rendering that exceeds the temporary-string budget before counting or delivering a field. */
+    @Test
+    void plainWholeNumbersCheckTheStringBudgetBeforeOutput() throws Exception {
+        CountingGuard work = new CountingGuard();
+        ProjectionEvaluationState state = preparedState(extended("number-budget", Map.of("test", "stored")), "test", new BigDecimal("-1E+5"), work);
+        work.stringLimit = 6;
+        List<ProjectedField> fields = new ArrayList<>();
+        assertSame(work.failure, assertThrows(IllegalStateException.class, () -> projector.project(state,
+                        profile("FUTURE", binding("number", "value", "$.extension.test", "json-number-text", false)), fields::add)));
+        assertTrue(fields.isEmpty());
+        assertEquals(0, work.candidates);
     }
 
     /**

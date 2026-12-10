@@ -342,8 +342,9 @@ class AnnotationProjectionFixtureContractTest {
     }
 
     /**
-     * Checks the expected numeric text in {@code oracles/scalar-format-vectors.json} against BigDecimal's trailing-zero removal and text representation. Only
-     * explicit numeric inputs participate, so the check does not treat numeric-looking strings as numbers.
+     * Checks that the expected numeric text in {@code oracles/scalar-format-vectors.json} preserves each input's mathematical value. Comparing parsed numbers
+     * keeps this check independent of the projector's choice of plain or scientific notation. Only explicit numeric inputs participate, so numeric-looking
+     * strings are not treated as numbers.
      * <p>
      * This validates the independent answers. {@link AnnotationProjectorTest} separately passes the prepared scalar values through actual projection bindings
      * to exercise the configured formats.
@@ -352,14 +353,9 @@ class AnnotationProjectionFixtureContractTest {
     void scalarExactNumberAnswersHaveIndependentMathematicalMeaning() throws Exception {
         for (JsonNode vector : read("oracles/scalar-format-vectors.json").path("vectors")) {
             if (vector.has("inputJson")) {
-                //@formatter:off
-                assertEquals(
-                        vector.path("expected").asText(),
-                        new BigDecimal(vector.path("inputJson").asText())
-                                .stripTrailingZeros()
-                                .toString()
-                );
-                //@formatter:on
+                BigDecimal input = new BigDecimal(vector.path("inputJson").asText());
+                BigDecimal expected = new BigDecimal(vector.path("expected").asText());
+                assertEquals(0, input.compareTo(expected), vector.toString());
             }
         }
     }

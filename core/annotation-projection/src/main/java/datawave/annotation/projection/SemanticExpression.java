@@ -24,7 +24,11 @@ import com.google.protobuf.Descriptors.Descriptor;
  */
 abstract class SemanticExpression {
     private static final int MAX_EXPRESSION_DEPTH = 32;
-    private static final String JOIN_NONBLANK = "join-nonblank";
+    private static final String OP_SELECT = "select";
+    private static final String OP_LITERAL = "literal";
+    private static final String OP_FORMAT = "format";
+    private static final String OP_CONCAT = "concat";
+    private static final String OP_JOIN_NONBLANK = "join-nonblank";
     final ScopedSelector.Kind kind;
     final boolean multiple;
 
@@ -58,7 +62,7 @@ abstract class SemanticExpression {
         Map<?,?> object = SemanticDefinition.asMap(definition);
         String operation = SemanticDefinition.asString(object.get(OP));
         switch (operation) {
-            case "select":
+            case OP_SELECT:
                 SemanticDefinition.checkKeysExact(object, OP, PATH);
                 ScopedSelector selector = ScopedSelector.compile(SemanticDefinition.asString(object.get(PATH)), scope, context);
                 return new SemanticExpression(selector.resultKind, selector.multiple) {
@@ -67,7 +71,7 @@ abstract class SemanticExpression {
                         return selector.select(frame, work, output);
                     }
                 };
-            case "literal":
+            case OP_LITERAL:
                 SemanticDefinition.checkKeysExact(object, OP, VALUE);
                 String literal = SemanticDefinition.asString(object.get(VALUE));
                 return new SemanticExpression(ScopedSelector.Kind.STRING, false) {
@@ -78,7 +82,7 @@ abstract class SemanticExpression {
                         return true;
                     }
                 };
-            case "format":
+            case OP_FORMAT:
                 SemanticDefinition.checkKeysExact(object, OP, FORMAT, OPERAND);
                 ScalarFormat format = ScalarFormat.named(SemanticDefinition.asString(object.get(FORMAT)));
                 SemanticExpression operand = compile(object.get(OPERAND), scope, depth + 1, context);
@@ -90,8 +94,8 @@ abstract class SemanticExpression {
                         return operand.evaluate(frame, work, value -> output.accept(format.render(value, work, context)));
                     }
                 };
-            case "concat":
-            case JOIN_NONBLANK:
+            case OP_CONCAT:
+            case OP_JOIN_NONBLANK:
                 SemanticDefinition.checkKeysExact(object, OP, DELIMITER, OPERANDS);
                 String delimiter = SemanticDefinition.asString(object.get(DELIMITER));
                 List<SemanticExpression> operands = new ArrayList<>();
@@ -101,7 +105,7 @@ abstract class SemanticExpression {
                     ScalarFormat.TEXT.requireCompatible(expression.kind);
                     operands.add(expression);
                 }
-                return new Composition(delimiter, List.copyOf(operands), operation.equals(JOIN_NONBLANK), context);
+                return new Composition(delimiter, List.copyOf(operands), operation.equals(OP_JOIN_NONBLANK), context);
             default:
                 throw new ProjectionException("Unknown semantic operation: " + operation);
         }

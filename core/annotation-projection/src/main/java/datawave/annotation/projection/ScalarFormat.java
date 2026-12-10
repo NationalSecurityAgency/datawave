@@ -36,9 +36,14 @@ enum ScalarFormat {
                 throw wrongKind(value, context);
             }
             checkNumber(decimal);
-            // BigDecimal.toString uses bounded scientific notation rather than expanding a large exponent.
+            // The bound also covers the at-most-five zeros added when rendering a whole number below the scientific-notation cutoff.
             work.checkTemporaryStringLength((long) decimal.precision() + DECIMAL_TEXT_OVERHEAD);
-            return decimal.stripTrailingZeros().toString();
+            BigDecimal normalized = decimal.stripTrailingZeros();
+            // After normalization, a negative scale counts the whole number's trailing zeros.
+            if (normalized.scale() < 0 && normalized.scale() > -MIN_SCIENTIFIC_TRAILING_ZEROS) {
+                return normalized.toPlainString();
+            }
+            return normalized.toString();
         }
     },
     BOOLEAN("boolean-text", ScopedSelector.Kind.BOOLEAN) {
@@ -58,6 +63,7 @@ enum ScalarFormat {
     private static final int MAX_NUMERIC_SCALE = MAX_NUMERIC_DIGITS + MAX_EXPLICIT_EXPONENT;
     // ceil(8192 * log2(10)): check magnitude before conversion or decimal precision calculation can allocate digit text.
     private static final int MAX_SIGNIFICAND_BITS = 27_214;
+    private static final int MIN_SCIENTIFIC_TRAILING_ZEROS = 6;
     // Include room for sign, decimal point and scientific exponent without expanding the exponent into zeros.
     private static final int FLOAT_TEXT_BOUND = 16;
     private static final int DECIMAL_TEXT_OVERHEAD = 16;
@@ -90,8 +96,8 @@ enum ScalarFormat {
     }
 
     /**
-     * Checks that the selected value has the type required by this format, then checks the proposed string size before rendering. Exact numbers remove trailing
-     * zeros and may use scientific notation so a large exponent does not allocate a long run of zeros.
+     * Checks that the selected value has the type required by this format, then checks the proposed string size before rendering. Exact numbers remove
+     * fractional trailing zeros. Whole numbers use scientific notation at six trailing zeros; small fractions retain BigDecimal's compact scientific notation.
      */
     abstract String render(Object value, ProjectionWorkGuard work, String context);
 
