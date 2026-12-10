@@ -14,6 +14,10 @@ public class QueryLimiterResponse {
         return NOT_MET_LIMIT_INSTANCE;
     }
 
+    public static QueryLimiterResponse metLimit(String message) {
+        return new QueryLimiterResponse(true, message);
+    }
+
     public static QueryLimiterResponse metLimit(String message, LimitOwner limitOwner) {
         return new QueryLimiterResponse(true, message, limitOwner);
     }
@@ -22,10 +26,15 @@ public class QueryLimiterResponse {
     private final String message;
     private final LimitOwner limitOwner;
 
+    public QueryLimiterResponse(boolean metLimit, String message) {
+        this(metLimit, message, null);
+    }
+
     public QueryLimiterResponse(boolean metLimit, String message, LimitOwner limitOwner) {
         this.metLimit = metLimit;
         this.message = message;
-        this.limitOwner = limitOwner;
+        // Rejections from callers that omit the owner retain the original query-limit error code.
+        this.limitOwner = metLimit && limitOwner == null ? LimitOwner.USER : limitOwner;
     }
 
     public boolean metLimit() {
