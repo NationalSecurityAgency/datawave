@@ -55,6 +55,9 @@ public class ScanManager implements Closeable {
      *            a ScannerBase
      */
     public void close(ScannerBase scanner) {
+        if (scanner == null) {
+            return;
+        }
         if (baseInstances.remove(scanner)) {
             scanner.close();
             if (log.isDebugEnabled()) {

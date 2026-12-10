@@ -418,6 +418,9 @@ public class ScannerFactory {
     }
 
     public boolean close(ScannerBase bs) {
+        if (bs == null) {
+            return false;
+        }
         try {
             log.debug("Closed scanner {}", System.identityHashCode(bs));
             if (instances.remove(bs)) {
@@ -464,6 +467,9 @@ public class ScannerFactory {
     }
 
     public void close(ScannerSession bs) {
+        if (bs == null) {
+            return;
+        }
         try {
             log.debug("Closed session {}", System.identityHashCode(bs));
             if (sessionInstances.remove(bs)) {

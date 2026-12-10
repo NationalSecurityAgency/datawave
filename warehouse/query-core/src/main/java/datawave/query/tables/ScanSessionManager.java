@@ -53,6 +53,9 @@ public class ScanSessionManager extends ScanManager {
      *            a ScannerSession
      */
     public void close(ScannerSession scanner) {
+        if (scanner == null) {
+            return;
+        }
         if (sessionInstances.remove(scanner)) {
             scanner.close();
             log.debug("Closed scanner: {}", scanner);
