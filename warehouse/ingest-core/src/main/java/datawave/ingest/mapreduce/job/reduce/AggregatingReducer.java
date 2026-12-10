@@ -42,6 +42,8 @@ import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
 
 import datawave.ingest.mapreduce.job.TableConfigurationUtil;
+import datawave.ingest.table.aggregator.ScopedAggregatorOptions;
+import datawave.iterators.PropogatingIterator;
 
 @SuppressWarnings("deprecation")
 public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,OV> {
@@ -378,15 +380,19 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
         public CustomColumnToClassMapping(Integer priority, Map<String,String> opts) {
             super();
 
+            Map<String,Map<String,String>> scopedOptions = ScopedAggregatorOptions.parse(opts);
             // This logic is copied from the parent constructor, but we need to since the parent
             // uses AccumuloClassLoader and we don't have that available on our class path.
             for (Entry<String,String> entry : opts.entrySet()) {
                 String column = entry.getKey();
+                if (column.startsWith(ScopedAggregatorOptions.PREFIX)) {
+                    continue;
+                }
 
                 final String className = entry.getValue();
 
                 Pair<Text,Text> pcic;
-                if (ALL_CF_STR.equals(column)) {
+                if (ALL_CF_STR.equals(column) || PropogatingIterator.AGGREGATOR_DEFAULT.equals(column)) {
                     pcic = Pair.of(ALL_CF_KEY.getColumnFamily(), null);
                 } else {
                     org.apache.accumulo.core.util.Pair<Text,Text> columnSetPair = ColumnSet.decodeColumns(column);
@@ -405,6 +411,7 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
                     throw new RuntimeException(e);
                 }
 
+                ScopedAggregatorOptions.configure(agg, scopedOptions.get(column));
                 if (pcic.getRight() == null) {
                     addObject(pcic.getLeft(), agg);
                 } else {

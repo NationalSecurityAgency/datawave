@@ -1,0 +1,36 @@
+# Only the table below is replaced on reruns; failed cases are left for inspection.
+deletetable -f -p ^aggregator_ci_shardIndex_defaults$
+createtable aggregator_ci_shardIndex_defaults --no-default-table-props
+
+# UID protobuf: \x08 is IGNORE, \x10 is COUNT, \x1A\x01 introduces a one-character UID.
+# Each input is IGNORE=false, COUNT=1, with one UID. Distinct timestamps retain all six entries.
+insert -t aggregator_ci_shardIndex_defaults term UUID "20200101_0\x00test" "\x08\x00\x10\x01\x1A\x01a" -ts 1
+insert -t aggregator_ci_shardIndex_defaults term UUID "20200101_0\x00test" "\x08\x00\x10\x01\x1A\x01b" -ts 2
+insert -t aggregator_ci_shardIndex_defaults term NAME "20200101_0\x00test" "\x08\x00\x10\x01\x1A\x01a" -ts 1
+insert -t aggregator_ci_shardIndex_defaults term NAME "20200101_0\x00test" "\x08\x00\x10\x01\x1A\x01b" -ts 2
+insert -t aggregator_ci_shardIndex_defaults term NAME "20200101_0\x00test" "\x08\x00\x10\x01\x1A\x01c" -ts 3
+insert -t aggregator_ci_shardIndex_defaults term NAME "20200101_0\x00test" "\x08\x00\x10\x01\x1A\x01d" -ts 4
+
+# Flush without a minor-compaction aggregator, then scan the six persisted entries.
+flush -t aggregator_ci_shardIndex_defaults -w
+scan -t aggregator_ci_shardIndex_defaults -np -o /tmp/aggregator-ci-defaults.before
+# EXPECT BEFORE: term NAME:20200101_0\x00test [] \x08\x00\x10\x01\x1A\x01d
+# EXPECT BEFORE: term NAME:20200101_0\x00test [] \x08\x00\x10\x01\x1A\x01c
+# EXPECT BEFORE: term NAME:20200101_0\x00test [] \x08\x00\x10\x01\x1A\x01b
+# EXPECT BEFORE: term NAME:20200101_0\x00test [] \x08\x00\x10\x01\x1A\x01a
+# EXPECT BEFORE: term UUID:20200101_0\x00test [] \x08\x00\x10\x01\x1A\x01b
+# EXPECT BEFORE: term UUID:20200101_0\x00test [] \x08\x00\x10\x01\x1A\x01a
+
+# Configure aggregation only for major compaction.
+config -t aggregator_ci_shardIndex_defaults -s table.iterator.majc.UIDAggregator=19,datawave.iterators.TotalAggregatingIterator
+config -t aggregator_ci_shardIndex_defaults -s table.iterator.majc.UIDAggregator.opt.*=datawave.ingest.table.aggregator.GlobalIndexUidAggregator
+
+# Compact and wait; the scan has no aggregator and exposes the persisted result.
+compact -t aggregator_ci_shardIndex_defaults -w
+scan -t aggregator_ci_shardIndex_defaults -np -o /tmp/aggregator-ci-defaults.after
+# NAME: IGNORE=false, COUNT=4, UIDs=a,b,c,d.
+# EXPECT AFTER: term NAME:20200101_0\x00test [] \x08\x00\x10\x04\x1A\x01a\x1A\x01b\x1A\x01c\x1A\x01d
+# UUID: IGNORE=false, COUNT=2, UIDs=a,b.
+# EXPECT AFTER: term UUID:20200101_0\x00test [] \x08\x00\x10\x02\x1A\x01a\x1A\x01b
+
+quit

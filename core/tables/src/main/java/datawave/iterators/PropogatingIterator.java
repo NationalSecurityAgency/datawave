@@ -25,6 +25,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
 
 import datawave.ingest.table.aggregator.PropogatingCombiner;
+import datawave.ingest.table.aggregator.ScopedAggregatorOptions;
 
 /**
  * Purpose: Handle arbitrary propogating aggregations.
@@ -46,6 +47,8 @@ public class PropogatingIterator implements SortedKeyValueIterator<Key,Value>, O
     public static final String AGGREGATOR_DEFAULT = "DEFAULT";
 
     public static final String AGGREGATOR_DEFAULT_OPT = "*";
+
+    public static final String AGGREGATOR_OPTIONS_PREFIX = ScopedAggregatorOptions.PREFIX;
 
     public static final Map<String,String> defaultMapOptions;
 
@@ -111,8 +114,6 @@ public class PropogatingIterator implements SortedKeyValueIterator<Key,Value>, O
     private PropogatingIterator(PropogatingIterator other, IteratorEnvironment env) {
         iterator = other.iterator.deepCopy(env);
         this.env = env;
-        if (null != defaultAgg)
-            defaultAgg = (PropogatingCombiner) other.defaultAgg.deepCopy(env);
         this.aggMap = Maps.newHashMap();
         options.putAll(other.options);
         // this will configure us and deep copy safely
@@ -218,6 +219,7 @@ public class PropogatingIterator implements SortedKeyValueIterator<Key,Value>, O
      *             for issues with read/write
      */
     public PropogatingIterator(SortedKeyValueIterator<Key,Value> iterator, ColumnToClassMapping<Combiner> Aggregators) throws IOException {
+        this();
         this.iterator = iterator;
         findTop();
     }
@@ -297,15 +299,16 @@ public class PropogatingIterator implements SortedKeyValueIterator<Key,Value>, O
         else
             this.iterator = null;
         this.env = env;
-        this.options.putAll(options);
-        validateOptions(options);
+        this.options = Maps.newHashMap(options);
+        validateOptions(this.options);
 
     }
 
     @Override
     public IteratorOptions describeOptions() {
 
-        return new IteratorOptions(ATTRIBUTE_NAME, ATTRIBUTE_DESCRIPTION, defaultMapOptions, Collections.singletonList("<ColumnFamily> <Combiner>"));
+        return new IteratorOptions(ATTRIBUTE_NAME, ATTRIBUTE_DESCRIPTION, defaultMapOptions,
+                        Collections.singletonList("<ColumnFamily> <Combiner>; options.<ColumnFamily>.<name> <value>"));
     }
 
     @Override
@@ -319,12 +322,17 @@ public class PropogatingIterator implements SortedKeyValueIterator<Key,Value>, O
         // partial results with new info.
         shouldPropogate = !(env.getIteratorScope() == IteratorScope.majc && env.isFullMajorCompaction()) && !(env.getIteratorScope() == IteratorScope.scan);
 
-        PropogatingCombiner propAgg = null;
-
+        Map<String,Map<String,String>> scopedOptions = ScopedAggregatorOptions.parse(options);
+        defaultAgg = null;
+        aggMap.clear();
         for (Entry<String,String> familyOption : options.entrySet()) {
+            if (familyOption.getKey().startsWith(AGGREGATOR_OPTIONS_PREFIX)) {
+                continue;
+            }
             Object agg = createAggregator(familyOption.getValue());
+            ScopedAggregatorOptions.configure(agg, scopedOptions.get(familyOption.getKey()));
             if (agg instanceof PropogatingCombiner) {
-                propAgg = PropogatingCombiner.class.cast(agg);
+                PropogatingCombiner propAgg = PropogatingCombiner.class.cast(agg);
                 propAgg.setPropogate(shouldPropogate);
                 if (familyOption.getKey().equals(AGGREGATOR_DEFAULT) || familyOption.getKey().equals(AGGREGATOR_DEFAULT_OPT)) {
                     if (log.isTraceEnabled())
