@@ -228,6 +228,10 @@ public class DateIndexDataTypeHandler<KEYIN> implements DataTypeHandler<KEYIN>, 
      *            the ingest index the ingest index
      */
     private void getBulkIngestKeys(RawRecordContainer event, Multimap<String,NormalizedContentInterface> eventFields, Multimap<BulkIngestKey,Value> index) {
+        // without a table name there is no date index to write to
+        if (null == getDateIndexTableName()) {
+            return;
+        }
         if (dataTypeToTypeToFields.containsKey(event.getDataType().typeName()) && null != eventFields && !eventFields.isEmpty()) {
             // date index Table Structure
             // Row: date

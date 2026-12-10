@@ -75,6 +75,20 @@ public class DateIndexDataTypeHandlerTest {
     }
 
     @Test
+    public void testNoTableNameGeneratesNoMetadata() {
+        conf.unset("date.index.table.name");
+        DateIndexDataTypeHandler<Text> handler = new DateIndexDataTypeHandler<>();
+        handler.setup(new TaskAttemptContextImpl(conf, new TaskAttemptID()));
+
+        String data = "00000000-0000-0000-0000-000000000000,UUID,FOO,null,2013-04-30T11:53:11Z,2013-04-29T11:53:10Z";
+        RawRecordContainer event = getEvent(data);
+        Multimap<String,NormalizedContentInterface> eventFields = helper.getEventFields(event);
+
+        handler.getMetadata().addEvent(helper, event, eventFields);
+        assertEquals(0, handler.getMetadata().getBulkMetadata().size());
+    }
+
+    @Test
     public void testHandler() {
         // create a sample event
         String data = "00000000-0000-0000-0000-000000000000,UUID,FOO,null,2013-04-30T11:53:11Z,2013-04-29T11:53:10Z";
