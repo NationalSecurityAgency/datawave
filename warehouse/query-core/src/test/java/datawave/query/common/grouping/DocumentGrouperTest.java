@@ -1,5 +1,8 @@
 package datawave.query.common.grouping;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -14,6 +17,8 @@ import org.assertj.core.util.Sets;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
@@ -23,11 +28,15 @@ import datawave.data.type.LcNoDiacriticsType;
 import datawave.data.type.NumberType;
 import datawave.data.type.StringType;
 import datawave.data.type.Type;
+import datawave.marking.MarkingFunctions;
 import datawave.query.attributes.Attribute;
 import datawave.query.attributes.Attributes;
 import datawave.query.attributes.Document;
 import datawave.query.attributes.TemporalGranularity;
 import datawave.query.attributes.TypeAttribute;
+import datawave.query.function.deserializer.KryoDocumentDeserializer;
+import datawave.query.function.serializer.KryoDocumentSerializer;
+import datawave.query.iterator.GroupingIterator;
 import datawave.test.GroupsAssert;
 
 public class DocumentGrouperTest {
@@ -73,6 +82,104 @@ public class DocumentGrouperTest {
         document = new Document();
         groupFields = new GroupFields();
         groupFields.setOneDocPerGroup(false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COUNTRY", "COUNTRY.0", "COUNTRY.REGION.1", "COUNTY", "COUNTY.0"})
+    public void testCountPrefixDoesNotIdentifyAnAlreadyGroupedDocument(String fieldName) {
+        String base = fieldName.split("\\.")[0];
+        givenGroupFields(base);
+        givenDocumentEntry(DocumentEntry.of(fieldName).withLcNoDiacritics("A").withLcNoDiacritics("B"));
+
+        executeGrouping();
+
+        GroupsAssert groupsAssert = GroupsAssert.assertThat(groups);
+        groupsAssert.hasTotalGroups(2);
+        groupsAssert.assertGroup(textKey(base, "A")).hasCount(1);
+        groupsAssert.assertGroup(textKey(base, "B")).hasCount(1);
+    }
+
+    @Test
+    public void testCountPrefixInAnUngroupedField() {
+        givenGroupFields("GENDER");
+        givenDocumentEntry(DocumentEntry.of("GENDER").withLcNoDiacritics("MALE").withLcNoDiacritics("FEMALE"));
+        givenDocumentEntry(DocumentEntry.of("COUNTRY").withLcNoDiacritics("A"));
+
+        executeGrouping();
+
+        GroupsAssert groupsAssert = GroupsAssert.assertThat(groups);
+        groupsAssert.hasTotalGroups(2);
+        groupsAssert.assertGroup(textKey("GENDER", "MALE")).hasCount(1);
+        groupsAssert.assertGroup(textKey("GENDER", "FEMALE")).hasCount(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COUNT", "COUNT.0", "COUNT.SOURCE.0"})
+    public void testRawCountFieldWithMultivaluedGroupingField(String countField) {
+        givenGroupFields("GENDER");
+        givenDocumentEntry(DocumentEntry.of(countField).withNumberType("13"));
+        givenDocumentEntry(DocumentEntry.of("GENDER.0").withLcNoDiacritics("MALE").withLcNoDiacritics("FEMALE"));
+
+        executeGrouping();
+
+        GroupsAssert groupsAssert = GroupsAssert.assertThat(groups);
+        groupsAssert.hasTotalGroups(2);
+        groupsAssert.assertGroup(textKey("GENDER", "MALE")).hasCount(1);
+        groupsAssert.assertGroup(textKey("GENDER", "FEMALE")).hasCount(1);
+    }
+
+    @Test
+    public void testRawCountFieldWithUncorrelatedGroupingField() {
+        givenGroupFields("GENDER");
+        givenDocumentEntry(DocumentEntry.of("COUNT.0").withNumberType("13"));
+        givenDocumentEntry(DocumentEntry.of("GENDER").withLcNoDiacritics("MALE"));
+
+        executeGrouping();
+
+        GroupsAssert groupsAssert = GroupsAssert.assertThat(groups);
+        groupsAssert.hasTotalGroups(1);
+        groupsAssert.assertGroup(textKey("GENDER", "MALE")).hasCount(1);
+    }
+
+    @Test
+    public void testRawNumericCountWithMatchingInstance() {
+        givenGroupFields("GENDER");
+        Key eventKey = new Key("20261208_0", "test\0uid", "", "", 1796688000000L);
+        document.put("COUNT.0", new TypeAttribute<>(new NumberType("13"), eventKey, true), true);
+        document.put("GENDER.0", new TypeAttribute<>(new LcNoDiacriticsType("MALE"), eventKey, true), true);
+
+        executeGrouping();
+
+        GroupsAssert groupsAssert = GroupsAssert.assertThat(groups);
+        groupsAssert.hasTotalGroups(1);
+        groupsAssert.assertGroup(textKey("GENDER", "MALE")).hasCount(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testExtractGroupsFromGroupingIterator(boolean serialize) {
+        givenGroupFields("COUNTRY");
+        givenSumFields("AGE");
+        givenDocumentEntry(DocumentEntry.of("COUNTRY").withLcNoDiacritics("A").withLcNoDiacritics("B"));
+        givenDocumentEntry(DocumentEntry.of("AGE").withNumberType("10"));
+
+        List<Map.Entry<Key,Document>> entries = Arrays.asList(Map.entry(key, document), Map.entry(key, document));
+        GroupingIterator iterator = new GroupingIterator(entries.iterator(), MarkingFunctions.Factory.createMarkingFunctions(), groupFields, 2, null);
+        assertTrue(iterator.hasNext());
+        Map.Entry<Key,Document> entry = iterator.next();
+        if (serialize) {
+            byte[] bytes = new KryoDocumentSerializer().serialize(entry.getValue());
+            entry = Map.entry(entry.getKey(), new KryoDocumentDeserializer().deserialize(new ByteArrayInputStream(bytes)));
+        }
+        // An earlier transformer can enrich grouped results with unrelated multivalued fields.
+        DocumentEntry.of("ANNOTATION").withLcNoDiacritics("FIRST").withLcNoDiacritics("SECOND").addEntryTo(entry.getValue());
+        DocumentEntry.of("ANNOTATION.0").withLcNoDiacritics("FIRST").withLcNoDiacritics("SECOND").addEntryTo(entry.getValue());
+        DocumentGrouper.group(entry, groupFields, groups);
+
+        GroupsAssert groupsAssert = GroupsAssert.assertThat(groups);
+        groupsAssert.hasTotalGroups(2);
+        groupsAssert.assertGroup(textKey("COUNTRY", "A")).hasCount(2).hasAggregatedSum("AGE", new BigDecimal("20"));
+        groupsAssert.assertGroup(textKey("COUNTRY", "B")).hasCount(2).hasAggregatedSum("AGE", new BigDecimal("20"));
     }
 
     /**

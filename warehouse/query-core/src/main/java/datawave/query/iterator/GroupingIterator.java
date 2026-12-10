@@ -79,7 +79,7 @@ public class GroupingIterator implements Iterator<Map.Entry<Key,Document>> {
                     log.trace("t-server get list key counts for: {}", entry);
                     documentCount++;
                     mostRecentKey = entry.getKey();
-                    DocumentGrouper.group(entry, groupFields, groups);
+                    DocumentGrouper.groupRaw(entry, groupFields, groups);
                 }
             } else if (yieldCallback != null && yieldCallback.hasYielded()) {
                 log.trace("hasNext is false because yield was called");
