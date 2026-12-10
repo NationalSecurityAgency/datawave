@@ -8,7 +8,7 @@
         <relativePath>../../microservice-parent/pom.xml</relativePath>
     </parent>
     <artifactId>hazelcast-service-parent</artifactId>
-    <version>4.0.3-SNAPSHOT</version>
+    <version>4.0.3-java17</version>
     <packaging>pom</packaging>
     <url>https://code.nsa.gov/datawave-hazelcast-service</url>
     <modules>

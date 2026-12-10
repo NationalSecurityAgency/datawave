@@ -8,7 +8,7 @@
         <relativePath>../../microservice-service-parent/pom.xml</relativePath>
     </parent>
     <artifactId>config-service</artifactId>
-    <version>4.0.8-SNAPSHOT</version>
+    <version>4.0.8-java17</version>
     <description>DATAWAVE Configuration Microservice</description>
     <url>https://code.nsa.gov/datawave-config-service</url>
     <licenses>

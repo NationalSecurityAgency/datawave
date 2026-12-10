@@ -8,7 +8,7 @@
         <relativePath>../../../microservice-parent/pom.xml</relativePath>
     </parent>
     <artifactId>mapreduce-query-api</artifactId>
-    <version>1.0.5-SNAPSHOT</version>
+    <version>1.0.5-java17</version>
     <url>https://code.nsa.gov/datawave-mapreduce-query-service</url>
     <scm>
         <connection>scm:git:${project.scm.url}</connection>

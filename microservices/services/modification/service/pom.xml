@@ -8,7 +8,7 @@
         <relativePath>../../../microservice-service-parent/pom.xml</relativePath>
     </parent>
     <artifactId>modification-service</artifactId>
-    <version>1.0.8-SNAPSHOT</version>
+    <version>1.0.8-java17</version>
     <description>DATAWAVE Modification Service</description>
     <url>https://code.nsa.gov/datawave-modification-service</url>
     <scm>
@@ -19,7 +19,7 @@
     </scm>
     <properties>
         <start-class>datawave.microservice.modification.ModificationService</start-class>
-        <version.datawave>8.0.0</version.datawave>
+        <version.datawave>8.8.0-java17</version.datawave>
         <version.datawave.authorization-api>4.0.5</version.datawave.authorization-api>
         <version.datawave.modification-api>1.0.4</version.datawave.modification-api>
         <version.datawave.query-api>1.0.4</version.datawave.query-api>

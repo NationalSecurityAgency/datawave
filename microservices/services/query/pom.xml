@@ -8,7 +8,7 @@
         <relativePath>../../microservice-parent/pom.xml</relativePath>
     </parent>
     <artifactId>query-service-parent</artifactId>
-    <version>1.0.1-SNAPSHOT</version>
+    <version>1.0.1-java17</version>
     <packaging>pom</packaging>
     <url>https://github.com/NationalSecurityAgency/datawave-query-service</url>
     <modules>

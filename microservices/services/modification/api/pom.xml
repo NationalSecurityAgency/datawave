@@ -8,7 +8,7 @@
         <relativePath>../../../microservice-parent/pom.xml</relativePath>
     </parent>
     <artifactId>modification-api</artifactId>
-    <version>1.0.5-SNAPSHOT</version>
+    <version>1.0.5-java17</version>
     <url>https://code.nsa.gov/datawave-modification-service</url>
     <scm>
         <connection>scm:git:${project.scm.url}</connection>
@@ -17,8 +17,8 @@
         <url>https://github.com/NationalSecurityAgency/datawave</url>
     </scm>
     <properties>
-        <version.accumulo>2.1.5</version.accumulo>
-        <version.datawave>8.0.0</version.datawave>
+        <version.accumulo>2.1.6</version.accumulo>
+        <version.datawave>8.8.0-java17</version.datawave>
         <version.guava>31.1-jre</version.guava>
     </properties>
     <dependencyManagement>

@@ -8,7 +8,7 @@
         <relativePath>../../microservice-parent/pom.xml</relativePath>
     </parent>
     <artifactId>audit-service-parent</artifactId>
-    <version>4.0.1-SNAPSHOT</version>
+    <version>4.0.1-java17</version>
     <packaging>pom</packaging>
     <url>https://code.nsa.gov/datawave-audit-service</url>
     <modules>

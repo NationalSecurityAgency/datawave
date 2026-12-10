@@ -8,7 +8,7 @@
         <relativePath>../../../microservice-parent/pom.xml</relativePath>
     </parent>
     <artifactId>audit-api</artifactId>
-    <version>4.0.6-SNAPSHOT</version>
+    <version>4.0.6-java17</version>
     <url>https://code.nsa.gov/datawave-audit-service</url>
     <scm>
         <connection>scm:git:${project.scm.url}</connection>
@@ -17,7 +17,7 @@
         <url>https://github.com/NationalSecurityAgency/datawave</url>
     </scm>
     <properties>
-        <version.accumulo>2.1.5</version.accumulo>
+        <version.accumulo>2.1.6</version.accumulo>
         <version.commons-lang3>3.20.0</version.commons-lang3>
         <version.guava>31.1-jre</version.guava>
     </properties>
