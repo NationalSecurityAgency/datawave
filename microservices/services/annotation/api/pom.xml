@@ -8,7 +8,7 @@
         <relativePath>../../../microservice-parent/pom.xml</relativePath>
     </parent>
     <artifactId>annotation-api</artifactId>
-    <version>1.0.2-SNAPSHOT</version>
+    <version>1.0.2-java17</version>
     <scm>
         <connection>scm:git:${project.scm.url}</connection>
         <developerConnection>scm:git:${project.scm.url}</developerConnection>
@@ -16,7 +16,7 @@
         <url>https://github.com/NationalSecurityAgency/datawave</url>
     </scm>
     <properties>
-        <version.datawave>8.2.0</version.datawave>
+        <version.datawave>8.8.0-java17</version.datawave>
     </properties>
     <dependencies>
         <dependency>
