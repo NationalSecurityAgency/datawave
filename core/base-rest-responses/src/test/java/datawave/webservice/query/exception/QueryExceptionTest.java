@@ -22,6 +22,13 @@ public class QueryExceptionTest {
 
     private QueryException qe;
 
+    @Test
+    public void testFieldIndexAndConcurrentQueryLimitErrorCodes() {
+        assertEquals(DatawaveErrorCode.CONCURRENT_QUERY_LIMIT_EXCEEDED, DatawaveErrorCode.findCode("412-20"));
+        assertEquals(DatawaveErrorCode.FIELD_INDEX_CANNOT_BOUND_QUERY, DatawaveErrorCode.findCode("412-21"));
+        assertEquals(DatawaveErrorCode.CONCURRENT_SYSTEM_QUERY_LIMIT_EXCEEDED, DatawaveErrorCode.findCode("412-22"));
+    }
+
     /**
      * Tests constructor form of
      *

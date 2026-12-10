@@ -7,7 +7,7 @@ import datawave.webservice.query.exception.DatawaveErrorCode;
  */
 public enum LimitOwner {
     // @formatter:off
-    USER(DatawaveErrorCode.CONCURRENT_USER_QUERY_LIMIT_EXCEEDED),
+    USER(DatawaveErrorCode.CONCURRENT_QUERY_LIMIT_EXCEEDED),
     SYSTEM(DatawaveErrorCode.CONCURRENT_SYSTEM_QUERY_LIMIT_EXCEEDED);
     // @formatter:on
 
