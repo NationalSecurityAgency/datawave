@@ -32,6 +32,7 @@ import org.apache.accumulo.core.client.IteratorSetting;
 import org.apache.accumulo.core.client.Scanner;
 import org.apache.accumulo.core.client.admin.NewTableConfiguration;
 import org.apache.accumulo.core.data.Key;
+import org.apache.accumulo.core.data.LoadPlan;
 import org.apache.accumulo.core.data.Mutation;
 import org.apache.accumulo.core.data.TableId;
 import org.apache.accumulo.core.dataImpl.KeyExtent;
@@ -40,6 +41,7 @@ import org.apache.accumulo.core.security.Authorizations;
 import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.accumulo.minicluster.MiniAccumuloCluster;
 import org.apache.accumulo.minicluster.MiniAccumuloConfig;
+import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.fs.LocalFileSystem;
@@ -221,6 +223,7 @@ class FieldIndexCountJobTest {
                 Configuration conf = new Configuration();
                 conf.set("mapreduce.framework.name", "local");
                 conf.set("fs.defaultFS", "file:///");
+                conf.set(FieldIndexCountMapper.PREFIX + "bulkOutput", temp.resolve("bulk").toString());
                 String[] args = {"shard", "F", "counts", "2", "-i", cluster.getInstanceName(), "-zk", cluster.getZooKeepers(), "-u", "root", "-p", "test"};
                 Configuration missingFileConf = new Configuration(conf);
                 missingFileConf.setClass("fs.file.impl", MissingRFileSystem.class, LocalFileSystem.class);
@@ -237,6 +240,10 @@ class FieldIndexCountJobTest {
                 assertEquals(0, ToolRunner.run(missingFileConf, new FieldIndexCountJob(), args));
                 assertEquals(0, MissingRFileSystem.failuresRemaining.get());
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), args));
+                try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
+                    assertFalse(scanner.iterator().hasNext());
+                }
+                importReady(client);
                 String[] legacy = {properties.toString(), "shard", "F", "counts", temp.resolve("work").toString(), "2"};
                 assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), legacy));
                 args[1] = "MISSING";
@@ -245,6 +252,7 @@ class FieldIndexCountJobTest {
                 args[1] = "BROKEN";
                 assertEquals(1, ToolRunner.run(conf, new FieldIndexCountJob(), args));
 
+                importReady(client);
                 Map<String,String> actual = new TreeMap<>();
                 try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
                     scanner.forEach(entry -> {
@@ -260,7 +268,7 @@ class FieldIndexCountJobTest {
                 verifyScanAgeOff(client, missingFileConf, args);
                 verifyShardDateRange(client, missingFileConf, legacy);
                 verifyMetadataRefresh(client, missingFileConf, args);
-                verifyReducerCommits(client, props, conf);
+                verifyReducerCommits(client, conf);
                 assertFalse(Files.exists(temp.resolve("work")));
             }
         } finally {
@@ -268,22 +276,59 @@ class FieldIndexCountJobTest {
         }
     }
 
-    private void verifyReducerCommits(AccumuloClient client, Properties props, Configuration conf) throws Exception {
+    private void importReady(AccumuloClient client) throws Exception {
+        try (var bundles = Files.newDirectoryStream(temp.resolve("bulk"))) {
+            for (Path bundle : bundles) {
+                assertTrue(Files.isRegularFile(bundle.resolve("job.complete")), bundle.toString());
+                assertEquals(0, Files.size(bundle.resolve("job.paths")));
+                try (var files = Files.walk(bundle)) {
+                    assertEquals(1, files.filter(path -> path.toString().endsWith(".rf")).count());
+                }
+                try (var tables = Files.newDirectoryStream(bundle.resolve("mapFiles"))) {
+                    for (Path table : tables) {
+                        assertTrue(Files.isRegularFile(table.resolve("counts.rf")));
+                        LoadPlan plan = LoadPlan.fromJson(Files.readString(table.resolve("accumulo-bulk-loadplan.json")));
+                        client.tableOperations().importDirectory(table.toUri().toString()).to(table.getFileName().toString()).plan(plan).tableTime(false)
+                                        .load();
+                    }
+                }
+                FileUtils.deleteDirectory(bundle.toFile());
+            }
+        }
+    }
+
+    private void verifyReducerCommits(AccumuloClient client, Configuration conf) throws Exception {
         client.tableOperations().create("commitCounts");
         Job job = Job.getInstance(conf);
         job.setNumReduceTasks(2);
-        FieldIndexCountJob.configureClient(job, props);
-        FieldIndexCountOutputFormat.configure(job, "commitCounts", "observation", Map.of());
-        OutputCommitter committer = new FieldIndexCountOutputFormat().getOutputCommitter(null);
+        job.setOutputKeyClass(Key.class);
+        job.setOutputValueClass(LongWritable.class);
+        var bundle = FieldIndexCountOutputFormat.configure(job, "commitCounts", Map.of(), "observation", Map.of(), 123);
+        assertTrue(FieldIndexCountOutputFormat.reserve(job));
+        assertThrows(IOException.class, () -> FieldIndexCountOutputFormat.reserve(job));
+        TaskAttemptContext context = new TaskAttemptContextImpl(job.getConfiguration(), new TaskAttemptID("local", 1, TaskType.REDUCE, 0, 0));
+        OutputCommitter committer = new FieldIndexCountOutputFormat().getOutputCommitter(context);
         committer.setupJob(job);
         commitPartition(job, 0, 0, "20250101", 19);
         assertThrows(IOException.class, () -> committer.commitJob(job));
-        assertFalse(FieldIndexCountJob.published(client, "commitCounts", "observation"));
+        assertFalse(Files.exists(Path.of(bundle.toUri()).resolve("job.complete")));
 
         commitPartition(job, 0, 1, "20250101", 2);
         commitPartition(job, 1, 0, "20250101", 3);
         committer.commitJob(job);
         committer.commitJob(job);
+        assertFalse(FieldIndexCountOutputFormat.reserve(job));
+        assertFalse(FieldIndexCountJob.published(client, "commitCounts", "observation"));
+        // The default DataWave loader uses the V1 import API. Other scenarios exercise V2 with the generated plan.
+        Path directory = Path.of(bundle.toUri());
+        Path failures = Files.createDirectory(directory.resolve("failures"));
+        client.tableOperations().importDirectory("commitCounts", directory.resolve("mapFiles/commitCounts").toString(), failures.toString(), false);
+        try (var files = Files.list(failures)) {
+            assertEquals(0, files.count());
+        }
+        FileUtils.deleteDirectory(directory.toFile());
+        committer.commitJob(job);
+        assertFalse(Files.exists(Path.of(bundle.toUri())));
         Map<String,String> cells = new TreeMap<>();
         try (Scanner scanner = client.createScanner("commitCounts", Authorizations.EMPTY)) {
             for (var entry : scanner) {
@@ -332,6 +377,7 @@ class FieldIndexCountJobTest {
         } finally {
             MissingRFileSystem.onMissingFile = null;
         }
+        importReady(client);
         Map<String,String> counts = new TreeMap<>();
         try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
             scanner.fetchColumnFamily(new Text("count"));
@@ -364,6 +410,7 @@ class FieldIndexCountJobTest {
         args[2] = "BROKEN";
         MissingRFileSystem.failuresRemaining.set(1);
         assertEquals(1, ToolRunner.run(noRetries, new FieldIndexCountJob(), args));
+        importReady(client);
         Map<String,String> cells = new TreeMap<>();
         try (Scanner scanner = client.createScanner("fallbackCounts", Authorizations.EMPTY)) {
             for (var entry : scanner) {
@@ -408,6 +455,7 @@ class FieldIndexCountJobTest {
             MissingRFileSystem.failuresRemaining.set(0);
         }
 
+        importReady(client);
         Map<String,String> cells = new TreeMap<>();
         try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
             for (var entry : scanner) {
@@ -439,6 +487,7 @@ class FieldIndexCountJobTest {
         compare[daily.length + 1] = "off";
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), compare));
 
+        importReady(client);
         Map<String,Map<String,String>> rows = new TreeMap<>();
         try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
             scanner.forEach(entry -> {
@@ -506,6 +555,7 @@ class FieldIndexCountJobTest {
         assertEquals(0, ToolRunner.run(noRetries, new FieldIndexCountJob(), compare));
         assertEquals(0, MissingRFileSystem.failuresRemaining.get());
 
+        importReady(client);
         int counts = 0;
         try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
             scanner.fetchColumn(new Text("count"), new Text("20250101"));

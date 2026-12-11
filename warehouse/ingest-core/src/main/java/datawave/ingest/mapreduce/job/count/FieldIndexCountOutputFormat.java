@@ -1,138 +1,121 @@
 package datawave.ingest.mapreduce.job.count;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 
-import org.apache.accumulo.core.client.AccumuloClient;
-import org.apache.accumulo.core.client.BatchWriter;
-import org.apache.accumulo.core.client.ConditionalWriter;
-import org.apache.accumulo.core.client.Scanner;
-import org.apache.accumulo.core.data.Condition;
-import org.apache.accumulo.core.data.ConditionalMutation;
+import org.apache.accumulo.core.client.rfile.RFile;
+import org.apache.accumulo.core.client.rfile.RFileWriter;
 import org.apache.accumulo.core.data.Key;
-import org.apache.accumulo.core.data.Mutation;
-import org.apache.accumulo.core.data.Range;
+import org.apache.accumulo.core.data.LoadPlan;
 import org.apache.accumulo.core.data.Value;
-import org.apache.accumulo.core.security.Authorizations;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileAlreadyExistsException;
+import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.LongWritable;
+import org.apache.hadoop.io.SequenceFile;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Job;
 import org.apache.hadoop.mapreduce.JobContext;
 import org.apache.hadoop.mapreduce.JobStatus;
 import org.apache.hadoop.mapreduce.MRJobConfig;
-import org.apache.hadoop.mapreduce.OutputCommitter;
-import org.apache.hadoop.mapreduce.OutputFormat;
-import org.apache.hadoop.mapreduce.RecordWriter;
 import org.apache.hadoop.mapreduce.TaskAttemptContext;
-import org.apache.hadoop.mapreduce.TaskType;
+import org.apache.hadoop.mapreduce.lib.output.FileOutputCommitter;
+import org.apache.hadoop.mapreduce.lib.output.SequenceFileOutputFormat;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 
-import datawave.scan.ScannerBuilder;
+import datawave.ingest.mapreduce.job.BulkIngestMapFileLoader;
 
-/** Sum the committed reducer subtotals for each day and metric, then publish the complete observation in one mutation. */
-public class FieldIndexCountOutputFormat extends OutputFormat<Key,LongWritable> {
+/** Reduce to task-attempt files, then hand one aggregated RFile to the bulk loader. */
+public class FieldIndexCountOutputFormat extends SequenceFileOutputFormat<Key,LongWritable> {
     private static final String COUNTS = FieldIndexCountMapper.PREFIX + "countsTable";
     private static final String ROW = FieldIndexCountMapper.PREFIX + "resultRow";
     private static final String POLICIES = FieldIndexCountMapper.PREFIX + "policies";
-    private static final String RUN = FieldIndexCountMapper.PREFIX + "run";
-    private static final String PART = "partition";
-    private static final String OPEN = "open";
-    private static final String STATE = "state";
-    private static final TypeReference<Map<String,Map<String,Long>>> DAYS = new TypeReference<>() {};
+    private static final String TIMESTAMP = FieldIndexCountMapper.PREFIX + "timestamp";
+    private static final Text FILE_PROPERTIES = new Text(FieldIndexCountMapper.PREFIX + "countsFileProperties");
+    private static final TypeReference<Map<String,String>> STRING_MAP = new TypeReference<>() {};
+    private static final String RFILE = "counts.rf";
 
-    // A task's RecordWriter and OutputCommitter share its OutputFormat instance. Only an authorized commitTask writes.
-    private final Map<String,Map<String,Long>> days = new TreeMap<>();
-
-    static void configure(Job job, String table, String row, Map<String,String> policies) throws IOException {
+    static Path configure(Job job, String table, Map<String,String> tableProperties, String row, Map<String,String> policies, long timestamp)
+                    throws IOException {
         Configuration conf = job.getConfiguration();
         conf.setBoolean(MRJobConfig.SETUP_CLEANUP_NEEDED, true);
+        conf.setInt(FileOutputCommitter.FILEOUTPUTCOMMITTER_ALGORITHM_VERSION, 2);
         conf.set(COUNTS, table);
-        conf.set(RUN, UUID.randomUUID().toString());
         // JSON escapes the NUL separators for the Hadoop configuration XML.
         conf.set(ROW, FieldIndexCountMapper.JSON.writeValueAsString(row));
         conf.set(POLICIES, FieldIndexCountMapper.JSON.writeValueAsString(policies));
+        conf.setLong(TIMESTAMP, timestamp);
+        Map<String,String> fileProperties = new TreeMap<>();
+        tableProperties.forEach((key, value) -> {
+            if (key.startsWith("table.file.") || key.startsWith("table.crypto.")) {
+                fileProperties.put(key, value);
+            }
+        });
+        job.getCredentials().addSecretKey(FILE_PROPERTIES, FieldIndexCountMapper.JSON.writeValueAsBytes(fileProperties));
+        Path base = new Path(conf.get(FieldIndexCountMapper.PREFIX + "bulkOutput", "/datawave/ingest/work"));
+        Path bundle = base.getFileSystem(conf).makeQualified(new Path(base, "field-count-" + DigestUtils.sha256Hex(table + "\0" + row)));
+        setOutputPath(job, new Path(bundle, "_subtotals-" + UUID.randomUUID()));
+        setOutputName(job, "part");
+        return bundle;
     }
 
-    private static String pendingRow(JobContext context) {
-        return "\0field-count\0" + context.getConfiguration().get(RUN);
+    private static Path generating(JobContext job) {
+        return getOutputPath(job).suffix(".pending");
+    }
+
+    // job.paths is required by the loader and stays in place until it finishes the import.
+    // Exclusively creating it prevents two jobs from queuing different counts for the same observation.
+    static boolean reserve(Job job) throws IOException {
+        Path bundle = getOutputPath(job).getParent();
+        FileSystem fs = bundle.getFileSystem(job.getConfiguration());
+        try {
+            fs.create(new Path(bundle, BulkIngestMapFileLoader.INPUT_FILES_MARKER), false).close();
+        } catch (FileAlreadyExistsException e) {
+            if (fs.exists(new Path(bundle, BulkIngestMapFileLoader.COMPLETE_FILE_MARKER))
+                            || fs.exists(new Path(bundle, BulkIngestMapFileLoader.LOADING_FILE_MARKER))) {
+                return false;
+            }
+            throw new IOException("Field count output is already in use. Check the job or loader status at " + bundle, e);
+        }
+        fs.create(generating(job), false).close();
+        return true;
     }
 
     @Override
-    public void checkOutputSpecs(JobContext context) {
-        // The driver checks the Accumulo destination before submission.
-    }
-
-    @Override
-    public RecordWriter<Key,LongWritable> getRecordWriter(TaskAttemptContext context) {
-        return new RecordWriter<>() {
+    public FileOutputCommitter getOutputCommitter(TaskAttemptContext context) throws IOException {
+        return new FileOutputCommitter(getOutputPath(context), context) {
             @Override
-            public void write(Key key, LongWritable count) {
-                days.computeIfAbsent(key.getColumnFamily().toString(), ignored -> new TreeMap<>()).put(key.getRow().toString(), count.get());
-            }
-
-            @Override
-            public void close(TaskAttemptContext task) {}
-        };
-    }
-
-    @Override
-    public OutputCommitter getOutputCommitter(TaskAttemptContext context) {
-        return new OutputCommitter() {
-            @Override
-            public void setupJob(JobContext job) throws IOException {
-                Mutation begin = new Mutation(pendingRow(job));
-                begin.put(STATE, OPEN, "1");
-                writeMutation(job, begin);
-            }
-
-            @Override
-            public void setupTask(TaskAttemptContext task) {}
-
-            @Override
-            public boolean needsTaskCommit(TaskAttemptContext task) {
-                return task.getTaskAttemptID().getTaskType() == TaskType.REDUCE;
-            }
-
-            @Override
-            public void commitTask(TaskAttemptContext task) throws IOException {
-                String table = task.getConfiguration().get(COUNTS);
-                ConditionalMutation part = new ConditionalMutation(pendingRow(task), new Condition(STATE, OPEN).setValue("1"));
-                part.put(new Text(PART), new Text(Integer.toString(task.getTaskAttemptID().getTaskID().getId())),
-                                new Value(FieldIndexCountMapper.JSON.writeValueAsBytes(days)));
-                try (AccumuloClient client = FieldIndexCountJob.newClient(task); ConditionalWriter writer = client.createConditionalWriter(table)) {
-                    ConditionalWriter.Status status = writer.write(part).getStatus();
-                    if (status != ConditionalWriter.Status.ACCEPTED) {
-                        throw new IOException("Could not commit " + task.getTaskAttemptID() + " to " + table + ": " + status);
-                    }
-                } catch (Exception e) {
-                    throw new IOException("Failed to write reducer counts to " + table, e);
+            protected void commitJobInternal(JobContext job) throws IOException {
+                Path subtotals = getOutputPath();
+                Path bundle = subtotals.getParent();
+                FileSystem fs = bundle.getFileSystem(job.getConfiguration());
+                Path pending = generating(job);
+                if (!fs.exists(pending)) {
+                    return; // Already handed off. The loader may have consumed the entire directory.
                 }
-            }
-
-            @Override
-            public void abortTask(TaskAttemptContext task) {
-                // Attempts that fail before commit have only in-memory results. A replacement overwrites its partition cell.
-            }
-
-            @Override
-            public void commitJob(JobContext job) throws IOException {
-                Configuration conf = job.getConfiguration();
-                String table = conf.get(COUNTS);
-                String row = FieldIndexCountMapper.JSON.readValue(conf.getRaw(ROW), String.class);
-                try (AccumuloClient client = FieldIndexCountJob.newClient(job)) {
-                    if (!FieldIndexCountJob.published(client, table, row)) {
-                        Map<Key,Long> totals = readPartitions(job, client, table);
-                        Map<String,String> policies = FieldIndexCountMapper.JSON.readValue(conf.getRaw(POLICIES), new TypeReference<Map<String,String>>() {});
-                        FieldIndexCountJob.publish(client, table, row, totals, policies);
+                Path mapFiles = new Path(bundle, "mapFiles");
+                if (!fs.exists(mapFiles)) {
+                    super.commitJobInternal(job);
+                    Path staged = new Path(subtotals, "_bulk");
+                    fs.delete(staged, true); // A previous commit attempt may have stopped mid-write.
+                    writeBulkFiles(job, fs, subtotals, staged);
+                    if (!fs.rename(staged, mapFiles)) {
+                        throw new IOException("Could not publish bulk files to " + mapFiles);
                     }
-                } catch (Exception e) {
-                    throw new IOException("Could not publish field index counts to " + table, e);
                 }
-                clearPending(job);
+                if (fs.exists(subtotals) && !fs.delete(subtotals, true)) {
+                    throw new IOException("Could not remove " + subtotals);
+                }
+                if (!fs.rename(pending, new Path(bundle, BulkIngestMapFileLoader.COMPLETE_FILE_MARKER))) {
+                    throw new IOException("Could not mark bulk files ready at " + bundle);
+                }
             }
 
             @Override
@@ -142,57 +125,53 @@ public class FieldIndexCountOutputFormat extends OutputFormat<Key,LongWritable> 
 
             @Override
             public void abortJob(JobContext job, JobStatus.State state) throws IOException {
-                clearPending(job);
+                discard(job);
             }
         };
     }
 
-    private static Map<Key,Long> readPartitions(JobContext job, AccumuloClient client, String table) throws IOException {
+    static void discard(JobContext job) throws IOException {
+        Path bundle = getOutputPath(job).getParent();
+        FileSystem fs = bundle.getFileSystem(job.getConfiguration());
+        if (fs.exists(generating(job)) && !fs.delete(bundle, true)) {
+            throw new IOException("Could not remove incomplete output at " + bundle);
+        }
+    }
+
+    private static void writeBulkFiles(JobContext job, FileSystem fs, Path subtotals, Path staged) throws IOException {
+        Configuration conf = job.getConfiguration();
+        String row = FieldIndexCountMapper.JSON.readValue(conf.getRaw(ROW), String.class);
+        long timestamp = conf.getLong(TIMESTAMP, 0);
         Map<Key,Long> totals = new TreeMap<>();
-        int partitions = 0;
-        int lastPartition = -1;
-        try (Scanner scanner = ScannerBuilder.create(client).setTableName(table).setAuthorizations(Authorizations.EMPTY).build()) {
-            scanner.setRange(new Range(pendingRow(job)));
-            scanner.fetchColumnFamily(new Text(PART));
-            for (Map.Entry<Key,Value> part : scanner) {
-                int partition = Integer.parseInt(part.getKey().getColumnQualifier().toString());
-                if (partition < 0 || partition >= job.getNumReduceTasks()) {
-                    throw new IOException("Unexpected reducer partition " + partition);
+        for (int partition = 0; partition < job.getNumReduceTasks(); partition++) {
+            Path file = new Path(subtotals, String.format(Locale.ROOT, "part-r-%05d", partition));
+            try (SequenceFile.Reader reader = new SequenceFile.Reader(conf, SequenceFile.Reader.file(file))) {
+                Key metric = new Key();
+                LongWritable count = new LongWritable();
+                while (reader.next(metric, count)) {
+                    Key cell = new Key(row, metric.getRow().toString(), metric.getColumnFamily().toString(), timestamp);
+                    totals.merge(cell, count.get(), Math::addExact);
                 }
-                // A table may expose several versions of the same partition cell. Accumulo returns the newest first.
-                if (partition == lastPartition) {
-                    continue;
-                }
-                lastPartition = partition;
-                for (var day : FieldIndexCountMapper.JSON.readValue(part.getValue().get(), DAYS).entrySet()) {
-                    for (var metric : day.getValue().entrySet()) {
-                        totals.merge(new Key(metric.getKey(), day.getKey()), metric.getValue(), Math::addExact);
-                    }
-                }
-                partitions++;
             }
         }
-        if (partitions != job.getNumReduceTasks()) {
-            throw new IOException("Expected " + job.getNumReduceTasks() + " committed partitions, found " + partitions);
-        }
-        return totals;
-    }
 
-    private static void clearPending(JobContext job) throws IOException {
-        Mutation cleanup = new Mutation(pendingRow(job));
-        cleanup.putDelete(STATE, OPEN);
-        for (int i = 0; i < job.getNumReduceTasks(); i++) {
-            cleanup.putDelete(PART, Integer.toString(i));
-        }
-        writeMutation(job, cleanup);
-    }
+        Map<Key,String> cells = new TreeMap<>();
+        totals.forEach((cell, count) -> cells.put(cell, count.toString()));
+        Map<String,String> policies = FieldIndexCountMapper.JSON.readValue(conf.getRaw(POLICIES), STRING_MAP);
+        policies.forEach((name, value) -> cells.put(new Key(row, "policy", name, timestamp), value));
+        cells.put(new Key(row, "status", "complete", timestamp), "1");
 
-    private static void writeMutation(JobContext job, Mutation mutation) throws IOException {
-        String table = job.getConfiguration().get(COUNTS);
-        try (AccumuloClient client = FieldIndexCountJob.newClient(job); BatchWriter writer = client.createBatchWriter(table)) {
-            writer.addMutation(mutation);
-        } catch (Exception e) {
-            throw new IOException("Could not update pending field index counts in " + table, e);
+        Path table = new Path(staged, conf.get(COUNTS));
+        fs.mkdirs(table);
+        Map<String,String> properties = FieldIndexCountMapper.JSON.readValue(FieldIndexCountJob.jobSecret(job, FILE_PROPERTIES), STRING_MAP);
+        try (RFileWriter writer = RFile.newWriter().to(new Path(table, RFILE).toString()).withFileSystem(fs).withTableProperties(properties).build()) {
+            for (var cell : cells.entrySet()) {
+                writer.append(cell.getKey(), new Value(cell.getValue()));
+            }
+        }
+        LoadPlan plan = LoadPlan.builder().loadFileTo(RFILE, LoadPlan.RangeType.FILE, row, row).build();
+        try (var out = fs.create(new Path(table, "accumulo-bulk-loadplan.json"))) {
+            out.write(plan.toJson().getBytes(StandardCharsets.UTF_8));
         }
     }
 }

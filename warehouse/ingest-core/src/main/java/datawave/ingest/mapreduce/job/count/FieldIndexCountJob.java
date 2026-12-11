@@ -17,10 +17,7 @@ import java.util.Properties;
 
 import org.apache.accumulo.core.client.Accumulo;
 import org.apache.accumulo.core.client.AccumuloClient;
-import org.apache.accumulo.core.client.ConditionalWriter;
 import org.apache.accumulo.core.client.Scanner;
-import org.apache.accumulo.core.data.Condition;
-import org.apache.accumulo.core.data.ConditionalMutation;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.security.Authorizations;
@@ -174,8 +171,31 @@ public class FieldIndexCountJob extends Configured implements Tool {
             Map<String,String> effective = client.tableOperations().getConfiguration(source);
             TableScanIterators.configure(job, effective, conf.getLong(AgeOffComparison.AS_OF, started.toEpochMilli()));
             configureClient(job, properties);
-            FieldIndexCountOutputFormat.configure(job, counts, row, policies);
-            return job.waitForCompletion(true) ? 0 : 1;
+            Path bundle = FieldIndexCountOutputFormat.configure(job, counts, client.tableOperations().getConfiguration(counts), row, policies,
+                            started.toEpochMilli());
+            if (!FieldIndexCountOutputFormat.reserve(job)) {
+                log.info("Already queued for bulk import at " + bundle);
+                return 0;
+            }
+            log.info("Bulk import directory for " + job.getJobName() + ": " + bundle);
+            try {
+                // Recheck under the reservation in case a previous import just finished.
+                if (published(client, counts, row)) {
+                    FieldIndexCountOutputFormat.discard(job);
+                    return 0;
+                }
+                job.submit();
+            } catch (Exception e) {
+                if (job.getJobID() == null) {
+                    FieldIndexCountOutputFormat.discard(job);
+                }
+                throw e;
+            }
+            if (job.waitForCompletion(true)) {
+                return 0;
+            }
+            FieldIndexCountOutputFormat.discard(job);
+            return 1;
         }
     }
 
@@ -187,15 +207,19 @@ public class FieldIndexCountJob extends Configured implements Tool {
 
     static AccumuloClient newClient(JobContext context) throws IOException {
         Properties properties = new Properties();
-        byte[] serialized = context.getCredentials().getSecretKey(CLIENT_PROPERTIES);
-        if (serialized == null) {
-            serialized = UserGroupInformation.getCurrentUser().getCredentials().getSecretKey(CLIENT_PROPERTIES);
-        }
-        if (serialized == null) {
-            throw new IOException("Missing Accumulo job credentials");
-        }
-        properties.load(new ByteArrayInputStream(serialized));
+        properties.load(new ByteArrayInputStream(jobSecret(context, CLIENT_PROPERTIES)));
         return Accumulo.newClient().from(properties).build();
+    }
+
+    static byte[] jobSecret(JobContext context, Text key) throws IOException {
+        byte[] serialized = context.getCredentials().getSecretKey(key);
+        if (serialized == null) {
+            serialized = UserGroupInformation.getCurrentUser().getCredentials().getSecretKey(key);
+        }
+        if (serialized == null) {
+            throw new IOException("Missing job credential " + key);
+        }
+        return serialized;
     }
 
     private static void validateShardDates(String[] dates) throws ParseException {
@@ -240,19 +264,6 @@ public class FieldIndexCountJob extends Configured implements Tool {
             scanner.setRange(new Range(row));
             scanner.fetchColumn(new Text(STATUS), new Text(COMPLETE));
             return scanner.iterator().hasNext();
-        }
-    }
-
-    static void publish(AccumuloClient client, String table, String row, Map<Key,Long> totals, Map<String,String> policies) throws Exception {
-        ConditionalMutation mutation = new ConditionalMutation(row, new Condition(STATUS, COMPLETE));
-        totals.forEach((metric, count) -> mutation.put(metric.getRow().toString(), metric.getColumnFamily().toString(), Long.toString(count)));
-        policies.forEach((name, value) -> mutation.put("policy", name, value));
-        mutation.put(STATUS, COMPLETE, "1");
-        try (ConditionalWriter writer = client.createConditionalWriter(table)) {
-            ConditionalWriter.Status status = writer.write(mutation).getStatus();
-            if (status != ConditionalWriter.Status.ACCEPTED && !published(client, table, row)) {
-                throw new IOException("Could not publish daily counts: " + status);
-            }
         }
     }
 }

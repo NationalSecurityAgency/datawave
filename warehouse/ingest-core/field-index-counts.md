@@ -4,7 +4,7 @@
 
 ## Running the job
 
-Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. The job writes counts with empty column visibility. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read/write access to the results table. Map workers read Accumulo metadata with the ingest account and open RFiles and age-off rule files with the Hadoop credentials supplied by the cluster. On secure installations that need delegation tokens for additional HDFS nameservices, list their URIs in the standard Hadoop setting `mapreduce.job.hdfs-servers`.
+Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. The job writes counts with empty column visibility. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read access to the results table so the driver can skip imported observations. The bulk loader needs permission to import into the results table. Restrict the HDFS output directory to the job, the loader, and users authorized to read the counts. Map workers read Accumulo metadata with the ingest account and open RFiles and age-off rule files with the Hadoop credentials supplied by the cluster. On secure installations that need delegation tokens for additional HDFS nameservices, list their URIs in the standard Hadoop setting `mapreduce.job.hdfs-servers`.
 
 From a deployed ingest installation with its job cache loaded, run the launcher with the source table, field name, result table and reducer count. The launcher gets `WAREHOUSE_INSTANCE_NAME`, `WAREHOUSE_ZOOKEEPERS`, `USERNAME`, and `PASSWORD` from the ingest environment. For example, this service-account crontab entry runs daily at 02:00 UTC on a host supporting `CRON_TZ`:
 
@@ -17,7 +17,29 @@ The driver distributes tablet row boundaries through Hadoop input splits. By def
 
 The last positional argument sets the number of reducers. Hadoop distributes consecutive shard numbers for each day round-robin across the reducers. For example, 64 consecutive shards on one day use all 16 reducers, four shards per reducer. Each shard stays together, and grouping by the full shard, datatype and UID counts multiple field values and versions once per event. Useful single-day parallelism is bounded by the number of shards with matching entries. One unusually busy shard still runs on one reducer.
 
-Each reducer writes one subtotal per day and metric for its assigned shards. Each partition has its own cell in a temporary Accumulo row so a retried reducer can replace its output. Once all reducers succeed, the job committer sums the latest subtotals from each partition, publishes the daily metrics with `status:complete` in one mutation, and clears the temporary row. The abort handler also clears that row. This works with an ordinary counts table and requires no table combiner. The job writes no HDFS manifests, retry files, or reducer output files.
+## Bulk loading the result
+
+Each reducer writes its subtotals to a Hadoop task output file. At job commit, the committer sums one committed file per reducer and writes a single sorted Accumulo RFile containing the daily counts, policy metadata (when applicable), and the completion cell. Even an empty observation produces an RFile with the completion cell.
+
+The launcher uses `BASE_WORK_DIR` on `WAREHOUSE_HDFS_NAME_NODE`, where DataWave’s map-file bulk loader normally watches for work. A successful job hands off this layout. The driver logs the qualified bundle path.
+
+```text
+field-count-<observation hash>/
+  job.paths
+  job.complete
+  mapFiles/<counts table>/counts.rf
+  mapFiles/<counts table>/accumulo-bulk-loadplan.json
+```
+
+The loader claims `job.complete`, imports the RFile, and cleans up the bundle. The load plan identifies the observation row for V2 imports. The empty `job.paths` tells the loader there are no ingest input files to move. MapReduce success means the file is ready for import. Counts become visible when the import succeeds.
+
+To retain files for a separate import, pass `-Ddatawave.field.count.bulkOutput=hdfs://warehouse/path/to/count-output` before the positional arguments and choose a directory outside the loader’s watched paths. For a manual import, wait for `job.complete`, substitute the bundle path printed by the driver, and run this in the Accumulo shell. The final `false` preserves the observation timestamp stored in the RFile. [Accumulo shell command](https://github.com/apache/accumulo/blob/rel/2.1.6/shell/src/main/java/org/apache/accumulo/shell/commands/ImportDirectoryCommand.java)
+
+```text
+importdirectory -t shardFieldCounts <bundle>/mapFiles/shardFieldCounts false
+```
+
+After a successful manual import, the bundle directory can be removed. For automated import, a separate DataWave loader can watch that base with the job directory pattern `field-count-*`. Use the same base on the destination filesystem for all producers and loaders of a given observation so retries share its reservation until import completes. An interrupted submission that never reached Hadoop can leave a reserved directory. After confirming that neither a job nor a loader owns it, remove that incomplete bundle before retrying.
 
 ## Limiting the shard dates
 
@@ -32,7 +54,7 @@ The driver selects tablets that overlap the requested range and the mappers seek
 
 ## Comparing observations
 
-The row is `sourceTable\0field\0observationDay` (actual NUL separators, UTC start day in `yyyyMMdd`). A bounded scan appends `\0range\0START\0END` to this row, before any age-off comparison suffix. Each `count:eventDay` cell holds a decimal 64-bit count. A single conditional mutation publishes all cells together with `status:complete = 1`. The first successful observation for each row wins. Retrying the same range on the same observation day skips an already published row. Rows published by earlier versions retain their original counts. To verify a corrected count for the same day, use a separate results table.
+The row is `sourceTable\0field\0observationDay` (actual NUL separators, UTC start day in `yyyyMMdd`). A bounded scan appends `\0range\0START\0END` to this row, before any age-off comparison suffix. Each `count:eventDay` cell holds a decimal 64-bit count. The RFile contains all cells for the observation, including `status:complete = 1`. Retrying the same range on the same observation day skips an imported row or a bundle already queued for loading. A concurrent submission for an observation still being generated reports the reserved directory. Rows published by earlier versions retain their original counts. To verify a corrected count for the same day, use a separate results table.
 
 For example, use the following Accumulo shell command for one field and observation day:
 
@@ -46,13 +68,13 @@ For the December 1 through 7 example, a run started on December 9 UTC publishes 
 scan -t shardFieldCounts -r shard\x00EVENT_ID\x0020261209\x00range\x0020261201\x0020261207
 ```
 
-Compare the same event day across two completed rows that cover that event day. If the earlier count is 1,250 and the later count is 1,100, the net decrease is 150. A missing event day within the scanned range of a completed row means zero. A missing observation row means the job has yet to publish a count for that day.
+Compare the same event day across two completed rows that cover that event day. If the earlier count is 1,250 and the later count is 1,100, the net decrease is 150. A missing event day within the scanned range of a completed row means zero. A missing observation row means a count for that day has yet to be imported.
 
 ## What the count measures
 
 The driver reads tablet boundaries from Accumulo metadata. Immediately before scanning each assigned range, the mapper looks up the current tablet and its files. If tablets split or merge after submission, the mapper clips each scan to its assigned rows. It merges the RFiles directly from the filesystem and applies delete markers, visibility checks and the source table’s configured scan iterators in priority order. An event counts once if any persisted FI entry for the field survives scan-time age-off. An expired entry can still occupy disk space after it disappears from the count. For ranges read from RFiles, in-memory writes enter the count after a flush. Workers need the scan iterator classes on their classpath and read access to any referenced age-off rule files. DataWave’s configurable age-off filter and Accumulo’s AgeOffFilter use the job start time across mappers and retries unless the table sets an explicit evaluation time. Keep the service account's authorizations stable when comparing dates.
 
-The observation spans the time when mappers scan the table. Concurrent ingest, corrections and explicit deletions can affect daily differences. If a planned RFile disappears before the mapper opens it, the mapper increments `TABLETS_WITH_MISSING_RFILES`, refreshes metadata for the unprocessed rows, and retries. It opens every file for a tablet before emitting events for that tablet. The default allows two metadata refreshes per missing tablet in a task attempt. Set `-Ddatawave.field.count.missingFileRetries=N` before the positional arguments to change the limit. By default a missing file on the last try fails the task attempt. Hadoop applies its configured task retry policy, and publishes counts only when the whole job succeeds.
+The observation spans the time when mappers scan the table. Concurrent ingest, corrections and explicit deletions can affect daily differences. If a planned RFile disappears before the mapper opens it, the mapper increments `TABLETS_WITH_MISSING_RFILES`, refreshes metadata for the unprocessed rows, and retries. It opens every file for a tablet before emitting events for that tablet. The default allows two metadata refreshes per missing tablet in a task attempt. Set `-Ddatawave.field.count.missingFileRetries=N` before the positional arguments to change the limit. By default a missing file on the last try fails the task attempt. Hadoop applies its configured task retry policy, and makes the RFile available only when the whole job succeeds.
 
 ## Scanning Accumulo after missing-file retries
 
@@ -64,9 +86,9 @@ daily-field-index-count.sh -Ddatawave.field.count.missingFileRetries=1 \
     --shard-date-range 20261201 20261207 --accumulo-fallback
 ```
 
-With zero retries, the mapper tries the RFiles once before switching. It scans only the affected row range and field, using the job's authorizations and the table's live scan iterators. Live scans can see unflushed writes. Other ranges keep their RFile counts. The same event deduplication and age-off comparison apply to both paths. A failed fallback scan fails its task attempt, and the output committer publishes only after all ranges succeed.
+With zero retries, the mapper tries the RFiles once before switching. It scans only the affected row range and field, using the job's authorizations and the table's live scan iterators. Live scans can see unflushed writes. Other ranges keep their RFile counts. The same event deduplication and age-off comparison apply to both paths. A failed fallback scan fails its task attempt, and the output committer hands off the file only after all ranges succeed.
 
-The Hadoop counter `TABLETS_SCANNED_IN_ACCUMULO` reports how many ranges completed through a live scan. The submission host, map workers, and job committer need access to Accumulo and any local files referenced by the client properties. The flag uses the same result row as an ordinary run, so rerunning an already published observation skips it.
+The Hadoop counter `TABLETS_SCANNED_IN_ACCUMULO` reports how many ranges completed through a live scan. The submission host and map workers need access to Accumulo and any local files referenced by the client properties. Reducers and the job committer need filesystem access. The flag uses the same result row as an ordinary run, so rerunning an already published observation skips it.
 
 ## Testing an age-off change
 

@@ -18,8 +18,13 @@ for dependency in "${dependencies[@]}"; do
     fi
 done
 libjars=$(IFS=,; echo "${jars[*]}")
+bulk_output=$BASE_WORK_DIR
+if [[ $bulk_output == /* ]]; then
+    bulk_output="${WAREHOUSE_HDFS_NAME_NODE%/}$bulk_output"
+fi
 export HADOOP_CLASSPATH=$CLASSPATH
 export PASSWORD
 exec "$INGEST_HADOOP_HOME/bin/hadoop" jar "$DATAWAVE_INGEST_CORE_JAR" \
-    datawave.ingest.mapreduce.job.count.FieldIndexCountJob -libjars "$libjars" "$@" \
+    datawave.ingest.mapreduce.job.count.FieldIndexCountJob -libjars "$libjars" \
+    "-Ddatawave.field.count.bulkOutput=$bulk_output" "$@" \
     -i "$WAREHOUSE_INSTANCE_NAME" -zk "$WAREHOUSE_ZOOKEEPERS" -u "$USERNAME" -p env:PASSWORD
