@@ -993,7 +993,7 @@ public abstract class ShardedDataTypeHandler<KEYIN> extends StatsDEnabledDataTyp
         String fieldValue = nFV.getEventFieldValue();
         String indexedFieldName = nFV.getIndexedFieldName();
 
-        if (helper.isIndexOnlyField(indexedFieldName) || null == fieldValue) {
+        if (null == fieldValue || helper.isIndexOnlyField(indexedFieldName)) {
             return values;
         }
 

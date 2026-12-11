@@ -190,7 +190,7 @@ public class EventMetadata implements RawRecordMetadata {
                 updateMetadata(this.normalizedFieldsInfo, helper, event, fields, fieldName);
             }
 
-            if (helper.isDataTypeField(fieldName) || shouldWriteDataType) {
+            if (shouldWriteDataType || helper.isDataTypeField(fieldName)) {
                 log.debug("{} has a data type", fieldName);
                 // write a dataType entry
                 // using either the assigned dataType or the default dataType

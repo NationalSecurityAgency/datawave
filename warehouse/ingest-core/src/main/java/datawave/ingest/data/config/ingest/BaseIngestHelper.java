@@ -842,7 +842,7 @@ public abstract class BaseIngestHelper extends AbstractIngestHelper implements C
         log.debug("indexed field name is {} in {}", indexedFieldName, normalizedContent);
 
         // if it is indexed, set the index part,
-        if (this.isIndexedField(eventFieldName) || this.isIndexedField(indexedFieldName)) {
+        if (this.isIndexedField(indexedFieldName) || this.isIndexedField(eventFieldName)) {
             log.debug("eventFieldName={}, indexedFieldName={} we have an indexed field here {}", eventFieldName, indexedFieldName, normalizedContent);
             Collection<datawave.data.type.Type<?>> dataTypes = getDataTypes(normalizedContent.getIndexedFieldName());
             HashSet<NormalizedContentInterface> values = new HashSet<>(dataTypes.size());
@@ -858,7 +858,7 @@ public abstract class BaseIngestHelper extends AbstractIngestHelper implements C
         }
         // if it is normalized, set the field value part and the (unused)
         // indexed field value part
-        if (this.isNormalizedField(eventFieldName) || this.isNormalizedField(indexedFieldName)) {
+        if (this.isNormalizedField(indexedFieldName) || this.isNormalizedField(eventFieldName)) {
             log.debug("eventFieldName={}, indexedFieldName={} we have a normalized field here {}", eventFieldName, indexedFieldName, normalizedContent);
             Collection<datawave.data.type.Type<?>> dataTypes = getDataTypes(normalizedContent.getIndexedFieldName());
             HashSet<NormalizedContentInterface> values = new HashSet<>(dataTypes.size());

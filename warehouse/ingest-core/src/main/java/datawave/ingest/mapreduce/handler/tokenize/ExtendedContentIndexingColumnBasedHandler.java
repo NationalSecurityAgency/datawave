@@ -494,10 +494,10 @@ public abstract class ExtendedContentIndexingColumnBasedHandler<KEYIN,KEYOUT,VAL
         String fieldName = nFV.getEventFieldName();
         String fieldValue = nFV.getEventFieldValue();
 
-        if (this.ingestHelper.isIndexOnlyField(fieldName) || (this.ingestHelper.isCompositeField(fieldName) && !helper.isOverloadedCompositeField(fieldName)))
+        if (StringUtils.isEmpty(fieldValue))
             return;
 
-        if (StringUtils.isEmpty(fieldValue))
+        if (this.ingestHelper.isIndexOnlyField(fieldName) || (this.ingestHelper.isCompositeField(fieldName) && !helper.isOverloadedCompositeField(fieldName)))
             return;
 
         Text colf = new Text(event.getDataType().outputName());
