@@ -577,6 +577,22 @@ public class BulkIngestKeyAggregatingReducerTest {
         assertEquals(expected, output);
     }
 
+    @Test
+    public void testSetupResetsTableAggregatorConfigs() throws Exception {
+        // table1 starts without aggregation, so every value is written
+        reducer.setup(conf);
+        performDoReduce("table1", "r1", 3, ExpectedValueType.ALL_VALUES);
+
+        // after setup is rerun with aggregation on, duplicates are dropped rather than using the earlier evaluation
+        conf.setBoolean("table1" + USE_AGGREGATOR_PROPERTY, true);
+        reducer.setup(conf);
+        performDoReduce("table1", "r2", 3, ExpectedValueType.FIRST_VALUE);
+
+        expectedDuplicateKey = 1;
+        checkCounterValues();
+        assertEquals(expected, output);
+    }
+
     private void performDoReduce(String table, String row, int numberOfValues) throws Exception {
         performDoReduce(table, row, numberOfValues, 1L, ExpectedValueType.FIRST_VALUE);
     }

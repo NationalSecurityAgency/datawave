@@ -4,7 +4,11 @@ import static datawave.ingest.mapreduce.job.TableConfigurationUtil.ITERATOR_CLAS
 import static datawave.ingest.mapreduce.job.TableConfigurationUtil.JOB_OUTPUT_TABLE_NAMES;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -14,10 +18,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
 
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.Combiner;
+import org.apache.accumulo.core.iteratorsImpl.conf.ColumnSet;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.Text;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,8 +36,15 @@ import com.google.common.collect.Maps;
 
 import datawave.ingest.mapreduce.job.TableConfigurationUtil;
 import datawave.ingest.mapreduce.job.reduce.AggregatingReducer.CustomColumnToClassMapping;
+import datawave.ingest.mapreduce.job.reduce.AggregatingReducer.TableAggregatorConfig;
 
 public class AggregatingReducerTest {
+    private static final Text TABLE = new Text("table1");
+
+    // keys covering a column family + qualifier match, column family matches, the literal '*' family, and misses
+    private static final List<Key> KEYS = List.of(new Key("row", "fam1", "qual1"), new Key("row", "fam1", "qual2"), new Key("row", "fam3", "qual"),
+                    new Key("row", "fam2", "qual"), new Key("row", "*", "qual"), new Key("row", "", ""));
+
     private CustomColumnToClassMapping columnToClassMapping;
     private Map<String,String> optMap;
     private Map<String,Entry<Map<String,String>,String>> columnMap;
@@ -225,6 +239,138 @@ public class AggregatingReducerTest {
         AggregatingReducerTest.TestAggregatingReducer aggregatingReducer = new AggregatingReducerTest.TestAggregatingReducer();
         aggregatingReducer.tcu = tcu;
         assertThrows(RuntimeException.class, () -> aggregatingReducer.configureCombiners(conf));
+    }
+
+    @Test
+    public void testColumnToClassMappingColumnSpecific() {
+        assertTrue(new CustomColumnToClassMapping(1, Map.of("fam1", testCombiner1.class.getName())).isColumnSpecific());
+        assertTrue(new CustomColumnToClassMapping(1, Map.of("fam1:qual1", testCombiner1.class.getName())).isColumnSpecific());
+        assertTrue(new CustomColumnToClassMapping(1, Map.of(ColumnSet.encodeColumns(new Text("*"), new Text("qual1")), testCombiner1.class.getName()))
+                        .isColumnSpecific());
+        assertFalse(new CustomColumnToClassMapping(1, Map.of("*", testCombiner1.class.getName())).isColumnSpecific());
+        assertFalse(new CustomColumnToClassMapping(1, Map.of()).isColumnSpecific());
+    }
+
+    @Test
+    public void testTableAggregatorConfigNoMappingsReturnsSharedEmptyList() {
+        TestAggregatingReducer aggregatingReducer = new TestAggregatingReducer();
+        aggregatingReducer.combiners.put(new Text("table2"), new TreeSet<>());
+
+        for (Text table : List.of(TABLE, new Text("table2"))) {
+            TableAggregatorConfig config = aggregatingReducer.getTableAggregatorConfig(table);
+            for (Key key : KEYS) {
+                assertTrue(config.getAggregators(key).isEmpty());
+                assertSame(config.getAggregators(KEYS.get(0)), config.getAggregators(key));
+            }
+        }
+    }
+
+    @Test
+    public void testTableAggregatorConfigAllColumnMappingsReturnFixedList() throws Exception {
+        CustomColumnToClassMapping allFromOpts = new CustomColumnToClassMapping(1, Map.of("*", testCombiner1.class.getName()));
+        CustomColumnToClassMapping allFromClass = new CustomColumnToClassMapping(2, testCombiner2.class.getName());
+        // a column map entry for '*' is registered under its encoded name, which decodes back to the '*' family
+        CustomColumnToClassMapping allFromColumns = new CustomColumnToClassMapping(
+                        Map.of(ColumnSet.encodeColumns(new Text("*"), null), Maps.immutableEntry(Map.of("all", "true"), testCombiner3.class.getName())), 3);
+        assertFalse(allFromOpts.isColumnSpecific());
+        assertFalse(allFromClass.isColumnSpecific());
+        assertFalse(allFromColumns.isColumnSpecific());
+
+        TestAggregatingReducer aggregatingReducer = new TestAggregatingReducer();
+        aggregatingReducer.combiners.put(TABLE, mappings(allFromOpts, allFromClass, allFromColumns));
+        TableAggregatorConfig config = aggregatingReducer.getTableAggregatorConfig(TABLE);
+
+        List<Combiner> fixed = config.getAggregators(KEYS.get(0));
+        assertEquals(3, fixed.size());
+        for (Key key : KEYS) {
+            assertSame(fixed, config.getAggregators(key));
+            assertEquals(aggregatingReducer.getAggregators(TABLE, key), config.getAggregators(key));
+        }
+    }
+
+    @Test
+    public void testTableAggregatorConfigColumnSpecificMappingsResolvePerKey() {
+        CustomColumnToClassMapping familyAndColumn = new CustomColumnToClassMapping(1,
+                        Map.of("fam1:qual1", testCombiner1.class.getName(), "*", testCombiner2.class.getName(), "fam3", testCombiner3.class.getName()));
+        CustomColumnToClassMapping all = new CustomColumnToClassMapping(2, Map.of("*", testCombiner.class.getName()));
+        assertTrue(familyAndColumn.isColumnSpecific());
+
+        TestAggregatingReducer aggregatingReducer = new TestAggregatingReducer();
+        aggregatingReducer.combiners.put(TABLE, mappings(familyAndColumn, all));
+        TableAggregatorConfig config = aggregatingReducer.getTableAggregatorConfig(TABLE);
+
+        for (Key key : KEYS) {
+            assertEquals(aggregatingReducer.getAggregators(TABLE, key), config.getAggregators(key));
+        }
+        assertNotSame(config.getAggregators(KEYS.get(0)), config.getAggregators(KEYS.get(0)));
+        assertEquals("testCombiner1", config.getAggregators(KEYS.get(0)).get(0).toString());
+        assertEquals("testCombiner2", config.getAggregators(KEYS.get(1)).get(0).toString());
+        assertEquals("testCombiner3", config.getAggregators(KEYS.get(2)).get(0).toString());
+    }
+
+    @Test
+    public void testTableAggregatorConfigFlags() {
+        TestAggregatingReducer aggregatingReducer = new TestAggregatingReducer();
+        aggregatingReducer.useAggregators.put(new Text("table2"), false);
+        aggregatingReducer.TSDedupTables.addAll(List.of(new Text("table1"), new Text("table3")));
+        aggregatingReducer.noTSDedupTables.add(new Text("table3"));
+
+        TableAggregatorConfig table1 = aggregatingReducer.getTableAggregatorConfig(new Text("table1"));
+        assertTrue(table1.useAggregators());
+        assertTrue(table1.useTSDedup());
+
+        TableAggregatorConfig table2 = aggregatingReducer.getTableAggregatorConfig(new Text("table2"));
+        assertFalse(table2.useAggregators());
+        assertFalse(table2.useTSDedup());
+
+        // listed in both: no timestamp deduping
+        TableAggregatorConfig table3 = aggregatingReducer.getTableAggregatorConfig(new Text("table3"));
+        assertTrue(table3.useAggregators());
+        assertFalse(table3.useTSDedup());
+
+        // not configured at all: aggregation defaults on
+        TableAggregatorConfig unknown = aggregatingReducer.getTableAggregatorConfig(new Text("unknown"));
+        assertTrue(unknown.useAggregators());
+        assertFalse(unknown.useTSDedup());
+    }
+
+    @Test
+    public void testTableAggregatorConfigIsMemoizedPerTable() {
+        TestAggregatingReducer aggregatingReducer = new TestAggregatingReducer();
+
+        TableAggregatorConfig table1 = aggregatingReducer.getTableAggregatorConfig(new Text("table1"));
+        assertSame(table1, aggregatingReducer.getTableAggregatorConfig(new Text("table1")));
+        assertSame(table1, aggregatingReducer.lastTableAggregatorConfig);
+
+        // switching tables replaces the last entry, and switching back finds the memoized one
+        TableAggregatorConfig table2 = aggregatingReducer.getTableAggregatorConfig(new Text("table2"));
+        assertNotSame(table1, table2);
+        assertSame(table2, aggregatingReducer.lastTableAggregatorConfig);
+        assertSame(table1, aggregatingReducer.getTableAggregatorConfig(new Text("table1")));
+        assertSame(table2, aggregatingReducer.getTableAggregatorConfig(new Text("table2")));
+        assertEquals(2, aggregatingReducer.tableAggregatorConfigs.size());
+    }
+
+    @Test
+    public void testTableAggregatorConfigCopiesTableName() {
+        TestAggregatingReducer aggregatingReducer = new TestAggregatingReducer();
+        aggregatingReducer.useAggregators.put(new Text("table2"), false);
+
+        // the caller's Text is reused for another table after the first lookup
+        Text tableName = new Text("table1");
+        TableAggregatorConfig table1 = aggregatingReducer.getTableAggregatorConfig(tableName);
+        tableName.set("table2");
+
+        assertEquals(new Text("table1"), table1.getTable());
+        assertTrue(aggregatingReducer.tableAggregatorConfigs.containsKey(new Text("table1")));
+        TableAggregatorConfig table2 = aggregatingReducer.getTableAggregatorConfig(tableName);
+        assertNotSame(table1, table2);
+        assertFalse(table2.useAggregators());
+        assertSame(table1, aggregatingReducer.getTableAggregatorConfig(new Text("table1")));
+    }
+
+    private static SortedSet<CustomColumnToClassMapping> mappings(CustomColumnToClassMapping... mappings) {
+        return new TreeSet<>(List.of(mappings));
     }
 
     private void assertCombineList(String[] expected, AggregatingReducerTest.TestAggregatingReducer aggregatingReducer, Text table, Key key) {

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -67,6 +68,18 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
     protected Map<Text,Boolean> useAggregators = new HashMap<>();
     protected HashSet<Text> noTSDedupTables = new HashSet<>();
     protected HashSet<Text> TSDedupTables = new HashSet<>();
+
+    /**
+     * Memoized per-table aggregator evaluation, populated on first use of each table name by {@link #getTableAggregatorConfig(Text)}.
+     */
+    protected final Map<Text,TableAggregatorConfig> tableAggregatorConfigs = new HashMap<>();
+
+    /**
+     * The most recently returned entry of {@link #tableAggregatorConfigs}. Reducer input is sorted, so consecutive keys usually share a table and can skip the
+     * map lookup.
+     */
+    protected TableAggregatorConfig lastTableAggregatorConfig = null;
+
     TableConfigurationUtil tcu;
 
     private static final Logger log = Logger.getLogger(AggregatingReducer.class);
@@ -94,6 +107,9 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
      *             if the thread is interrupted
      */
     public void setup(Configuration conf) throws IOException, InterruptedException {
+        // the table settings below are about to be (re)read, so drop any evaluation of the previous ones
+        tableAggregatorConfigs.clear();
+        lastTableAggregatorConfig = null;
 
         /*
          * Grab the tables that do not require timestamp deduping, but require aggregating
@@ -368,12 +384,110 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
     }
 
     /**
+     * Returns the aggregator evaluation for {@code table}, computing and memoizing it on first use. This combines {@link #useAggregators(Text)}, the timestamp
+     * dedup tables and {@link #getAggregators(Text, Key)} so that a reducer can evaluate them once per table rather than once per key. A table listed in both
+     * {@link #TSDedupTables} and {@link #noTSDedupTables} does not use timestamp deduping. The evaluation reflects the configuration read by the last call to
+     * {@link #setup(Configuration)}.
+     *
+     * @param table
+     *            the table name
+     * @return the memoized aggregator evaluation for the table, never null
+     */
+    protected TableAggregatorConfig getTableAggregatorConfig(Text table) {
+        TableAggregatorConfig config = lastTableAggregatorConfig;
+        if (config != null && config.getTable().equals(table)) {
+            return config;
+        }
+        config = tableAggregatorConfigs.get(table);
+        if (config == null) {
+            // copy the name: the caller's Text is mutable, and a BulkIngestKey's table name may be reset or shared with other keys
+            Text tableCopy = new Text(table);
+            config = new TableAggregatorConfig(tableCopy, useAggregators(table), TSDedupTables.contains(table) && !noTSDedupTables.contains(table),
+                            combiners.get(table));
+            tableAggregatorConfigs.put(tableCopy, config);
+        }
+        lastTableAggregatorConfig = config;
+        return config;
+    }
+
+    /**
+     * The aggregation settings for a single table: whether aggregation applies at all, whether aggregated keys are deduped by timestamp rather than reduced by
+     * their combiners, and the table's combiners.
+     */
+    protected static class TableAggregatorConfig {
+        private final Text table;
+        private final boolean useAggregators;
+        private final boolean useTSDedup;
+        // searched per key when a mapping is column specific; null otherwise
+        private final SortedSet<CustomColumnToClassMapping> mappings;
+        // the result for every key when no mapping is column specific; null otherwise
+        private final List<Combiner> fixedAggregators;
+
+        protected TableAggregatorConfig(Text table, boolean useAggregators, boolean useTSDedup, SortedSet<CustomColumnToClassMapping> mappings) {
+            this.table = table;
+            this.useAggregators = useAggregators;
+            this.useTSDedup = useTSDedup;
+            if (mappings == null || mappings.isEmpty()) {
+                this.mappings = null;
+                this.fixedAggregators = Collections.emptyList();
+            } else if (mappings.stream().noneMatch(CustomColumnToClassMapping::isColumnSpecific)) {
+                // every mapping returns its all column families combiner (or nothing) for any key, so resolve them once
+                this.mappings = null;
+                this.fixedAggregators = Collections.unmodifiableList(collectAggregators(mappings, CustomColumnToClassMapping.ALL_CF_KEY));
+            } else {
+                this.mappings = mappings;
+                this.fixedAggregators = null;
+            }
+        }
+
+        public Text getTable() {
+            return table;
+        }
+
+        public boolean useAggregators() {
+            return useAggregators;
+        }
+
+        public boolean useTSDedup() {
+            return useTSDedup;
+        }
+
+        /**
+         * Gets the aggregators that should be applied to the value(s) associated with {@code key}, in the order they should be applied. This is
+         * {@link AggregatingReducer#getAggregators(Text, Key)} for this table, without the per-key table lookup. A table whose combiners do not depend on the
+         * key's columns returns the same shared list for every key, so callers must not modify the returned list.
+         *
+         * @param key
+         *            the key to use for locating a set of aggregators that apply to the values for key
+         * @return a list (either empty or filled, but never null) of aggregators to apply to the values for {@code key}
+         */
+        public List<Combiner> getAggregators(Key key) {
+            if (fixedAggregators != null) {
+                return fixedAggregators;
+            }
+            return collectAggregators(mappings, key);
+        }
+
+        private static List<Combiner> collectAggregators(SortedSet<CustomColumnToClassMapping> mappings, Key key) {
+            List<Combiner> aggList = new ArrayList<>(mappings.size());
+            for (CustomColumnToClassMapping mapping : mappings) {
+                Combiner agg = mapping.getObject(key);
+                if (agg != null) {
+                    aggList.add(agg);
+                }
+            }
+            return aggList;
+        }
+    }
+
+    /**
      * Helper class that, given a {@link Key}, determines which aggregator, if any, should be used to aggregate multiple values for that key.
      */
     protected static class CustomColumnToClassMapping extends ColumnToClassMapping<Combiner> implements Comparable<CustomColumnToClassMapping> {
         private static final String ALL_CF_STR = "*";
         protected static final Key ALL_CF_KEY = new Key("", ALL_CF_STR);
         protected Integer priority;
+        private boolean columnSpecific = false;
 
         public CustomColumnToClassMapping(Integer priority, Map<String,String> opts) {
             super();
@@ -467,6 +581,30 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
             addObject(ALL_CF_KEY.getColumnFamily(), clazz.getDeclaredConstructor().newInstance());
 
             this.priority = priority;
+        }
+
+        @Override
+        protected void addObject(Text colf, Combiner obj) {
+            super.addObject(colf, obj);
+            if (ALL_CF_KEY.compareColumnFamily(colf) != 0) {
+                columnSpecific = true;
+            }
+        }
+
+        @Override
+        protected void addObject(Text colf, Text colq, Combiner obj) {
+            super.addObject(colf, colq, obj);
+            columnSpecific = true;
+        }
+
+        /**
+         * Determines whether {@link #getObject(Key)} can return different combiners for different keys. A mapping registered only on the all column families
+         * entry ({@code *}), or on nothing, returns the same result for every key.
+         *
+         * @return true if any combiner is registered on a specific column family or column, false otherwise
+         */
+        public boolean isColumnSpecific() {
+            return columnSpecific;
         }
 
         @Override

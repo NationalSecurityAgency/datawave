@@ -111,7 +111,7 @@ public class BulkIngestKeyAggregatingReducer<K2,V2> extends AggregatingReducer<B
     @Override
     public void doReduce(BulkIngestKey key, Iterable<Value> values, TaskInputOutputContext<?,?,K2,V2> ctx) throws IOException, InterruptedException {
         long ts = 0;
-        boolean useTSDedup = false;
+        TableAggregatorConfig tableConfig = getTableAggregatorConfig(key.getTableName());
 
         if (verboseCounters) {
             values = IngestJob.verboseCounters(ctx, "reducer", key, values);
@@ -126,9 +126,9 @@ public class BulkIngestKeyAggregatingReducer<K2,V2> extends AggregatingReducer<B
                 ctx.getCounter("TABLE " + key.getTableName(), "REDUCER " + Integer.toString(reducerId)).increment(1);
             }
         }
-        if (useAggregators(key.getTableName())) {
+        if (tableConfig.useAggregators()) {
 
-            List<Combiner> aggList = getAggregators(key.getTableName(), key.getKey());
+            List<Combiner> aggList = tableConfig.getAggregators(key.getKey());
 
             if (aggList.isEmpty()) {
                 boolean firstValue = true;
@@ -157,15 +157,8 @@ public class BulkIngestKeyAggregatingReducer<K2,V2> extends AggregatingReducer<B
                  * DataWaveMetadata: Counts are aggregated as number of times fields appear. There really is no concept of dups here
                  *
                  */
-                if (TSDedupTables.contains(key.getTableName())) {
-                    useTSDedup = true;
-                }
-                if (noTSDedupTables.contains(key.getTableName())) {
-                    useTSDedup = false;
-                }
-
                 BulkIngestKey outKey = new BulkIngestKey(key.getTableName(), key.getKey());
-                if ((!usingCombiner) && useTSDedup) {
+                if ((!usingCombiner) && tableConfig.useTSDedup()) {
                     /**
                      * Congratulations you have selected to use timestamp deduping
                      *
