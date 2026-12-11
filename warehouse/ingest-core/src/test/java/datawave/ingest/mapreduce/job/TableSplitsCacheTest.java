@@ -3,14 +3,18 @@ package datawave.ingest.mapreduce.job;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.StringReader;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -461,6 +465,54 @@ public class TableSplitsCacheTest {
         assertEquals(1, splitsCache.getSplitsAndLocationByTable("shard1").size());
         assertEquals(0, splitsCache.getSplitsAndLocationByTable("someOtherTable").size());
 
+    }
+
+    @Test
+    public void testCurrentSplitsPerTableUsesTableNames() {
+        setSplitsCacheDir();
+        TableSplitsCache splitsCache = TableSplitsCache.getCurrentCache(createJobConf());
+
+        Map<String,Integer> splitCounts = splitsCache.getCurrentSplitsPerTable();
+
+        assertEquals(5, splitCounts.get("shard"));
+        assertEquals(1, splitCounts.get("shard1"));
+        assertFalse(splitCounts.containsKey("1")); // no tableIds
+    }
+
+    @Test
+    public void testHeaderReadClearsStaleTableIds() throws IOException {
+        TableSplitsCache splitsCache = TableSplitsCache.getCurrentCache(createJobConf());
+        String encodedSplit = Base64.encodeBase64String("split".getBytes(StandardCharsets.UTF_8));
+
+        StringBuilder fileContent = new StringBuilder();
+        fileContent.append("tableIds:oldTable=0,newTable=1,\n");
+        fileContent.append("0\t").append(encodedSplit).append("\n");
+
+        splitsCache.readCache(new BufferedReader(new StringReader(fileContent.toString())));
+        assertEquals(0, splitsCache.getTableCacheId("oldTable"));
+
+        fileContent = new StringBuilder();
+        fileContent.append("tableIds:newTable=0,\n");
+
+        splitsCache.readCache(new BufferedReader(new StringReader(fileContent.toString())));
+        assertNull(splitsCache.getTableCacheId("oldTable"));
+        assertEquals(0, splitsCache.getTableCacheId("newTable"));
+    }
+
+    @Test
+    public void testSplitDeviationUsesTableNames() throws IOException {
+        setSplitsCacheDir();
+        configuration.put(TableSplitsCache.MAX_SPLIT_DECREASE, "0");
+        TableSplitsCache splitsCache = TableSplitsCache.getCurrentCache(createJobConf());
+
+        Map<String,Integer> splitCounts = Map.of("shard", 5, "shard1", 1);
+        Map<String,Integer> reducedCounts = Map.of("shard", 0, "shard1", 1);
+        // Table names are shuffled and shard went up by 1 split which should be good
+        Map<String,Integer> shuffledTableCounts = Map.of("oldshard", 1, "newshard", 20, "shard", 6, "shard2", 2);
+
+        assertFalse(splitsCache.exceedsMaxSplitsDeviation(splitCounts, splitCounts)); // no change
+        assertTrue(splitsCache.exceedsMaxSplitsDeviation(reducedCounts, splitCounts)); // reduced splits
+        assertFalse(splitsCache.exceedsMaxSplitsDeviation(shuffledTableCounts, splitCounts)); // no reduction and table names shuffled
     }
 
     @Disabled
