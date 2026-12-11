@@ -21,9 +21,7 @@ class SingleTermFactoryTest extends BaseQueryMetadataFactoryTest {
 
     @Override
     protected QueryMetadataFactory getQueryMetadataFactory() {
-        SingleTermFactory metadataFactory = new SingleTermFactory(new EqTerm());
-        metadataFactory.setFieldMetadata(fields);
-        return metadataFactory;
+        return new SingleTermFactory(new EqTerm(), fields);
     }
 
     @Test
@@ -50,8 +48,8 @@ class SingleTermFactoryTest extends BaseQueryMetadataFactoryTest {
      */
     @Test
     void testNegatedTermRejectedAtConstruction() {
-        assertThrows(IllegalStateException.class, () -> new SingleTermFactory(new NeTerm()));
-        assertThrows(IllegalStateException.class, () -> new SingleTermFactory(new IsNullTerm()));
+        assertThrows(IllegalStateException.class, () -> new SingleTermFactory(new NeTerm(), fields));
+        assertThrows(IllegalStateException.class, () -> new SingleTermFactory(new IsNullTerm(), fields));
     }
 
     /**
@@ -65,8 +63,7 @@ class SingleTermFactoryTest extends BaseQueryMetadataFactoryTest {
         field.setNormalizers(List.of(new LcNoDiacriticsType()));
         fields.add(field);
 
-        SingleTermFactory factory = new SingleTermFactory(new IsNotNullTerm());
-        factory.setFieldMetadata(fields);
+        SingleTermFactory factory = new SingleTermFactory(new IsNotNullTerm(), fields);
 
         List<QueryMetadata> results = factory.getQueries();
         assertEquals(1, results.size(), "isNotNull does not name a value, so three values still give one query");
@@ -148,9 +145,13 @@ class SingleTermFactoryTest extends BaseQueryMetadataFactoryTest {
     }
 
     @Test
+    void testNullFieldMetadataRejectedAtConstruction() {
+        assertThrows(NullPointerException.class, () -> new SingleTermFactory(new EqTerm(), null));
+    }
+
+    @Test
     void testEmptyFieldListProducesNoQueries() {
-        SingleTermFactory factory = new SingleTermFactory(new EqTerm());
-        factory.setFieldMetadata(List.of());
+        SingleTermFactory factory = new SingleTermFactory(new EqTerm(), List.of());
         assertTrue(factory.getQueries().isEmpty());
     }
 }

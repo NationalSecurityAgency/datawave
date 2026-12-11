@@ -2,6 +2,7 @@ package datawave.test.framework.generators.query;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import datawave.test.framework.FieldMetadata;
 import datawave.test.framework.generators.query.term.QueryTerm;
@@ -13,17 +14,14 @@ import datawave.test.framework.generators.query.term.QueryTerm;
 public class SingleTermFactory implements QueryMetadataFactory {
 
     private final QueryTerm term;
-    private List<FieldMetadata> fieldMetadata;
+    private final List<FieldMetadata> fieldMetadata;
 
-    public SingleTermFactory(QueryTerm term) {
+    public SingleTermFactory(QueryTerm term, List<FieldMetadata> fieldMetadata) {
         this.term = term;
         if (term.isNegated()) {
             throw new IllegalStateException("Negated single terms are not supported");
         }
-    }
-
-    public void setFieldMetadata(List<FieldMetadata> fieldMetadata) {
-        this.fieldMetadata = fieldMetadata;
+        this.fieldMetadata = Objects.requireNonNull(fieldMetadata, "fieldMetadata");
     }
 
     /**
