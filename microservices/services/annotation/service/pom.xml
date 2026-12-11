@@ -19,7 +19,7 @@
     </scm>
     <properties>
         <start-class>datawave.microservice.annotation.AnnotationService</start-class>
-        <version.accumulo>2.1.5</version.accumulo>
+        <version.accumulo>2.1.6</version.accumulo>
         <version.annotation-api>1.0.1</version.annotation-api>
         <version.annotation-messaging>1.0.1</version.annotation-messaging>
         <version.commons-io>2.18.0</version.commons-io>
