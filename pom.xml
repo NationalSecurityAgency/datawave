@@ -39,14 +39,14 @@
         <!-- build.env and env should get overridden if any other read-properties profile is specified (e.g. comnpose)compose -->
         <build.env>dev</build.env>
         <container.registry>ghcr.io</container.registry>
-        <datawave.build.jdk.version.range>[11,12)</datawave.build.jdk.version.range>
+        <datawave.build.jdk.version.range>[17,18)</datawave.build.jdk.version.range>
         <env>dev</env>
         <!-- Integration-test fork settings. Default to the surefire values so a module only has to set
              the surefire property to move both plugins; override these to split unit and integration tests. -->
         <failsafe.maxMemory>${surefire.maxMemory}</failsafe.maxMemory>
         <failsafe.reuseForks>${surefire.reuseForks}</failsafe.reuseForks>
         <image.prefix>datawave/</image.prefix>
-        <maven.compiler.release>11</maven.compiler.release>
+        <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <registry.namespace>nationalsecurityagency/</registry.namespace>
         <skipITs>${skipTests}</skipITs>
@@ -110,11 +110,11 @@
         <version.httpcomponents-httpclient>4.5.13</version.httpcomponents-httpclient>
         <version.httpcomponents-httpcore>4.4.8</version.httpcomponents-httpcore>
         <version.in-memory-accumulo>4.0.6</version.in-memory-accumulo>
-        <version.infinispan>9.4.21.Final</version.infinispan>
+        <version.infinispan>14.0.35.Final</version.infinispan>
         <version.jackson>2.12.7</version.jackson>
         <version.jackson-mapper-asl>1.9.13</version.jackson-mapper-asl>
         <version.jakarta>2.3.3</version.jakarta>
-        <version.javassist>3.24.0-GA</version.javassist>
+        <version.javassist>3.28.0-GA</version.javassist>
         <version.javastatsd>3.1.0</version.javastatsd>
         <version.javax-annotation>1.3.2</version.javax-annotation>
         <version.javax-validation>2.0.1.Final</version.javax-validation>
@@ -2134,6 +2134,12 @@
     </build>
     <profiles>
         <profile>
+            <id>java11</id>
+            <properties>
+                <datawave.build.jdk.version.range>[11,12)</datawave.build.jdk.version.range>
+            </properties>
+        </profile>
+        <profile>
             <id>java17</id>
             <properties>
                 <datawave.build.jdk.version.range>[17,18)</datawave.build.jdk.version.range>
@@ -2300,8 +2306,8 @@
                                     <quiet>true</quiet>
                                     <javaApiLinks>
                                         <property>
-                                            <name>api_11.0</name>
-                                            <value>https://docs.oracle.com/en/java/javase/11/docs/api/</value>
+                                            <name>api_17.0</name>
+                                            <value>https://docs.oracle.com/en/java/javase/17/docs/api/</value>
                                         </property>
                                     </javaApiLinks>
                                 </configuration>

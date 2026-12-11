@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 import org.apache.accumulo.core.client.Accumulo;
 import org.apache.accumulo.core.client.AccumuloClient;
@@ -34,14 +35,16 @@ import org.apache.accumulo.core.security.Authorizations;
 import org.apache.hadoop.io.Text;
 import org.infinispan.commons.configuration.ConfiguredBy;
 import org.infinispan.commons.io.ByteBufferFactory;
-import org.infinispan.marshall.core.MarshalledEntry;
 import org.infinispan.persistence.spi.AdvancedLoadWriteStore;
 import org.infinispan.persistence.spi.InitializationContext;
+import org.infinispan.persistence.spi.MarshallableEntry;
 import org.infinispan.persistence.spi.PersistenceException;
+import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import datawave.scan.ScannerBuilder;
+import io.reactivex.rxjava3.core.Flowable;
 
 @ConfiguredBy(AccumuloCacheStoreConfiguration.class)
 public class AccumuloCacheStore<K extends Serializable,V> implements AdvancedLoadWriteStore<K,V> {
@@ -62,6 +65,11 @@ public class AccumuloCacheStore<K extends Serializable,V> implements AdvancedLoa
         List<String> auths = configuration.auths();
         if (auths != null && !auths.isEmpty())
             authorizations = new Authorizations(auths.toArray(new String[0]));
+    }
+
+    @Override
+    public MarshallableEntry<K,V> loadEntry(Object key) {
+        return null;
     }
 
     @Override
@@ -135,25 +143,33 @@ public class AccumuloCacheStore<K extends Serializable,V> implements AdvancedLoa
     }
 
     @Override
-    public void write(MarshalledEntry<? extends K,? extends V> entry) {
+    public void write(MarshallableEntry<? extends K,? extends V> entry) {
         log.trace("Adding value for {} to the accumulo cache for table {}.", entry.getKey(), tableName);
 
         org.infinispan.commons.io.ByteBuffer keyBytes = entry.getKeyBytes();
         org.infinispan.commons.io.ByteBuffer valueBytes = entry.getValueBytes();
         org.infinispan.commons.io.ByteBuffer metadataBytes = entry.getMetadataBytes();
+        org.infinispan.commons.io.ByteBuffer internalMetadataBytes = entry.getInternalMetadataBytes();
         int metadataLength = metadataBytes == null ? 0 : metadataBytes.getLength();
-        int len = 4 + 4 + valueBytes.getLength() + metadataLength;
+        int internalMetadataLength = internalMetadataBytes == null ? 0 : internalMetadataBytes.getLength();
+
+        // len is 3 ints, 1 long, and then the bytes
+        int len = 4 + 4 + 4 + 8 + valueBytes.getLength() + metadataLength + internalMetadataLength;
 
         ByteBuffer buffer = ByteBuffer.allocate(len);
         buffer.putInt(valueBytes.getLength());
         buffer.putInt(metadataLength);
+        buffer.putInt(internalMetadataLength);
+        buffer.putLong(entry.lastUsed());
         buffer.put(valueBytes.getBuf(), valueBytes.getOffset(), valueBytes.getLength());
         if (metadataBytes != null)
             buffer.put(metadataBytes.getBuf(), metadataBytes.getOffset(), metadataBytes.getLength());
+        if (internalMetadataBytes != null)
+            buffer.put(internalMetadataBytes.getBuf(), internalMetadataBytes.getOffset(), internalMetadataBytes.getLength());
         buffer.flip();
 
         Mutation m = new Mutation(keyBytes.getBuf(), keyBytes.getOffset(), keyBytes.getLength());
-        m.put("", "", entry.getMetadata().created(), new Value(buffer));
+        m.put("", "", entry.created(), new Value(buffer));
         try {
             batchWriter.addMutation(m);
             batchWriter.flush();
@@ -180,7 +196,7 @@ public class AccumuloCacheStore<K extends Serializable,V> implements AdvancedLoa
     public boolean delete(Object key) {
         log.trace("Deleting value for {} from the Accumulo cache for table {}.", key, tableName);
         try {
-            byte[] keyBytes = ctx.getMarshaller().objectToByteBuffer(key);
+            byte[] keyBytes = ctx.getPersistenceMarshaller().objectToByteBuffer(key);
             Mutation m = new Mutation(keyBytes);
             m.putDelete("", "");
             try {
@@ -199,14 +215,39 @@ public class AccumuloCacheStore<K extends Serializable,V> implements AdvancedLoa
     }
 
     @Override
-    public MarshalledEntry<K,V> load(Object key) {
-        return _load(key, true, true);
+    public Publisher<MarshallableEntry<K,V>> entryPublisher(Predicate<? super K> filter, boolean fetchValue, boolean fetchMetadata) {
+        return Flowable.defer(() -> {
+            Scanner scanner = ScannerBuilder.create(accumuloClient).setTableName(tableName).setAuthorizations(authorizations).build();
+            scanner.setRange(new Range());
+            Iterator<Map.Entry<Key,Value>> backendIterator = scanner.iterator();
+
+            return Flowable.generate(emitter -> {
+                while (backendIterator.hasNext()) {
+                    Map.Entry<Key,Value> record = backendIterator.next();
+
+                    Text row = record.getKey().getRow();
+                    Object key = ctx.getPersistenceMarshaller().objectFromByteBuffer(row.getBytes(), 0, row.getLength());
+
+                    // Apply key filter if provided
+                    if (filter != null && !filter.test((K) key)) {
+                        continue;
+                    }
+
+                    MarshallableEntry<K,V> entry = _load(key, fetchValue, fetchMetadata);
+
+                    emitter.onNext(entry);
+                    return; // Emit one item per request to respect downstream backpressure
+                }
+                scanner.close();
+                emitter.onComplete();
+            });
+        });
     }
 
-    public MarshalledEntry<K,V> _load(Object key, boolean loadValue, boolean loadMetadata) {
+    public MarshallableEntry<K,V> _load(Object key, boolean loadValue, boolean loadMetadata) {
         Scanner scanner = ScannerBuilder.create(accumuloClient).setTableName(tableName).setAuthorizations(authorizations).build();
         try {
-            byte[] keyBytes = ctx.getMarshaller().objectToByteBuffer(key);
+            byte[] keyBytes = ctx.getPersistenceMarshaller().objectToByteBuffer(key);
             scanner.setRange(new Range(new Text(keyBytes)));
         } catch (IOException e) {
             throw new PersistenceException("Unable to serialize key " + key, e);
@@ -220,25 +261,30 @@ public class AccumuloCacheStore<K extends Serializable,V> implements AdvancedLoa
         return decodeEntry(entry, key, loadValue, loadMetadata);
     }
 
-    private MarshalledEntry<K,V> decodeEntry(Map.Entry<Key,Value> entry, Object key, boolean loadValue, boolean loadMetadata) {
+    private MarshallableEntry<K,V> decodeEntry(Map.Entry<Key,Value> entry, Object key, boolean loadValue, boolean loadMetadata) {
         if (entry != null) {
             ByteBufferFactory bbFactory = ctx.getByteBufferFactory();
             ByteBuffer buffer = ByteBuffer.wrap(entry.getValue().get(), 0, entry.getValue().getSize());
             int valueSize = buffer.getInt();
             int metadataSize = buffer.getInt();
+            int internalMetadataSize = buffer.getInt();
+            long lastUsed = buffer.getLong();
             org.infinispan.commons.io.ByteBuffer valueBytes = null;
             if (loadValue) {
                 valueBytes = bbFactory.newByteBuffer(entry.getValue().get(), buffer.position(), valueSize);
             }
             org.infinispan.commons.io.ByteBuffer metadataBytes = null;
-            if (metadataSize > 0 && loadMetadata) {
-                // Skip over value if we didn't read it in.
-                if (!loadValue)
-                    buffer.position(buffer.position() + valueSize);
-                metadataBytes = bbFactory.newByteBuffer(entry.getValue().get(), buffer.position() + valueSize, metadataSize);
+            org.infinispan.commons.io.ByteBuffer internalMetadataBytes = null;
+            if ((metadataSize > 0 || internalMetadataSize > 0) && loadMetadata) {
+                if (metadataSize > 0)
+                    metadataBytes = bbFactory.newByteBuffer(entry.getValue().get(), buffer.position() + valueSize, metadataSize);
+                if (internalMetadataSize > 0) {
+                    internalMetadataBytes = bbFactory.newByteBuffer(entry.getValue().get(), buffer.position() + valueSize + metadataSize, internalMetadataSize);
+                }
             }
+            long created = entry.getKey().getTimestamp();
             // noinspection unchecked
-            return ctx.getMarshalledEntryFactory().newMarshalledEntry(key, valueBytes, metadataBytes);
+            return ctx.<K,V> getMarshallableEntryFactory().create(key, valueBytes, metadataBytes, internalMetadataBytes, created, lastUsed);
         } else {
             return null;
         }

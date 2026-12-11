@@ -45,7 +45,7 @@ public class AccumuloCacheStoreConfiguration extends AbstractStoreConfiguration 
     private Attribute<Integer> ageoffPriority;
 
     public AccumuloCacheStoreConfiguration(AttributeSet attributes, AsyncStoreConfiguration async) {
-        super(attributes, async, null);
+        super(attributes, async);
         instanceName = attributes.attribute(INSTANCE_NAME);
         zookeepers = attributes.attribute(ZOOKEEPERS);
         username = attributes.attribute(USERNAME);
