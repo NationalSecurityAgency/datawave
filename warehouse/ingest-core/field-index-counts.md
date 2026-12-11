@@ -4,7 +4,7 @@
 
 ## Running the job
 
-Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. The job writes counts with empty column visibility. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read/write access to the results table. Map workers need access to Accumulo metadata and read access to the warehouse RFiles.
+Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. The job writes counts with empty column visibility. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read/write access to the results table. Map workers read Accumulo metadata with the ingest account and open RFiles and age-off rule files with the Hadoop credentials supplied by the cluster. On secure installations that need delegation tokens for additional HDFS nameservices, list their URIs in the standard Hadoop setting `mapreduce.job.hdfs-servers`.
 
 From a deployed ingest installation with its job cache loaded, run the launcher with the source table, field name, result table and reducer count. The launcher gets `WAREHOUSE_INSTANCE_NAME`, `WAREHOUSE_ZOOKEEPERS`, `USERNAME`, and `PASSWORD` from the ingest environment. For example, this service-account crontab entry runs daily at 02:00 UTC on a host supporting `CRON_TZ`:
 

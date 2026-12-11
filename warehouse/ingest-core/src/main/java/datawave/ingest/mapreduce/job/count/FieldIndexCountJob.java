@@ -11,17 +11,14 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.Set;
 
 import org.apache.accumulo.core.client.Accumulo;
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.client.ConditionalWriter;
 import org.apache.accumulo.core.client.Scanner;
-import org.apache.accumulo.core.conf.Property;
 import org.apache.accumulo.core.data.Condition;
 import org.apache.accumulo.core.data.ConditionalMutation;
 import org.apache.accumulo.core.data.Key;
@@ -44,9 +41,7 @@ import org.apache.hadoop.mapreduce.Job;
 import org.apache.hadoop.mapreduce.JobContext;
 import org.apache.hadoop.mapreduce.MRJobConfig;
 import org.apache.hadoop.mapreduce.lib.input.NLineInputFormat;
-import org.apache.hadoop.mapreduce.security.TokenCache;
 import org.apache.hadoop.security.UserGroupInformation;
-import org.apache.hadoop.util.StringUtils;
 import org.apache.hadoop.util.Tool;
 import org.apache.hadoop.util.ToolRunner;
 import org.apache.log4j.Logger;
@@ -125,10 +120,9 @@ public class FieldIndexCountJob extends Configured implements Tool {
             row += "\0range\0" + shardDates[0] + "\0" + shardDates[1];
             job.setJobName(job.getJobName() + " shards " + shardDates[0] + "-" + shardDates[1]);
         }
-        Set<Path> inputPaths = new HashSet<>();
         Map<String,String> policies = Map.of();
         if (comparison != null) {
-            policies = AgeOffComparison.configure(job.getConfiguration(), comparison[0], comparison[1], comparison[2], inputPaths);
+            policies = AgeOffComparison.configure(job.getConfiguration(), comparison[0], comparison[1], comparison[2]);
             String comparisonId = DigestUtils.sha256Hex(FieldIndexCountMapper.JSON.writeValueAsBytes(policies));
             row += "\0ageoff\0" + comparisonId;
             job.setJobName(job.getJobName() + " ageoff " + comparisonId);
@@ -178,12 +172,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             conf.set(TableScanIterators.TABLE_NAME, source);
             conf.setBoolean(FieldIndexCountMapper.FALLBACK, cli.hasOption("accumulo-fallback"));
             Map<String,String> effective = client.tableOperations().getConfiguration(source);
-            TableScanIterators.configure(job, effective, inputPaths, conf.getLong(AgeOffComparison.AS_OF, started.toEpochMilli()));
-            // Workers discover RFiles after submission. Acquire delegation tokens for the configured Accumulo volumes up front.
-            for (String volume : StringUtils.getTrimmedStrings(effective.get(Property.INSTANCE_VOLUMES.getKey()))) {
-                inputPaths.add(new Path(volume));
-            }
-            TokenCache.obtainTokensForNamenodes(job.getCredentials(), inputPaths.toArray(new Path[0]), conf);
+            TableScanIterators.configure(job, effective, conf.getLong(AgeOffComparison.AS_OF, started.toEpochMilli()));
             configureClient(job, properties);
             FieldIndexCountOutputFormat.configure(job, counts, row, policies);
             return job.waitForCompletion(true) ? 0 : 1;

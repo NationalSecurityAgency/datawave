@@ -36,17 +36,17 @@ class AgeOffComparison {
     private final ConfigurableAgeOffFilter oldFilter;
     private final ConfigurableAgeOffFilter newFilter;
 
-    static Map<String,String> configure(Configuration conf, String oldFile, String newFile, String instant, Set<Path> policyPaths) throws IOException {
+    static Map<String,String> configure(Configuration conf, String oldFile, String newFile, String instant) throws IOException {
         long asOf = Instant.parse(instant).toEpochMilli();
         conf.setLong(AS_OF, asOf);
         Map<String,String> metadata = new TreeMap<>();
         metadata.put("asOf", Instant.ofEpochMilli(asOf).toString());
-        metadata.put("old", configurePolicy(conf, "old", oldFile, policyPaths));
-        metadata.put("new", configurePolicy(conf, "new", newFile, policyPaths));
+        metadata.put("old", configurePolicy(conf, "old", oldFile));
+        metadata.put("new", configurePolicy(conf, "new", newFile));
         return metadata;
     }
 
-    private static String configurePolicy(Configuration conf, String side, String file, Set<Path> policyPaths) throws IOException {
+    private static String configurePolicy(Configuration conf, String side, String file) throws IOException {
         Map<String,String> options = new TreeMap<>();
         if (!file.equals("off")) {
             Properties properties = new Properties();
@@ -66,7 +66,6 @@ class AgeOffComparison {
             if (xml != null) {
                 Path path = new Path(xml);
                 path = path.getFileSystem(conf).makeQualified(path);
-                policyPaths.add(path);
                 options.put(AgeOffConfigParams.FILTER_CONFIG, path.toString());
             }
         }

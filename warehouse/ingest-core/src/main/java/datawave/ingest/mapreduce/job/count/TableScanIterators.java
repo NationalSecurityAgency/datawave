@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.apache.accumulo.core.client.Scanner;
 import org.apache.accumulo.core.clientImpl.ClientServiceEnvironmentImpl;
@@ -34,7 +33,7 @@ final class TableScanIterators {
     static final String TABLE_ID = FieldIndexCountMapper.PREFIX + "tableId";
     static final String TABLE_NAME = FieldIndexCountMapper.PREFIX + "tableName";
 
-    static void configure(Job job, Map<String,String> effective, Set<Path> policyPaths, long scanStart) throws IOException {
+    static void configure(Job job, Map<String,String> effective, long scanStart) throws IOException {
         Map<String,String> properties = new HashMap<>();
         effective.forEach((key, value) -> {
             if (key.startsWith(Property.TABLE_PREFIX.getKey())) {
@@ -54,7 +53,6 @@ final class TableScanIterators {
                     Path path = new Path(xml);
                     path = path.getFileSystem(job.getConfiguration()).makeQualified(path);
                     properties.put(prefix + AgeOffConfigParams.FILTER_CONFIG, path.toString());
-                    policyPaths.add(path);
                 }
             }
         }
