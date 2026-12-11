@@ -1,6 +1,8 @@
 package datawave.ingest.data.config.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.HashMap;
@@ -71,6 +73,56 @@ public class FieldNameAliaserNormalizerTest {
         normalizedFieldName = fnan.normalizeAndAlias(testFieldName);
 
         assertEquals("BAR_3", normalizedFieldName);
+    }
+
+    @Test
+    public void testCanonicalNameReturnsSameInstance() {
+        FieldNameAliaserNormalizer fnan = new FieldNameAliaserNormalizer();
+        fnan.setup(TypeRegistry.getType("test"), conf);
+
+        for (String name : new String[] {"HELLO_WORLD", "FIELD.GROUP_0", "ABC123", "_", ""}) {
+            assertSame(name, fnan.canonicalizeFieldName(name, FieldNameAliaserNormalizer.FIELD.NAME), name);
+            assertSame(name, fnan.normalizeAndAlias(name), name);
+        }
+    }
+
+    @Test
+    public void testNonCanonicalCharacters() {
+        FieldNameAliaserNormalizer fnan = new FieldNameAliaserNormalizer();
+        fnan.setup(TypeRegistry.getType("test"), conf);
+
+        // first offending character at the start, middle and end of the name
+        assertEquals("HELLO_WORLD", fnan.normalizeAndAlias("hello-world"));
+        assertEquals("HELLO_WORLD", fnan.normalizeAndAlias("HELLO-world"));
+        assertEquals("HELLO_WORLD_", fnan.normalizeAndAlias("HELLO_WORLD$"));
+        assertEquals("_TIMESTAMP", fnan.normalizeAndAlias("@timestamp"));
+        assertEquals("CAF_", fnan.normalizeAndAlias("CAF\u00C9"));
+        assertEquals("A_B", fnan.normalizeAndAlias("A B"));
+        assertNull(fnan.canonicalizeFieldName(null, FieldNameAliaserNormalizer.FIELD.NAME));
+    }
+
+    @Test
+    public void testWildcardHandlingByType() {
+        FieldNameAliaserNormalizer fnan = new FieldNameAliaserNormalizer();
+
+        assertEquals("FOO_", fnan.canonicalizeFieldName("FOO*", FieldNameAliaserNormalizer.FIELD.NAME));
+        assertEquals("FOO(.*)", fnan.canonicalizeFieldName("FOO*", FieldNameAliaserNormalizer.FIELD.PATTERN));
+        assertEquals("FOO(.*)", fnan.canonicalizeFieldName("foo*", FieldNameAliaserNormalizer.FIELD.PATTERN));
+        assertEquals("BAR_*", fnan.canonicalizeFieldName("BAR_*", FieldNameAliaserNormalizer.FIELD.PATTERN_ALIAS));
+        assertEquals("BAR_*", fnan.canonicalizeFieldName("bar_*", FieldNameAliaserNormalizer.FIELD.PATTERN_ALIAS));
+    }
+
+    @Test
+    public void testPatternAlias() {
+        conf.set("test.data.category.field.aliases", "FOO*:BAR_*,EXACT:RENAMED");
+
+        FieldNameAliaserNormalizer fnan = new FieldNameAliaserNormalizer();
+        fnan.setup(TypeRegistry.getType("test"), conf);
+
+        assertEquals("BAR_XYZ", fnan.normalizeAndAlias("FOOXYZ"));
+        assertEquals("BAR_XYZ", fnan.normalizeAndAlias("fooxyz"));
+        assertEquals("RENAMED", fnan.normalizeAndAlias("EXACT"));
+        assertEquals("RENAMED", fnan.normalizeAndAlias("exact"));
     }
 
 }

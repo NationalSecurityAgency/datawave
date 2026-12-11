@@ -156,9 +156,24 @@ public class FieldNameAliaserNormalizer {
     protected String canonicalizeFieldName(String fieldName, FIELD type) {
         if (fieldName == null)
             return null;
+
+        // Guard: names arriving here are may be canonical (upstream helpers upper-case them), so scan for the first character that would be
+        // rewritten and return the original instance when there is none. This avoids the buffer allocation and toString() copy, and keeps the String's
+        // cached hash for the alias lookup and identity for the equals() check in the caller. Any '*' falls through to the full loop, which handles it per
+        // type.
+        final int length = fieldName.length();
+        int start = 0;
+        while (start < length && isCanonicalChar(fieldName.charAt(start))) {
+            start++;
+        }
+        if (start == length) {
+            return fieldName;
+        }
+
         // now ensure the name is normalized appropriately
-        StringBuilder builder = new StringBuilder(fieldName.length());
-        for (int i = 0; i < fieldName.length(); i++) {
+        StringBuilder builder = new StringBuilder(length + 4);
+        builder.append(fieldName, 0, start);
+        for (int i = start; i < length; i++) {
             char c = fieldName.charAt(i);
             if (c >= 'A' && c <= 'Z') {
                 // noop
@@ -181,6 +196,14 @@ public class FieldNameAliaserNormalizer {
         }
 
         return builder.toString();
+    }
+
+    /**
+     * Characters that {@link #canonicalizeFieldName(String, FIELD)} leaves unchanged for every {@link FIELD} type. Note that '_' is included: the full loop
+     * routes it through the replacement branch, but it is replaced with itself.
+     */
+    private static boolean isCanonicalChar(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
     }
 
 }
