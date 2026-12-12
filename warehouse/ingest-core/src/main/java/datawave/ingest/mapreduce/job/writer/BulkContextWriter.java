@@ -18,6 +18,13 @@ import datawave.ingest.mapreduce.job.BulkIngestKey;
  */
 public class BulkContextWriter extends AbstractContextWriter<BulkIngestKey,Value> {
 
+    public BulkContextWriter() {
+        // Subclasses may override flush(Multimap, ...) to transform or filter the output.
+        if (getClass() == BulkContextWriter.class) {
+            setSingleEntryFlusher(TaskInputOutputContext::write);
+        }
+    }
+
     @Override
     protected void flush(Multimap<BulkIngestKey,Value> entries, TaskInputOutputContext<?,?,BulkIngestKey,Value> context)
                     throws IOException, InterruptedException {

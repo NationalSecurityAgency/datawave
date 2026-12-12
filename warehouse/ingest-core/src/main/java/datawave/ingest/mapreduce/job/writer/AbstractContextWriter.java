@@ -43,10 +43,27 @@ public abstract class AbstractContextWriter<OK,OV> extends StatsDHelper implemen
     // the cache
     private Multimap<BulkIngestKey,Value> cache = ArrayListMultimap.create();
 
+    // The inline combiner commits after each pair. Writers that can flush a single pair directly
+    // can stage it here until commit, without constructing a multimap for every output key.
+    @FunctionalInterface
+    interface SingleEntryFlusher<OK,OV> {
+        void flush(TaskInputOutputContext<?,?,OK,OV> context, BulkIngestKey key, Value value) throws IOException, InterruptedException;
+    }
+
+    private SingleEntryFlusher<OK,OV> singleEntryFlusher;
+    private BulkIngestKey pendingKey;
+    private Value pendingValue;
+
     // the maximum size of the cache. When the cache reaches this size, it will automatically be flushed
     private int maxSize = 2500;
 
     private ConstraintChecker constraintChecker;
+
+    final void setSingleEntryFlusher(SingleEntryFlusher<OK,OV> flusher) {
+        // A new delegate may need the ordinary multimap path even for a previously staged pair.
+        movePendingToCache();
+        singleEntryFlusher = flusher;
+    }
 
     /**
      * Initialize this context writer.
@@ -83,14 +100,32 @@ public abstract class AbstractContextWriter<OK,OV> extends StatsDHelper implemen
             constraintChecker.check(key.getTableName(), key.getKey().getColumnVisibilityData().getBackingArray());
         }
 
-        cache.put(key, value);
+        if (singleEntryFlusher != null && key != null && pendingKey == null && cache.isEmpty()) {
+            pendingKey = key;
+            pendingValue = value;
+        } else {
+            movePendingToCache();
+            cache.put(key, value);
+        }
         this.count++;
         if (counters != null) {
             counters.incrementCounter(key);
         }
-        if (cache.size() > this.maxSize) {
+        if ((pendingKey == null ? cache.size() : 1) > this.maxSize) {
             commit(context);
         }
+    }
+
+    private void movePendingToCache() {
+        if (pendingKey != null) {
+            cache.put(pendingKey, pendingValue);
+            clearPending();
+        }
+    }
+
+    private void clearPending() {
+        pendingKey = null;
+        pendingValue = null;
     }
 
     /**
@@ -104,6 +139,7 @@ public abstract class AbstractContextWriter<OK,OV> extends StatsDHelper implemen
             }
         }
 
+        movePendingToCache();
         cache.putAll(entries);
         this.count += entries.size();
         if (counters != null) {
@@ -122,6 +158,17 @@ public abstract class AbstractContextWriter<OK,OV> extends StatsDHelper implemen
      */
     @Override
     public void commit(TaskInputOutputContext<?,?,OK,OV> context) throws IOException, InterruptedException {
+        if (singleEntryFlusher != null) {
+            if (pendingKey != null) {
+                singleEntryFlusher.flush(context, pendingKey, pendingValue);
+                // A failed flush must leave the pair available for retry or rollback.
+                clearPending();
+                return;
+            }
+            if (cache.isEmpty()) {
+                return;
+            }
+        }
         flush(cache, context);
         // cache.clear() can be fairly expensive, so let's let garbage collection do that
         cache = ArrayListMultimap.create();
@@ -132,6 +179,7 @@ public abstract class AbstractContextWriter<OK,OV> extends StatsDHelper implemen
      */
     @Override
     public void rollback() throws IOException, InterruptedException {
+        movePendingToCache();
         count -= cache.size();
         if (counters != null) {
             for (Map.Entry<BulkIngestKey,Collection<Value>> entry : cache.asMap().entrySet()) {

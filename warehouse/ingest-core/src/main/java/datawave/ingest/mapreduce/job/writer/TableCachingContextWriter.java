@@ -3,6 +3,7 @@ package datawave.ingest.mapreduce.job.writer;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +91,9 @@ public class TableCachingContextWriter extends AbstractContextWriter<BulkIngestK
         try {
             contextWriter = contextWriterClass.getDeclaredConstructor().newInstance();
             contextWriter.setup(conf, outputTableCounters);
+            // Only the standard bulk chain can bypass the multimap write without skipping custom writer behavior.
+            boolean standardBulkChain = getClass() == TableCachingContextWriter.class && contextWriter.getClass() == BulkContextWriter.class;
+            setSingleEntryFlusher(standardBulkChain ? this::flushSingle : null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Failed to initialized " + contextWriterClass + " from property " + CONTEXT_WRITER_CLASS, e);
@@ -103,6 +107,14 @@ public class TableCachingContextWriter extends AbstractContextWriter<BulkIngestK
     public void commit(TaskInputOutputContext<?,?,BulkIngestKey,Value> context) throws IOException, InterruptedException {
         super.commit(context);
         contextWriter.commit(context);
+    }
+
+    private void flushSingle(TaskInputOutputContext<?,?,BulkIngestKey,Value> context, BulkIngestKey key, Value value) throws IOException, InterruptedException {
+        if (tableCacheConf.containsKey(key.getTableName())) {
+            cache(key, Collections.singletonList(value), context);
+        } else {
+            contextWriter.write(key, value, context);
+        }
     }
 
     @Override
@@ -149,22 +161,21 @@ public class TableCachingContextWriter extends AbstractContextWriter<BulkIngestK
 
     private void cache(BulkIngestKey key, Collection<Value> values, TaskInputOutputContext<?,?,BulkIngestKey,Value> context)
                     throws IOException, InterruptedException {
-        List<Value> valueList = new ArrayList<>();
-        valueList.addAll(values);
-
         Multimap<BulkIngestKey,Value> entries = aggregatedCache.get(key.getTableName());
-        if (entries != null) {
-            valueList.addAll(entries.removeAll(key));
-        } else {
+        if (entries == null) {
             entries = HashMultimap.create();
             aggregatedCache.put(key.getTableName(), entries);
         }
 
-        // reduce the entries as needed
-        if (valueList.size() > 1) {
-            entries.putAll(key, reduceValues(key, valueList, context));
+        Collection<Value> previous = entries.removeAll(key);
+        if (previous.isEmpty() && values.size() == 1) {
+            entries.put(key, values.iterator().next());
         } else {
-            entries.putAll(key, valueList);
+            // Preserve the combiner's ordering of new values before previously cached values.
+            List<Value> valueList = new ArrayList<>(values.size() + previous.size());
+            valueList.addAll(values);
+            valueList.addAll(previous);
+            entries.putAll(key, reduceValues(key, valueList, context));
         }
 
         // now flush this tables cache if needed
