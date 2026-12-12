@@ -426,11 +426,11 @@ public class AnnotationDataAccess implements AnnotationReader, AnnotationWriter 
     }
 
     /**
-     * Writes a new annotation version that references an existing annotation id.
+     * Writes a new annotation version that references an annotation id.
      * <p>
-     * This implementation first verifies that {@code targetAnnotationId} exists for the document identified by the replacement annotation. It then injects an
-     * update reference into the replacement annotation and delegates to {@link #addAnnotation(Annotation)}. The original annotation remains stored; this method
-     * does not overwrite or delete it.
+     * This implementation logs a warning if {@code targetAnnotationId} does not exist for the document identified by the replacement annotation. It then
+     * injects an update reference into the replacement annotation and delegates to {@link #addAnnotation(Annotation)}. The original annotation remains stored;
+     * this method does not overwrite or delete it.
      *
      * @param targetAnnotationId
      *            the identifier for the existing annotation being updated
@@ -438,7 +438,7 @@ public class AnnotationDataAccess implements AnnotationReader, AnnotationWriter 
      *            the replacement annotation data to save as a new version
      * @return the saved update annotation, including generated annotation and segment ids
      * @throws AnnotationUpdateException
-     *             if the target annotation cannot be found or the update annotation cannot be saved
+     *             if the update annotation cannot be saved
      * @throws AnnotationWriteException
      *             if the delegated add operation fails validation, serialization, table access, or mutation writing
      */
@@ -450,8 +450,8 @@ public class AnnotationDataAccess implements AnnotationReader, AnnotationWriter 
 
         Optional<Annotation> targetAnnotation = getAnnotation(shard, datatype, uid, targetAnnotationId);
         if (targetAnnotation.isEmpty()) {
-            throw new AnnotationUpdateException("Unable to find annotation to update for document: " + shard + "/" + datatype + "/" + uid
-                            + " and annotation id: " + targetAnnotationId);
+            log.warn("Unable to find annotation to update for document: " + shard + "/" + datatype + "/" + uid + " with referenced annotation id: "
+                            + targetAnnotationId);
         }
 
         Annotation referenceAnnotation = AnnotationUtils.injectUpdateReference(annotation, targetAnnotationId);

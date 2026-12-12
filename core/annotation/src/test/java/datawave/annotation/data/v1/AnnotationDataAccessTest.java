@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -394,10 +393,10 @@ public class AnnotationDataAccessTest {
         assertTrue(updatedRetrieved.isPresent(), "Updated annotation should be retrievable");
     }
 
-    /** Test updating a non-existent annotation should throw exception */
+    /** Test updating a non-existent annotation saves the update reference. */
     @Test
     public void testUpdateAnnotationNotFound() {
-        String row = "20250406_456";
+        String row = "20250406_missing";
         String dataType = "news";
         String uidSeed = row + "_" + dataType;
         String documentUid = HashUID.builder().newId(uidSeed.getBytes(StandardCharsets.UTF_8)).toString();
@@ -407,12 +406,9 @@ public class AnnotationDataAccessTest {
 
         String nonExistentId = "nonexistent-id-12345";
 
-        try {
-            dao.updateAnnotation(nonExistentId, sourceAnnotation);
-            fail("Expected AnnotationUpdateException to be thrown");
-        } catch (datawave.annotation.data.AnnotationUpdateException e) {
-            assertTrue(e.getMessage().contains("Unable to find annotation to update"));
-        }
+        Annotation result = dao.updateAnnotation(nonExistentId, sourceAnnotation).orElseThrow();
+        Annotation retrieved = dao.getAnnotation(row, dataType, documentUid, result.getAnnotationId()).orElseThrow();
+        assertEquals(nonExistentId, retrieved.getMetadataOrThrow(datawave.annotation.util.v1.AnnotationUtils.UPDATE_REFERENCE));
     }
 
     /** Test deleting an annotation removes it from storage */
