@@ -170,11 +170,11 @@ public class TableSplitsCacheTest {
     public void setSplitsCacheDir() {
         URL url = TableSplitsCacheTest.class.getResource("/datawave/ingest/mapreduce/job/all-splits.txt");
         assertNotNull(url, "TableSplitsCacheTest#setup failed to load test cache directory.");
-        configuration.put(TableSplitsCache.SPLITS_CACHE_DIR, url.getPath().substring(0, url.getPath().lastIndexOf(Path.SEPARATOR)));
+        configuration.put(SplitsConstants.SPLITS_CACHE_DIR, url.getPath().substring(0, url.getPath().lastIndexOf(Path.SEPARATOR)));
     }
 
     public void setSplitsCacheDir(String splitsCacheDir) {
-        configuration.put(TableSplitsCache.SPLITS_CACHE_DIR, splitsCacheDir);
+        configuration.put(SplitsConstants.SPLITS_CACHE_DIR, splitsCacheDir);
     }
 
     @AfterEach
