@@ -6,6 +6,7 @@ import java.io.IOException;
 
 import org.apache.accumulo.core.data.Key;
 import org.apache.commons.lang.builder.ToStringBuilder;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.WritableComparable;
 import org.apache.hadoop.io.WritableComparator;
@@ -14,8 +15,9 @@ import org.apache.hadoop.io.WritableUtils;
 /**
  * Used during bulk ingest to convey the table name to the reducer and stores the key for sorting.
  * <p>
- * <strong>Note:</strong> For serialization and binary comparison, this class does not handle keys with the deleted flag set. This should not be a problem for
- * ingest of new data.
+ * The serialized form and the raw {@link Comparator} are those of the installed {@link BulkIngestKeyCodec}, which the job selects with
+ * {@value BulkIngestKeyCodec#LAYOUT_PROPERTY} and installs through {@link Comparator#setConf(Configuration)}. Every layout orders records exactly as
+ * {@link #compareTo(BulkIngestKey)} orders keys, including keys with the deleted flag set.
  */
 public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
 
@@ -61,44 +63,13 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
 
     @Override
     public void readFields(DataInput in) throws IOException {
-        tableName = new Text(readText(in));
-
-        byte[] row = readText(in);
-        byte[] cf = readText(in);
-        byte[] cq = readText(in);
-        byte[] cv = readText(in);
-
-        long ts = WritableUtils.readVLong(in);
-        // pass in copy=false to save double allocation of byte[]s
-        key = new Key(row, cf, cq, cv, ts, in.readBoolean(), false);
-
+        BulkIngestKeyCodec.current().read(this, in);
         buildHashCode();
-    }
-
-    /* Read in byte[] to save Text object creation */
-    private byte[] readText(DataInput in) throws IOException {
-        byte[] data = new byte[WritableUtils.readVInt(in)];
-        in.readFully(data, 0, data.length);
-        return data;
     }
 
     @Override
     public void write(DataOutput out) throws IOException {
-        writeText(out, tableName);
-        // reuse a text object for writing
-        Text t = new Text();
-        writeText(out, key.getRow(t));
-        writeText(out, key.getColumnFamily(t));
-        writeText(out, key.getColumnQualifier(t));
-        writeText(out, key.getColumnVisibility(t));
-
-        WritableUtils.writeVLong(out, key.getTimestamp());
-        out.writeBoolean(key.isDeleted());
-    }
-
-    private void writeText(DataOutput out, Text t) throws IOException {
-        WritableUtils.writeVInt(out, t.getLength());
-        out.write(t.getBytes(), 0, t.getLength());
+        BulkIngestKeyCodec.current().write(this, out);
     }
 
     @Override
@@ -143,60 +114,25 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
         return hashCode;
     }
 
-    /** A WritableComparator optimized for BulkIngestKey keys. */
+    /**
+     * The raw comparator for serialized {@link BulkIngestKey}s: delegates to the installed {@link BulkIngestKeyCodec}. {@link #setConf(Configuration)} installs
+     * the codec the job configuration selects; MapReduce calls it when it obtains the sort comparator, before any key is serialized or deserialized in the
+     * task.
+     */
     public static class Comparator extends WritableComparator {
         public Comparator() {
             super(BulkIngestKey.class);
         }
 
         @Override
+        public void setConf(Configuration conf) {
+            super.setConf(conf);
+            BulkIngestKeyCodec.configure(conf);
+        }
+
+        @Override
         public int compare(byte[] b1, int s1, int l1, byte[] b2, int s2, int l2) {
-
-            int o1 = s1;
-            int o2 = s2;
-            int[] startAndLen = {0, 0};
-            // 5 parts to read (all Text... vint gives size of Text):
-            // table name, row, col fam, col qual, col vis
-            for (int i = 0; i < 5; i++) {
-                startAndLen[0] = o1;
-                // get Text's length in bytes
-                int tl1 = readVInt(b1, startAndLen);
-                o1 += startAndLen[1];
-                startAndLen[0] = o2;
-                int tl2 = readVInt(b2, startAndLen);
-                o2 += startAndLen[1];
-
-                int result = compareBytes(b1, o1, tl1, b2, o2, tl2);
-                if (result != 0) {
-                    return result;
-                }
-                o1 += tl1;
-                o2 += tl2;
-            }
-
-            // get timestamps (vlong)
-            startAndLen[0] = o1;
-            long ts1 = readVLong(b1, startAndLen);
-            o1 += startAndLen[1];
-            startAndLen[0] = o2;
-            long ts2 = readVLong(b2, startAndLen);
-            o2 += startAndLen[1];
-
-            if (ts1 < ts2) {
-                return 1;
-            } else if (ts1 > ts2) {
-                return -1;
-            }
-
-            boolean deleted1 = readBoolean(b1, o1);
-            boolean deleted2 = readBoolean(b2, o2);
-            if (deleted1 != deleted2) {
-                // if deleted=true return -1 indicating a deleted key is 'less than' a non-deleted key, and that
-                // the deleted key must be sorted before the non-deleted key
-                return (deleted1 ? -1 : 1);
-            }
-
-            return 0;
+            return BulkIngestKeyCodec.current().compare(b1, s1, l1, b2, s2, l2);
         }
 
         public static boolean readBoolean(byte[] bytes, int start) {

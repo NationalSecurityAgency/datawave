@@ -38,6 +38,7 @@ import com.google.common.collect.Multimap;
 
 import datawave.ingest.data.config.ingest.AccumuloHelper;
 import datawave.ingest.mapreduce.job.BulkIngestKey;
+import datawave.ingest.mapreduce.job.BulkIngestKeyCodec;
 import datawave.ingest.mapreduce.job.DelegatingPartitioner;
 import datawave.ingest.mapreduce.job.IngestJob;
 import datawave.ingest.mapreduce.job.RFileInputFormat;
@@ -115,6 +116,8 @@ public class RepartitionerJob implements Tool {
         j.setInputFormatClass(RFileInputFormat.class);
         j.setMapperClass(BulkIngestKeyMapper.class);
         j.setMapOutputKeyClass(BulkIngestKey.class);
+        // fail at submission, not in a task, on a bad map output key layout
+        BulkIngestKeyCodec.validateAndPin(config);
         j.setMapOutputValueClass(Value.class);
 
         j.setNumReduceTasks(jobConfig.reducers);

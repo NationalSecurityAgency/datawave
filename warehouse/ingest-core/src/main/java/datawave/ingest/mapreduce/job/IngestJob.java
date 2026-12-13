@@ -891,6 +891,8 @@ public class IngestJob implements Tool {
         // Setup the Mapper
         job.setMapperClass(mapper);
         job.setSortComparatorClass(BulkIngestKey.Comparator.class);
+        // fail at submission, not in a task, on a bad map output key layout
+        log.info("BulkIngestKey layout: " + BulkIngestKeyCodec.validateAndPin(job.getConfiguration()));
 
         if (idFilterFsts != null) {
             job.getConfiguration().set(EventMapper.ID_FILTER_FSTS, idFilterFsts);

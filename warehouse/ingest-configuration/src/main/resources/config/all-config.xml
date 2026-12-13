@@ -78,4 +78,20 @@
         <value>LOADED=LOAD_DATE,ACTIVITY=EVENT_DATE</value>
 </property>
 
+<!-- Serialized layout of BulkIngestKey map output keys (map output, spills and shuffle only; nothing persists it).
+     header64 (default): table id + row/cf/cq lengths in one packed header; the smallest records and the cheapest write, with a
+         faster sort and merge than legacy.
+     memcmp: byte-comparable records; by far the fastest sort and merge, with write and read close to header64's (it escapes each
+         0x00 byte) and records a few bytes larger. In benchmarks of key handling alone it is faster than header64 overall, with or
+         without the dedupe combiner (useCombiner).
+     legacy: the format before table ids; a rollback, to be removed in a later release.
+     Table ids come from job.output.table.names. A table not listed there is written by name: still correct, but its keys are a few
+     bytes larger and compare more slowly, and the job logs a warning naming the table. The job validates the value at submission. -->
+<!--
+<property>
+    <name>ingest.bulk.key.layout</name>
+    <value>header64</value>
+</property>
+-->
+
 </configuration>

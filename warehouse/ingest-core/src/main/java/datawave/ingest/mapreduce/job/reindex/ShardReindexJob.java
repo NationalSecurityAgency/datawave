@@ -57,6 +57,7 @@ import com.beust.jcommander.Parameter;
 import datawave.ingest.data.config.ingest.AccumuloHelper;
 import datawave.ingest.mapreduce.EventMapper;
 import datawave.ingest.mapreduce.job.BulkIngestKey;
+import datawave.ingest.mapreduce.job.BulkIngestKeyCodec;
 import datawave.ingest.mapreduce.job.DelegatingPartitioner;
 import datawave.ingest.mapreduce.job.IngestJob;
 import datawave.ingest.mapreduce.job.MultiRFileOutputFormatter;
@@ -324,6 +325,8 @@ public class ShardReindexJob implements Tool {
         }
         // setup the mapper
         j.setMapOutputKeyClass(BulkIngestKey.class);
+        // fail at submission, not in a task, on a bad map output key layout
+        BulkIngestKeyCodec.validateAndPin(config);
         j.setMapOutputValueClass(Value.class);
         j.setMapperClass(ShardReindexMapper.class);
 
