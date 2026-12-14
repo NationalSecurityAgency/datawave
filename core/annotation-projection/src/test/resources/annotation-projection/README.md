@@ -1,57 +1,145 @@
-# Shared annotation projection test data
+# Annotation Projection Test Data
 
-Annotation projection selects values from annotation JSON and turns them into named DataWave fields for indexing and querying annotations and truthmarks. A projection profile identifies the values to select and how to name, format and group the resulting fields. Its DataWave policies specify the Types used for normalization and the event/index destinations that receive output.
+These resources in this directory provide annotation inputs and expected answers for tests that turn annotation content
+into Datawave fields. Warehouse ingest and annotation service tests can reuse these examples through this module's test
+JAR. The examples are synthetic and do not depend on a particular producer or model.
 
-This directory supplies examples and expected answers shared by warehouse ingest and annotation microservice tests. The examples are synthetic, so they exercise extraction and content-labeling shapes without depending on a particular producer, model or algorithm.
+## Background
 
-The tests and helper classes use the word **fixture** for the prepared test context. The files here are its data: inputs, configuration examples and expected answers. They do not run tests or implement the projection contract. See the [module overview](../../../../README.md) for ownership and reuse.
+The [Annotation Projection README](../../../../README.md) provides background on annotation projection and describes the
+process for transforming data in the Annotation format into Datawave fields, values and index entries. Start by reading
+that document if you have not already.
 
-## What the files represent
+## Extending the Simple example
 
-| Location | Purpose |
-| --- | --- |
-| `raw/extraction-*.json` | Authored single-region and multiple-region text extraction inputs, before event binding. |
-| `accepted/` | Four expected complete annotations: two extraction examples, a binary label and a multiclass label. |
-| `expected/*.json` | Five sets of expected logical fields, including literal normalized terms for consumer checks. |
-| `configuration/` | Profile and extension-codec examples, including three baseline profiles with fourteen distinct base-field policies and an invalid duplicate-key document. |
-| `raw/extension-*.json` | Native JSON and stored-string examples covering exact numbers, Booleans, mixed arrays and undeclared structures. |
-| `schema/` | Expected protobuf field inventory, an example containing every declared field, and optional-presence/default cases. |
-| `oracles/` | Independently authored hash, formatting and decoded-extension answers. An oracle is the expected result used to judge a test. |
-| `provenance.json` | Synthetic authorship and content hashes for the two raw extraction examples. |
+The [Annotation Projection README](../../../../README.md) presents an example of processing an annotation JSON file.
+This section expands that example.
 
-The `TEXT_EXTRACTION` profile selects extracted text and a content kind from `POINTS` regions. The single-region example uses `PRINTED_TEXT`; the multiple-region example uses `TEXT_IN_SCENE`. The `BINARY_LABEL` and `MULTICLASS_LABEL` profiles select a category, optional score, composed result and source fields. These are algorithmic content labels, unrelated to visibility or access control. The multiclass example has one selected category; it does not impose classifier-specific probability rules.
+Start with [accepted/binary-label.json](accepted/binary-label.json), which contains a label of `present` and a score of `0.75`. Find the profile
+for projecting this example in the `BINARY_LABEL` profile in [configuration/baseline-profiles.json](configuration/baseline-profiles.json),
+then read [expected/binary-label.json](expected/binary-label.json).
 
-“Raw” means the annotation has not yet been bound to a DataWave event. “Accepted” describes the expected state after preparation, including event identity, metadata and annotation/source/segment/value identities. Accepted examples are authored answers; their presence does not mean a preparation implementation produced them.
+The profile assigns the field names `BINARY_CATEGORY` and `BINARY_SCORE`. The expected full names include the same
+source, segment and value identifiers using Datawave grouping notation:
+`BINARY_CATEGORY.aSource.bAll.vLabel` and `BINARY_SCORE.aSource.bAll.vLabel`. Their values are `present` and `0.75`.
+Each expected entry also records the normalized term used by Datawave for indexing; the ingest tests check that
+conversion.
 
-For a value field named `BASE.A.B.V`, `BASE` is the configured field name, `A` is `source.analyticHash`, `B` is the segment's `segmentHash`, and `V` is the value's `valueHash`. Source-label fields use the same source hash with a synthetic `ALL` boundary hash and a hash of the composed source label. That label is hashed before final trimming.
+The baseline profiles provided in this module currently cover text extraction, binary labels and multiclass labels,
+with fourteen distinct base-field policies. Text extraction examples use `POINTS` regions and the content types
+`PRINTED_TEXT` and `TEXT_IN_SCENE`. Content labels describe algorithmic results. Visibility controls are recorded
+separately in annotation metadata.
 
-## How the cases are assembled
+## Directories and files
 
-`AnnotationProjectionTestCases` uses ordinary Java builders and JUnit argument rows. It and these resources are published in the core module's test JAR for reuse by consumer tests. Core test classes are excluded from that JAR, and the helper and data are excluded from the production JAR.
+| Location | Purpose                                                                                                                                                      |
+| --- |--------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `raw/extraction-*.json` | Single-region and multiple-region extraction inputs before any Datawave event information is added.                                                          |
+| `accepted/` | Four complete annotations, including Datawave event information and annotation/source/segment/value identifiers.                                             |
+| `expected/*.json` | Five sets of expected field names, grouping components, values and normalized index terms, representing the data we expect to find in Datawave after ingest. |
+| `configuration/` | Field extraction profiles and extension parsing examples, including empty configurations and an invalid document with duplicate keys.                        |
+| `raw/extension-*.json` | Sample extensions in both JSON and string forms that include data types such as exact numbers, Booleans, mixed arrays and unknown structures.                |
+| `schema/` | The expected protobuf field inventory, an example containing every declared field and cases that test optional fields and accompanying defaults.             |
+| `oracles/` | Literal expected hashes, formatted field values and decoded extension values.                                                                                |
+| `provenance.json` | Synthetic authorship and content hashes for the two raw extraction examples.                                                                                 |
 
-`acceptedAnnotations()` supplies 32 complete-model cases, including variations assembled from the four stored annotations. `scoreCases()` supplies optional-score inputs and literal text/normalization answers. `sourceReferences()` identifies supplied and expected source identities. Builders assemble these inputs and answers; production preparation or projection does not generate them.
+## Raw inputs versus Complete annotations
 
-`identityInputs()` pairs four received inputs with their expected accepted annotations. `partialIdentityInput()` preserves the supplied long source hash and clears the identities that later preparation must complete. `unicodeInput()` places the supplementary-character segment before two private-use-character segments, while retaining the relative order of the two equal-hash segments. Existing tests check these input/output distinctions; they do not run the preparation implementation to complete or reorder them.
+Annotations provide data for a document that typically exists within Datawave's Accumulo instance. Prior to ingest,
+they are associated with a `shard`, `dataType` and `uid` that contains a reference to that event. Furthermore annotations
+are considered complete only once the event date and visibility are added to the metadata.
 
-`setupFailures()` assembles invalid configuration inputs. `preparationFailures()` supplies 22 annotation inputs that later preparation tests must reject. The accompanying reason strings describe each case's intent and are not public error codes. Constructing these inputs does not verify rejection.
+For example, the raw single-region extraction input has no event information. Its counterpart with event information
+contains `shard: "20261123_0"`, `dataType: "annotation"`, `uid: "1.2.3"`, and metadata containing
+`created_date` and `visibility`. It also includes the expected source reference and identifiers. A raw input may already
+contain supplied annotation, source, segment and value identifiers; those are separate from its Datawave event information.
 
-## Rules for expected answers
+The files under the `accepted/` directory are the expected results. Current tests load them directly. Preparation means
+adding event information, filling in missing identifiers and ensuring that source references agree. Future preparation
+tests will start with the raw inputs, add event information and complete missing identifiers, then compare the result
+with the saved answer.
 
-Each logical field is an occurrence with a name, group and value. Comparisons must retain repeated occurrences and multiple values without assuming a global publication order. The intended indexing contract preserves full grouping in event and term-frequency names; ordinary field-index and global-index names use the base. The current suite does not execute these index writes.
+## How the Java tests can use these resources
 
-Keep expected field answers independent of the projector or handler being tested. Expected-answer files are sometimes called goldens; do not regenerate them by running the implementation they are intended to check.
+`AnnotationProjectionTestCases` loads resources and uses Java builders to assemble inputs and expected results that may
+be used in parameterized JUnit tests.
 
-Literal identity answers pin the existing seed-zero Murmur3 functions and their respective UTF-8 or unencoded-Java-character inputs. Synthetic source-label, boundary and value hashes have independently calculated answers. Cases with supplied opaque IDs expect those strings to remain unchanged.
+- `acceptedAnnotations()` supplies 32 complete-model cases, including variants of the four saved annotations.
+- `scoreCases()` supplies absent, zero, negative-zero and other finite scores, with literal formatting and normalization
+  answers.
+- `sourceReferences()` lists supplied source identifiers and the identifiers expected after completion.
+- `identityInputs()` pairs four inputs with their expected complete annotations. These cover missing identities and
+  Unicode segment ordering; equal-hash segments retain their original relative order.
+- `setupFailures()` and `preparationFailures()` provide invalid inputs for later rejection tests. The latter contains
+  22 annotation cases; reason strings describe their intent rather than public error codes.
 
-Score cases distinguish absence, explicit zero and negative zero. They retain supplied finite values without assuming a probability range or rescaling them. Padding cases expect RESULT and SOURCE text to be composed before final trimming, rather than trimming each operand first.
+The helper and resources are shared through the test JAR. The test class itself runs in this module. See the
+[module README](../../../../README.md) for the Maven dependency and JAR contents.
 
-`NATIVE` and `STORED` name the planned extension input modes. NATIVE input can contain JSON structures that must be encoded into stored strings once. STORED input already contains extension strings; declared keys are decoded once for selection. The examples distinguish `9007199254740993`, `false`, `12.5000`, `1e-10000` and the string `"12"`. Existing comparisons use `BigInteger`/`BigDecimal` nodes to retain exact values and JSON kinds, including mixed-array elements and nested content. The tests compare these representations; they do not execute the future codec bridge. Undeclared structures remain opaque text for projection.
+## What the current tests check
 
-Wrapper examples combine the same annotation into `AnnotationList`, `SegmentList` and `AnnotationMessage` messages. The tests verify JSON/binary serialization, not extraction from those wrappers. Raw `SegmentList` input and mask/removal operations are outside ordinary ingest coverage. The example containing every field combines boundary properties for schema coverage and is not an ordinary valid ingest example.
+`AnnotationProjectionFixtureContractTest` checks parsing annotation JSON into protobuf objects, validating those objects,
+JSON/binary round trips, optional-field presence, literal identity hashes, exact numeric values and boundary validation.
+For example, it checks that an absent score differs from an explicitly supplied zero, and that quoted nonfinite scores
+reach typed Float values for later validation.
 
-Mutation/count expectations, the independent-route profile and malformed-reader input belong to the [ingest test resources](../../../../../../warehouse/ingest-annotation/src/test/resources/annotation-projection/README.md). Service tests will reuse the shared inputs and verify their own API/message and persistence/index behavior.
+The saved field answers and invalid inputs will also be used by tests that validate field creation, configuration
+loading, and annotation preparation as those implementations are added. The [ingest
+tests](../../../../../../warehouse/ingest-annotation/src/test/resources/annotation-projection/README.md) already check
+normalization, input-file framing and persistence serializers.
 
-## Verification
+## A note on Annotation Extensions
+
+An extension is a map of additional attributes attached to an annotation component such as a segment value. It carries
+data beyond the standard annotation fields - for example a `stats` entry containing counts or measurements. Datawave's
+protobuf format stores extension values as strings, so structured values such as objects and arrays must first be
+encoded as JSON text. Extension decoders are defined in a separate extension codec configuration. Each annotation type
+may be assigned a decoder for specific extension keys.
+
+A component that uses the annotation projection code can set an input mode for extensions. The input mode describes
+how extension values arrive at the annotation preparation code:
+
+- NATIVE: values arrive in their original JSON form and are converted to Datawave’s stored string format once.
+- STORED: values already use the stored string format and must not be encoded again.
+
+After either input mode produces stored strings, declared extension values are decoded once for field selection.
+Decoding must preserve JSON types and exact numeric values: large integers must not be rounded, tiny decimals must not
+become zero, false must remain a Boolean, and "12" must remain a string. Values without a configured decoder remain
+strings, even when their contents look like JSON objects or arrays.
+
+The tests compare the examples with independently written decoded answers. They use BigInteger and BigDecimal to
+preserve numeric precision and also check mixed arrays and nested objects.
+
+## Maintaining independent expected answers
+
+- The expected values must be independent of the code being tested. Do not regenerate them by running the field-creation
+  or ingest implementation. Producer-specific compatibility belongs to independently maintained consumer tests.
+- Repeated equal fields and multiple values must be preserved when comparing results without assuming a global output
+  order.
+- The intended indexing contract uses full names for event and term-frequency fields and base names for ordinary
+  field-index and global-index entries.
+- For a full name `BASE.A.B.V`, `A` is `source.analyticHash`, `B` is `segmentHash` and `V` is `valueHash`.
+- Source-description fields such as BINARY_SOURCE use the source’s analyticHash, a segment hash of "ALL" and a hash of
+  the composed source label as grouping identifiers. To match upstream behavior, calculate the label hash before
+  trimming whitespace from the emitted source label field value.
+- For missing identifier cases, the test data specifies the exact values expected from Datawave's existing hashing methods.
+- Score presence and Float rendering must be preserved, including `0.0` and `-0.0`. Score cases impose no probability
+  range or rescaling. Padding cases check that text is composed before final trimming.
+- Treat the wrapper examples and the all-fields example as serialization test cases. We'll be using these for future expansion,
+  but they don't imply that ordinary ingest performs wrapper extraction or  field removal or masking. The all-fields
+  example combines boundary properties for schema coverage and is not an ordinary valid ingest input.
+
+The ingest test resources contain expected Accumulo entries and write counts, plus a configuration that tests each write
+destination separately.
+
+Future integration tests will load the configuration, create fields from annotations, write the results and verify them
+through database reads and queries. They will also check write counts and diagnostic output. When text analysis is
+configured, they will check the generated tokens and term-frequency entries.
+
+For both ingest and service writes, tests must verify that fields are created from the same prepared annotation that is
+stored, with the same completed identifiers.
+
+## Run the shared checks
 
 From the worktree root:
 
@@ -61,6 +149,13 @@ mvn -o -B -pl core/annotation,core/annotation-projection test \
   -Dsurefire.failIfNoSpecifiedTests=false -Dspotless.skip=true -Dsort.skip=true
 ```
 
-`AnnotationProjectionFixtureContractTest` executes existing model parsing, annotation/source validation, binary round trips, optional-presence checks, literal hashes, score formatting, exact-number comparisons and boundary controls. It establishes that quoted nonfinite scores reach typed `Float` values; rejection during preparation remains to be verified. Core checks do not instantiate DataWave Types, run Hadoop readers or construct persistence mutations.
+- AnnotationProjectionFixtureContractTest checks the shared examples: annotation parsing and validation, preservation
+  through JSON and binary serialization, optional fields, expected identifier hashes, score formatting, exact numeric
+  values and JSON types.
+- AnnotationUtilsSortSegmentsTest checks that segment hashes are filled in when missing, supplied hashes are preserved,
+  and sorting produces consistent segment order and annotation IDs regardless of the original order.
+- SegmentValueCompatibilityTest checks that older serialized segment values still load correctly. It also verifies that
+  an absent score and an explicitly supplied zero remain distinguishable without changing the expected value hash.
 
-Later integration tests must execute preparation, profile loading, expression evaluation, routed writes, counters, diagnostics, Analyzer tokenization, term-frequency output, queries and storage readback. Both ingest and service paths must use the same final prepared annotation and identities for persistence and projection. Producer-specific output compatibility belongs to independently maintained consumer tests.
+These tests cover the test data and existing annotation utilities. They do not execute the planned preparation, field
+projection or index writes.

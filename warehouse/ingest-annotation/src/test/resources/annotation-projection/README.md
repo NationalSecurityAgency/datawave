@@ -1,41 +1,75 @@
-# Annotation projection ingest checks
+# Annotation Projection Ingest Test Data
 
-Annotation projection selects annotation JSON values and turns them into DataWave fields for indexing and querying annotations and truthmarks. Shared inputs, profiles and expected logical fields belong to [core/annotation-projection](../../../../../../core/annotation-projection/README.md). This module reuses their test JAR and checks behavior owned by ingest.
+These tests reuse the [shared annotation examples](../../../../../../core/annotation-projection/README.md) and check the
+parts already provided by Datawave ingest: Type normalization, input-file framing and annotation/source serialization.
+The files in this directory contain ingest-specific configuration and expected Accumulo entries.
 
-The source calls the prepared test context a fixture. The local files are **test data and expected answers** used by `IngestAnnotationProjectionFixtureContractTest`; they do not perform ingest or write to a database.
+## Background
 
-## Current coverage
+- See the [Annotation Projection README](../../../../../../core/annotation-projection/README.md) for an overview and
+  process of projecting annotation data to Datawave fields.
+- See the [Annotation Projection Test Data
+  README](../../../../../../core/annotation-projection/src/test/resources/annotation-projection/README.md) for an
+  explanation of how the Annotation Projection test data is structured.
 
-The test class executes four kinds of checks:
+## What the test class checks
 
-- **Normalization:** instantiate the configured DataWave Type and compare its normalized term with a literal expected answer.
-- **Reader framing:** run `SimpleAnnotationRecordReader` against temporary files containing a single object, newline-delimited JSON, adjacent objects, a root array or a malformed root.
-- **Serialization for persistence:** compare existing annotation/source serializers with expected keys, decoded values and entry counts.
-- **Expected-answer consistency:** compare authored event and index terms with the independent logical-field answers, including reversed normalized terms.
+`IngestAnnotationProjectionFixtureContractTest` performs four kinds of checks:
 
-These checks do not execute the planned preparation, semantic projector, routed indexing, handler/mapper counting or storage retrieval implementation.
+- **Normalization:** create the configured Datawave Type and compare its normalized term with a saved expected answer.
+- **Reader framing:** run `SimpleAnnotationRecordReader` on temporary files containing one object, newline-delimited
+  objects, adjacent objects, an array or a malformed root.
+- **Persistence serialization:** compare the existing annotation/source serializers with saved keys, decoded protobuf
+  values and entry counts.
+- **Expected-answer consistency:** compare saved event/index terms with the shared field answers, including reversed
+  normalized terms.
 
-## Local test data and expected writes
+These tests exercise existing APIs and compare saved answers. Integrated tests of annotation preparation, field creation
+and actual index writes are added with those implementations.
+
+## Find the configuration and expected entries
 
 | Location | Purpose |
 | --- | --- |
-| `expected/*-mutations.json` | Six independently authored sets of expected Accumulo entries and counts. Some include event/index answers for later integration tests. |
-| `configuration/independent-route-profile.json` | Policies that enable each output destination separately, plus a field with all destinations disabled. |
-| `raw/reader-malformed-root.json` | Invalid input used to check reader initialization failure. |
+| `expected/*-mutations.json` | Six independently authored sets of expected Accumulo entries and counts. |
+| `configuration/independent-route-profile.json` | Field policies that enable each output destination separately, plus a field with all destinations disabled. |
+| `raw/reader-malformed-root.json` | Input used to check reader initialization failure. |
 
-An expected entry specifies its table, row, column family, column qualifier, visibility, timestamp and value. The serializer test compares a **multiset**: every occurrence counts, including duplicate entries with the same key. It compares decoded protobuf messages so incidental map serialization order does not affect equality.
+Each expected entry names its table, row, column family, column qualifier, visibility, timestamp and value. The
+serializer test compares every occurrence, including duplicate entries with the same key. Decoded protobuf messages are
+compared by content so map serialization order does not affect equality.
 
-A serializer output entry is a candidate for a write; this test does not submit it to Accumulo. Event/index entries and expected handler counts in the same files are answers for later tests, not evidence that those writes or counters already work. Metadata cleanup counts are kept separate.
+Some files also contain event/index entries and expected handler counts for later integration tests. The current
+persistence test compares annotation/source serializer output; a separate consistency test checks the saved event/index
+terms against the field answers. Actual writer submission and handler counting need their own integration checks.
+Metadata cleanup counts remain separate.
 
-Event entries store the field name and original field value in the column qualifier; field-index entries store the normalized term in the column qualifier. Their `value.kind` is `empty` because the Accumulo value contains no payload. For example, the binary-label event qualifier ends in `BINARY_CATEGORY.aSource.bAll.vLabel\u0000present`, and its field-index qualifier is `present\u0000annotation\u00001.2.3`. Global forward-index rows contain normalized terms; reverse-index rows contain those terms reversed, such as `tneserp`. A consistency check compares the event/index terms with the independent logical-field answers, without executing projection or index writes.
+## Reading an event or index entry
 
-The Unicode case expects eight serializer entries, including distinct segment payloads sharing a complete key. This checks preservation before submission; proving retention during scans or compaction requires storage tests. The multiple-region indexed submission total still needs an independently established answer using native aggregation behavior.
+An event entry stores the field name and original value in its column qualifier. A field-index entry stores the
+normalized term in its qualifier. Their `value.kind` is `empty` because the Accumulo value has no payload; the field
+value is already part of the key.
 
-The independent-route profile covers the field index (`fi`), event fields, global forward index, global reverse index and disabled output. Its future execution tests must verify both the expected entries and the absence of entries for disabled destinations.
+For the binary-label example, the event qualifier is `BINARY_CATEGORY.aSource.bAll.vLabel\u0000present`, and the
+field-index qualifier is `present\u0000annotation\u00001.2.3`. The global forward-index row is `present`; the
+reverse-index row is `tneserp`. Global index payloads contain protobuf UID lists.
 
-## Verification
+## Cases that need later integration checks
 
-From the worktree root, run the shared core and ingest checks together:
+The Unicode example expects eight serializer entries, including distinct segment payloads that share a complete key. The
+current test checks those entries before submission. Tests against storage must establish that both payloads survive
+scans and compaction.
+
+The multiple-region indexed submission total remains pending an independently established answer using native
+aggregation behavior. The independent-route example will also need execution tests that check both enabled destinations
+and the absence of writes to disabled destinations.
+
+Service tests can reuse the shared core examples and add checks for coordinated annotation/truthmark writes, final
+identifiers, retries and updates. Shared normalization and index-entry construction are planned for both write paths.
+
+## Run the shared and ingest checks
+
+From the worktree root:
 
 ```sh
 mvn -o -B -pl core/annotation,core/annotation-projection,warehouse/ingest-annotation test \
@@ -43,6 +77,7 @@ mvn -o -B -pl core/annotation,core/annotation-projection,warehouse/ingest-annota
   -Dsurefire.failIfNoSpecifiedTests=false -Dspotless.skip=true -Dsort.skip=true
 ```
 
-See the [shared test data README](../../../../../../core/annotation-projection/src/test/resources/annotation-projection/README.md) for model, hash, formatting and extension cases.
+## See also
 
-Annotation service tests should reuse the core test data and verify their own coordinated persistence/index writes, including final identities, message retries and updates. Shared normalization and index-mutation construction remain planned reusable DataWave components.
+See the [Annotation Projection test data README](../../../../../../core/annotation-projection/src/test/resources/annotation-projection/README.md) for model,
+hash, formatting and extension cases.
