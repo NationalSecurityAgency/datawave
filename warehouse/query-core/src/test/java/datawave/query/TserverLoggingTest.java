@@ -5,6 +5,7 @@ import static datawave.query.testframework.CitiesDataType.CityField;
 import static datawave.query.testframework.CitiesDataType.getManager;
 import static datawave.query.testframework.CitiesDataType.getTestAuths;
 import static datawave.query.testframework.RawDataManager.EQ_OP;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.Collections;
 import java.util.HashSet;
@@ -16,31 +17,30 @@ import java.util.UUID;
 import org.apache.accumulo.core.client.IteratorSetting;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.log4j.Logger;
-import org.junit.After;
-import org.junit.Assert;
-import org.junit.BeforeClass;
-import org.junit.ClassRule;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import datawave.core.query.configuration.QueryData;
 import datawave.microservice.query.QueryImpl;
 import datawave.query.iterator.QueryLogIterator;
-import datawave.query.testframework.AbstractFunctionalQuery;
-import datawave.query.testframework.AccumuloSetup;
+import datawave.query.testframework.AbstractFunctionalQueryJUnit5;
+import datawave.query.testframework.AccumuloSetupExtension;
 import datawave.query.testframework.CitiesDataType;
 import datawave.query.testframework.FieldConfig;
 import datawave.query.testframework.FileType;
 import datawave.query.testframework.GenericCityFields;
 
-public class TserverLoggingTest extends AbstractFunctionalQuery {
+public class TserverLoggingTest extends AbstractFunctionalQueryJUnit5 {
 
-    @ClassRule
-    public static AccumuloSetup accumuloSetup = new AccumuloSetup();
+    @RegisterExtension
+    public static AccumuloSetupExtension accumuloSetup = AccumuloSetupExtension.create();
     private static final Logger log = Logger.getLogger(TserverLoggingTest.class);
 
     private final Set<Authorizations> authSet = Collections.singleton(getTestAuths());
 
-    @BeforeClass
+    @BeforeAll
     public static void filterSetup() throws Exception {
         FieldConfig generic = new GenericCityFields();
         Set<String> comp = new HashSet<>();
@@ -58,7 +58,7 @@ public class TserverLoggingTest extends AbstractFunctionalQuery {
         super(getManager());
     }
 
-    @After
+    @AfterEach
     public void tearDown() throws Exception {
         this.logic = null;
     }
@@ -107,7 +107,7 @@ public class TserverLoggingTest extends AbstractFunctionalQuery {
         Iterator<QueryData> iterator = this.logic.getConfig().getQueriesIter();
         while (iterator.hasNext()) {
             QueryData queryData = iterator.next();
-            Assert.assertEquals(presenceRequired, isQueryLogIteratorPresent(queryData));
+            assertEquals(presenceRequired, isQueryLogIteratorPresent(queryData));
         }
     }
 

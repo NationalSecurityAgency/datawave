@@ -20,10 +20,10 @@ import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.accumulo.inmemory.InMemoryInstance;
@@ -41,14 +41,14 @@ public class QueryLogIteratorTest {
 
     private AccumuloClient accumuloClient;
 
-    @BeforeClass
+    @BeforeAll
     public static void beforeClass() throws Exception {
         File dir = new File(Objects.requireNonNull(ClassLoader.getSystemClassLoader().getResource(".")).toURI());
         File targetDir = dir.getParentFile();
         System.setProperty("hadoop.home.dir", targetDir.getAbsolutePath());
     }
 
-    @Before
+    @BeforeEach
     public void setUp() throws Exception {
         accumuloClient = new InMemoryAccumuloClient("root", new InMemoryInstance(QueryLogIteratorTest.class.toString()));
         if (!accumuloClient.tableOperations().exists(TABLE_NAME)) {
@@ -70,7 +70,7 @@ public class QueryLogIteratorTest {
         }
     }
 
-    @After
+    @AfterEach
     public void tearDown() throws Exception {
         accumuloClient.tableOperations().deleteRows(TABLE_NAME, null, null);
     }
