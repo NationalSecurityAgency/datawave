@@ -51,6 +51,29 @@ public class ZkPojoPublisherConfiguration {
      */
     private TimeUnit listenerCleanupIntervalUnit = TimeUnit.MINUTES;
 
+    /**
+     * Default constructor.
+     */
+    public ZkPojoPublisherConfiguration() {}
+
+    /**
+     * Return a deep copy of the given configuration.
+     *
+     * @param other
+     *            the instance to copy
+     */
+    public ZkPojoPublisherConfiguration(ZkPojoPublisherConfiguration other) {
+        this.namespace = other.namespace;
+        this.zkClientBuilder = other.zkClientBuilder == null ? null : other.zkClientBuilder.duplicate();
+        this.hdfsConfigUrls = other.hdfsConfigUrls;
+        this.zkClientConnectTimeout = other.zkClientConnectTimeout;
+        this.zkClientConnectTimeoutUnit = other.zkClientConnectTimeoutUnit;
+        this.zkCacheInitializationTimeout = other.zkCacheInitializationTimeout;
+        this.zkCacheInitializationTimeoutUnit = other.zkCacheInitializationTimeoutUnit;
+        this.listenerCleanupInterval = other.listenerCleanupInterval;
+        this.listenerCleanupIntervalUnit = other.listenerCleanupIntervalUnit;
+    }
+
     public String getNamespace() {
         return namespace;
     }

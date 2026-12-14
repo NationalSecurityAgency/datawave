@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -34,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.imps.CuratorFrameworkState;
@@ -45,7 +47,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -53,6 +54,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import datawave.configuration.RefreshLifecycle;
 import datawave.core.common.zookeeper.CloseableListener;
 import datawave.core.common.zookeeper.ZkClientBuilder;
+import datawave.core.common.zookeeper.ZkPojoPublisherConfiguration;
+import datawave.core.common.zookeeper.ZkPojoPublisherImpl;
 
 /**
  * Tests for {@link QueryLimiterImpl} that tests checking query limits and tracking/untracking queries with a working Zookeeper instance.
@@ -863,19 +866,19 @@ class QueryLimiterImplTest {
 
         private QueryLimiterImpl limiter;
         private ApplicationContext context;
-        private QueryLimitConfigPublisher publisher;
+        private ZkPojoPublisherImpl<QueryLimitConfiguration> publisher;
         private CloseableListener listener;
 
         @BeforeEach
         void setUp() {
-            publisher = mock(QueryLimitConfigPublisher.class);
+            publisher = mockPublisher();
             listener = mock(CloseableListener.class);
             when(publisher.createListener(any())).thenReturn(listener);
             context = mock(ApplicationContext.class);
 
             limiter = new QueryLimiterImpl();
-            limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
-            ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", publisher);
+            limiter.setConfiguration(createConfigWithPublisher(QueryLimiterMode.ENFORCE));
+            usePublisher(limiter, publisher);
             ReflectionTestUtils.setField(limiter, "applicationContext", context);
             limiter.setup();
             assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
@@ -886,25 +889,21 @@ class QueryLimiterImplTest {
             limiter.close();
         }
 
-        @DisplayName("leaves the limiter unchanged when fetching a refreshed bean fails for bean")
-        @ParameterizedTest(name = "{0}")
-        @ValueSource(strings = {"queryLimiterConfig", "queryLimitConfigPublisher"})
-        void getBeanFails(String failingBean) throws Exception {
+        @DisplayName("leaves the limiter unchanged when fetching the refreshed configuration fails")
+        @Test
+        void getBeanFails() throws Exception {
             QueryLimiterImplConfiguration originalConfig = getField(limiter, QueryLimiterImplConfiguration.class, "config");
             CuratorFramework client = getZookeeperClient(limiter);
             LimitProvider limitProvider = getLimitProvider(limiter);
-            RuntimeException beanException = new RuntimeException("bean " + failingBean + " unavailable");
-            when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class))
-                            .then(invocation -> failingBean.equals("queryLimiterConfig") ? throwIt(beanException) : createConfig(QueryLimiterMode.TRACK_ONLY));
-            when(context.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class)).then(
-                            invocation -> failingBean.equals("queryLimitConfigPublisher") ? throwIt(beanException) : mock(QueryLimitConfigPublisher.class));
+            RuntimeException beanException = new RuntimeException("bean queryLimiterConfig unavailable");
+            when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class)).thenThrow(beanException);
 
             assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).isSameAs(beanException);
 
             // The limiter keeps its state, configuration, and resources, and continues to enforce limits.
             assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
             assertThat(getField(limiter, QueryLimiterImplConfiguration.class, "config")).isSameAs(originalConfig);
-            assertThat(getField(limiter, QueryLimitConfigPublisher.class, "queryLimitConfigPublisher")).isSameAs(publisher);
+            assertThat(getLimitConfigPublisher(limiter)).isSameAs(publisher);
             assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
             verify(listener, never()).close();
             assertThat(getZookeeperClient(limiter)).isSameAs(client);
@@ -919,18 +918,21 @@ class QueryLimiterImplTest {
             limiter.markActive("query", "user", "system", "logic");
             CuratorFramework client = getZookeeperClient(limiter);
 
-            // Refresh with a publisher that cannot create a listener.
-            QueryLimitConfigPublisher failingPublisher = mock(QueryLimitConfigPublisher.class);
-            RuntimeException listenerException = new RuntimeException("cannot create listener");
-            when(failingPublisher.createListener(any())).thenThrow(listenerException);
-            givenRefreshedBeans(createConfig(QueryLimiterMode.ENFORCE), failingPublisher);
+            // Refresh with a changed publisher configuration, for which the new publisher cannot be set up.
+            ZkPojoPublisherImpl<QueryLimitConfiguration> failingPublisher = mockPublisher();
+            RuntimeException setupException = new RuntimeException("cannot set up publisher");
+            doThrow(setupException).when(failingPublisher).setup();
+            givenRefreshedBeans(createConfigWithPublisher(QueryLimiterMode.ENFORCE, "failing"), failingPublisher);
 
-            assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).hasMessage("Failed to activate limiter").hasRootCause(listenerException);
+            assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).hasMessage("Failed to activate limiter").hasRootCause(setupException);
 
-            // The limiter is FAILED, the original listener was closed, and the tracked query and its Zookeeper client were retained.
+            // The limiter is FAILED, the original listener was closed and its publisher shut down, and the tracked query and its Zookeeper client were
+            // retained.
             assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
             verify(listener).close();
             verify(publisher).removeListener(listener);
+            verify(publisher).shutdown();
+            assertThat(getLimitConfigPublisher(limiter)).isNull();
             assertThat(getLimitConfigUpdateListener(limiter)).isNull();
             assertThat(getLimitProvider(limiter)).isNull();
             assertThat(getZookeeperClient(limiter)).isSameAs(client);
@@ -938,10 +940,10 @@ class QueryLimiterImplTest {
             assertThat(getHeartbeatCache(limiter).get("query")).isNotNull();
 
             // A later successful refresh recovers the limiter, reusing the retained client and counting the tracked query.
-            QueryLimiterImplConfiguration refreshedConfig = createConfig(QueryLimiterMode.ENFORCE);
+            QueryLimiterImplConfiguration refreshedConfig = createConfigWithPublisher(QueryLimiterMode.ENFORCE, "refreshed");
             refreshedConfig.getLimitConfiguration().setDefaultUserQueryLimit(1);
             CloseableListener refreshedListener = mock(CloseableListener.class);
-            QueryLimitConfigPublisher refreshedPublisher = mock(QueryLimitConfigPublisher.class);
+            ZkPojoPublisherImpl<QueryLimitConfiguration> refreshedPublisher = mockPublisher();
             when(refreshedPublisher.createListener(any())).thenReturn(refreshedListener);
             givenRefreshedBeans(refreshedConfig, refreshedPublisher);
 
@@ -949,6 +951,7 @@ class QueryLimiterImplTest {
 
             assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
             assertThat(getZookeeperClient(limiter)).isSameAs(client);
+            assertThat(getLimitConfigPublisher(limiter)).isSameAs(refreshedPublisher);
             assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(refreshedListener);
             assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
         }
@@ -957,9 +960,9 @@ class QueryLimiterImplTest {
         @Test
         void activationFailsWithoutTrackedQueries() {
             CuratorFramework client = getZookeeperClient(limiter);
-            QueryLimitConfigPublisher failingPublisher = mock(QueryLimitConfigPublisher.class);
-            when(failingPublisher.createListener(any())).thenThrow(new RuntimeException("cannot create listener"));
-            givenRefreshedBeans(createConfig(QueryLimiterMode.ENFORCE), failingPublisher);
+            ZkPojoPublisherImpl<QueryLimitConfiguration> failingPublisher = mockPublisher();
+            doThrow(new RuntimeException("cannot set up publisher")).when(failingPublisher).setup();
+            givenRefreshedBeans(createConfigWithPublisher(QueryLimiterMode.ENFORCE, "failing"), failingPublisher);
 
             assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).hasMessage("Failed to activate limiter");
 
@@ -970,35 +973,34 @@ class QueryLimiterImplTest {
             assertThat(getActiveQueryTracker(limiter)).isNull();
         }
 
-        private void givenRefreshedBeans(QueryLimiterImplConfiguration config, QueryLimitConfigPublisher publisher) {
+        /**
+         * Supply the given configuration on refresh, and the given publisher if the limiter creates a new one.
+         */
+        private void givenRefreshedBeans(QueryLimiterImplConfiguration config, ZkPojoPublisherImpl<QueryLimitConfiguration> publisher) {
             when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class)).thenReturn(config);
-            when(context.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class)).thenReturn(publisher);
-        }
-
-        private Object throwIt(RuntimeException e) {
-            throw e;
+            usePublisher(limiter, publisher);
         }
     }
 
     /**
-     * Tests for publishing new {@link QueryLimitConfiguration} instances to a {@link QueryLimiterImpl} via its {@link QueryLimitConfigPublisher}.
+     * Tests for publishing new {@link QueryLimitConfiguration} instances to a {@link QueryLimiterImpl} via its limit configuration publisher.
      */
     @DisplayName("Query limit configuration updates")
     @Nested
     class LimitConfigurationUpdateTests {
 
         private QueryLimiterImpl limiter;
-        private QueryLimitConfigPublisher publisher;
+        private ZkPojoPublisherImpl<QueryLimitConfiguration> publisher;
         private CloseableListener listener;
 
         @BeforeEach
         void setUp() {
-            publisher = mock(QueryLimitConfigPublisher.class);
+            publisher = mockPublisher();
             listener = mock(CloseableListener.class);
             when(publisher.createListener(any())).thenReturn(listener);
 
             limiter = new QueryLimiterImpl();
-            ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", publisher);
+            usePublisher(limiter, publisher);
         }
 
         @AfterEach
@@ -1014,7 +1016,7 @@ class QueryLimiterImplTest {
             @ParameterizedTest(name = "{0}")
             @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
             void registeredOnSetup(QueryLimiterMode mode) {
-                limiter.setConfiguration(createConfig(mode));
+                limiter.setConfiguration(createConfigWithPublisher(mode));
                 limiter.setup();
 
                 verify(publisher, times(1)).createListener(any());
@@ -1024,28 +1026,47 @@ class QueryLimiterImplTest {
             @DisplayName("is not registered when the mode is DISABLED")
             @Test
             void notRegisteredWhenDisabled() {
-                limiter.setConfiguration(createConfig(QueryLimiterMode.DISABLED));
+                limiter.setConfiguration(createConfigWithPublisher(QueryLimiterMode.DISABLED));
                 limiter.setup();
 
                 verify(publisher, never()).createListener(any());
                 assertThat(getLimitConfigUpdateListener(limiter)).isNull();
             }
 
-            @DisplayName("is not registered and does not prevent setup when the publisher is null")
+            @DisplayName("is not registered, and the publisher is not created, when no publisher configuration is supplied")
             @Test
-            void notRegisteredWhenPublisherIsNull() {
-                ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", null);
+            void notRegisteredWithoutPublisherConfiguration() {
                 limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
                 limiter.setup();
 
                 assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                verify(publisher, never()).setup();
+                assertThat(getLimitConfigPublisher(limiter)).isNull();
+                assertThat(getLimitConfigUpdateListener(limiter)).isNull();
+            }
+
+            @DisplayName("is not registered, and the limiter fails, when the publisher cannot be set up")
+            @Test
+            void notRegisteredWhenPublisherSetupFails() {
+                RuntimeException setupException = new RuntimeException("cannot set up publisher");
+                doThrow(setupException).when(publisher).setup();
+                limiter.setConfiguration(createConfigWithPublisher(QueryLimiterMode.ENFORCE));
+
+                // @formatter:off
+                assertThatThrownBy(limiter::setup)
+                                .hasMessage("Failed to activate limiter")
+                                .hasRootCause(setupException);
+                // @formatter:on
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+                verify(publisher, never()).createListener(any());
+                assertThat(getLimitConfigPublisher(limiter)).isNull();
                 assertThat(getLimitConfigUpdateListener(limiter)).isNull();
             }
 
             @DisplayName("is not recreated by a second call to setup()")
             @Test
             void notRecreatedOnSecondSetup() {
-                limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+                limiter.setConfiguration(createConfigWithPublisher(QueryLimiterMode.ENFORCE));
                 limiter.setup();
                 limiter.setup();
 
@@ -1053,23 +1074,25 @@ class QueryLimiterImplTest {
                 assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
             }
 
-            @DisplayName("is closed and removed from the publisher on close()")
+            @DisplayName("is closed and removed from the publisher, which is shut down, on close()")
             @Test
             void closedAndRemovedOnClose() {
-                limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+                limiter.setConfiguration(createConfigWithPublisher(QueryLimiterMode.ENFORCE));
                 limiter.setup();
 
                 limiter.close();
 
                 verify(listener).close();
                 verify(publisher).removeListener(listener);
+                verify(publisher).shutdown();
+                assertThat(getLimitConfigPublisher(limiter)).isNull();
                 assertThat(getLimitConfigUpdateListener(limiter)).isNull();
             }
 
             @DisplayName("is registered again when setup() is called after close()")
             @Test
             void registeredAgainAfterClose() {
-                limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+                limiter.setConfiguration(createConfigWithPublisher(QueryLimiterMode.ENFORCE));
                 limiter.setup();
                 limiter.close();
 
@@ -1102,7 +1125,7 @@ class QueryLimiterImplTest {
             @DisplayName("and enforced by subsequent limit checks")
             @Test
             void newLimitsAreEnforced() throws Exception {
-                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                QueryLimiterImplConfiguration config = createConfigWithPublisher(QueryLimiterMode.ENFORCE);
                 config.setLimitConfiguration(createLimitConfig(100));
                 limiter.setConfiguration(config);
                 limiter.setup();
@@ -1181,7 +1204,7 @@ class QueryLimiterImplTest {
             @Test
             void reactivatesFailedLimiterWithIdenticalLimits() throws Exception {
                 // Fail setup with valid limits by making Zookeeper unreachable.
-                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                QueryLimiterImplConfiguration config = createConfigWithPublisher(QueryLimiterMode.ENFORCE);
                 config.setLimitConfiguration(createLimitConfig(100));
                 config.setZkClientConnectTimeout(500);
                 config.setZkClientConnectTimeoutUnit(TimeUnit.MILLISECONDS);
@@ -1336,14 +1359,19 @@ class QueryLimiterImplTest {
             void disabledMode() {
                 givenReadyLimiter(QueryLimiterMode.ENFORCE);
 
-                // Calling setup() directly with a DISABLED configuration leaves the existing listener registered.
-                limiter.setConfiguration(createConfig(QueryLimiterMode.DISABLED));
+                Consumer<QueryLimitConfiguration> consumer = captureConsumer();
+
+                // Calling setup() directly with a DISABLED configuration closes the listener and shuts down the publisher.
+                limiter.setConfiguration(createConfigWithPublisher(QueryLimiterMode.DISABLED));
                 limiter.setup();
-                assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+                verify(listener).close();
+                verify(publisher).shutdown();
+                assertThat(getLimitConfigUpdateListener(limiter)).isNull();
                 QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
 
+                // Invoke the captured consumer directly, as if the publisher delivered an update before evicting the closed listener.
                 // @formatter:off
-                assertThatThrownBy(() -> publish(createLimitConfig(50)))
+                assertThatThrownBy(() -> consumer.accept(createLimitConfig(50)))
                                 .isInstanceOf(ConfigurationUpdateException.class)
                                 .hasMessage("Query limiter mode is DISABLED, cannot apply query limit update");
                 // @formatter:on
@@ -1564,7 +1592,7 @@ class QueryLimiterImplTest {
             }
 
             private void givenReadyLimiterWithUserLimit(int defaultUserQueryLimit) {
-                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                QueryLimiterImplConfiguration config = createConfigWithPublisher(QueryLimiterMode.ENFORCE);
                 config.setLimitConfiguration(createLimitConfig(defaultUserQueryLimit));
                 limiter.setConfiguration(config);
                 limiter.setup();
@@ -1593,7 +1621,7 @@ class QueryLimiterImplTest {
         }
 
         private void givenFailedLimiter(QueryLimitConfiguration invalidLimitConfig) {
-            QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+            QueryLimiterImplConfiguration config = createConfigWithPublisher(QueryLimiterMode.ENFORCE);
             config.setLimitConfiguration(invalidLimitConfig);
             limiter.setConfiguration(config);
             assertThatThrownBy(limiter::setup).isInstanceOf(RuntimeException.class);
@@ -1601,7 +1629,7 @@ class QueryLimiterImplTest {
         }
 
         private void givenReadyLimiter(QueryLimiterMode mode) {
-            limiter.setConfiguration(createConfig(mode));
+            limiter.setConfiguration(createConfigWithPublisher(mode));
             limiter.setup();
             assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
         }
@@ -1847,7 +1875,6 @@ class QueryLimiterImplTest {
                 ApplicationContext context = mock(ApplicationContext.class);
                 when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class))
                                 .thenReturn(createConfigWithBuilder(QueryLimiterMode.ENFORCE, builder));
-                when(context.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class)).thenReturn(mock(QueryLimitConfigPublisher.class));
                 ReflectionTestUtils.setField(limiter, "applicationContext", context);
                 server.stop();
 
@@ -1869,15 +1896,16 @@ class QueryLimiterImplTest {
             @DisplayName("a query limit configuration update to a FAILED limiter")
             @Test
             void limitConfigurationUpdate() throws Exception {
-                QueryLimitConfigPublisher publisher = mock(QueryLimitConfigPublisher.class);
+                ZkPojoPublisherImpl<QueryLimitConfiguration> publisher = mockPublisher();
                 when(publisher.createListener(any())).thenReturn(mock(CloseableListener.class));
 
                 // Fail setup with invalid limits, which closes the client connected for it.
                 SignallingZkClientBuilder builder = new SignallingZkClientBuilder(server.getConnectString());
                 QueryLimiterImplConfiguration config = createConfigWithBuilder(QueryLimiterMode.ENFORCE, builder);
                 config.getLimitConfiguration().setDefaultUserQueryLimit(0);
+                config.setLimitConfigPublisherConfiguration(createPublisherConfig("queryLimitConfig"));
                 limiter = new QueryLimiterImpl();
-                ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", publisher);
+                usePublisher(limiter, publisher);
                 limiter.setConfiguration(config);
                 assertThatThrownBy(limiter::setup).isInstanceOf(RuntimeException.class);
                 assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
@@ -1926,7 +1954,6 @@ class QueryLimiterImplTest {
             refreshedConfig.setZkClientBuilder(builder);
             ApplicationContext context = mock(ApplicationContext.class);
             when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class)).thenReturn(refreshedConfig);
-            when(context.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class)).thenReturn(mock(QueryLimitConfigPublisher.class));
             ReflectionTestUtils.setField(limiter, "applicationContext", context);
 
             // Hold the client while it connects, and close the limiter in the meantime.
@@ -2515,6 +2542,33 @@ class QueryLimiterImplTest {
         return getField(limiter, CloseableListener.class, "limitUpdateListener");
     }
 
+    private ZkPojoPublisherImpl<?> getLimitConfigPublisher(QueryLimiterImpl limiter) {
+        return getField(limiter, ZkPojoPublisherImpl.class, "limitConfigPublisher");
+    }
+
+    /**
+     * Create a mock publisher that, like the real publisher, returns the configuration supplied to it from {@link ZkPojoPublisherImpl#getConfiguration()}.
+     */
+    @SuppressWarnings("unchecked")
+    private static ZkPojoPublisherImpl<QueryLimitConfiguration> mockPublisher() {
+        ZkPojoPublisherImpl<QueryLimitConfiguration> publisher = mock(ZkPojoPublisherImpl.class);
+        AtomicReference<ZkPojoPublisherConfiguration> publisherConfig = new AtomicReference<>();
+        doAnswer(invocation -> {
+            publisherConfig.set(invocation.getArgument(0));
+            return null;
+        }).when(publisher).setConfiguration(any());
+        when(publisher.getConfiguration()).thenAnswer(invocation -> publisherConfig.get());
+        return publisher;
+    }
+
+    /**
+     * Make the limiter use the given publisher whenever it creates a new limit configuration publisher.
+     */
+    private static void usePublisher(QueryLimiterImpl limiter, ZkPojoPublisherImpl<QueryLimitConfiguration> publisher) {
+        Supplier<ZkPojoPublisherImpl<QueryLimitConfiguration>> factory = () -> publisher;
+        ReflectionTestUtils.setField(limiter, "limitConfigPublisherFactory", factory);
+    }
+
     private <T> T getField(Object source, Class<T> clazz, String fieldName) {
         try {
             Field field = source.getClass().getDeclaredField(fieldName);
@@ -2600,5 +2654,25 @@ class QueryLimiterImplTest {
         config.setZkClientBuilder(new ZkClientBuilder().setConnectString(server.getConnectString()));
 
         return config;
+    }
+
+    /**
+     * Create a configuration with a limit configuration publisher configuration, so that the limiter creates a publisher when activated.
+     */
+    private QueryLimiterImplConfiguration createConfigWithPublisher(QueryLimiterMode mode) {
+        return createConfigWithPublisher(mode, "queryLimitConfig");
+    }
+
+    private QueryLimiterImplConfiguration createConfigWithPublisher(QueryLimiterMode mode, String publisherNamespace) {
+        QueryLimiterImplConfiguration config = createConfig(mode);
+        config.setLimitConfigPublisherConfiguration(createPublisherConfig(publisherNamespace));
+        return config;
+    }
+
+    private ZkPojoPublisherConfiguration createPublisherConfig(String namespace) {
+        ZkPojoPublisherConfiguration publisherConfig = new ZkPojoPublisherConfiguration();
+        publisherConfig.setNamespace(namespace);
+        publisherConfig.setZkClientBuilder(new ZkClientBuilder().setConnectString(server.getConnectString()));
+        return publisherConfig;
     }
 }

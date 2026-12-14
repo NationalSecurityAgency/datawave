@@ -43,6 +43,7 @@ import datawave.configuration.RefreshEvent;
 import datawave.configuration.RefreshLifecycle;
 import datawave.configuration.spring.ThreadSafeClassPathXmlApplicationContext;
 import datawave.core.common.zookeeper.CloseableListener;
+import datawave.core.common.zookeeper.ZkPojoPublisherImpl;
 
 /**
  * Test coverage for verifying behavior when Spring CDI beans are refreshed and the refresh event is captured via
@@ -50,6 +51,7 @@ import datawave.core.common.zookeeper.CloseableListener;
  */
 class QueryLimiterRefreshTest {
 
+    private static final String DEFAULT_PUBLISHER_NAMESPACE = "queryLimitConfig";
     private static final EnumSet<QueryLimiterMode> nonDisabledModes = EnumSet.complementOf(EnumSet.of(QueryLimiterMode.DISABLED));
 
     @TempDir
@@ -117,11 +119,9 @@ class QueryLimiterRefreshTest {
         // Verify the limit provider was recreated.
         assertThat(limitProvider()).isNotSameAs(limitProvider);
 
-        // Verify the query limit update listener was recreated and is listening for updates.
-        CloseableListener newListener = listener();
-        assertThat(newListener).isNotSameAs(listener);
-        assertThat(newListener.isClosed()).isFalse();
-        assertThat(listener.isClosed()).isTrue();
+        // Verify the query limit update listener was kept and is still listening for updates, since the publisher configuration did not change.
+        assertThat(listener()).isSameAs(listener);
+        assertThat(listener.isClosed()).isFalse();
 
         // Refresh again with a smaller system limit. Verify we now meet the system limit.
         refresh(QueryLimiterMode.ENFORCE, 10, 1);
@@ -165,9 +165,9 @@ class QueryLimiterRefreshTest {
         assertThat(cache()).isSameAs(cache);
         assertThat(tracker()).isSameAs(tracker);
 
-        // The limit provider and limit update listener should have been recreated.
+        // The limit provider should have been recreated. The limit update listener should have been kept, since the publisher configuration did not change.
         assertThat(limitProvider()).isNotSameAs(limitProvider);
-        assertThat(listener()).isNotSameAs(listener);
+        assertThat(listener()).isSameAs(listener);
 
         // The query heartbeat should be unaffected.
         assertThat(cache.get("query")).isSameAs(heartbeat);
@@ -307,11 +307,9 @@ class QueryLimiterRefreshTest {
         assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STARTED);
         // Verify the heartbeat was not closed.
         assertThat(cache.get("query")).isNotNull();
-        // Verify the listener was recreated.
-        assertThat(listener()).isNotNull().isNotSameAs(listener);
-
-        // Track the newer listener for comparison after the next refresh.
-        listener = listener();
+        // Verify the listener was kept, so that a published configuration can recover the limiter.
+        assertThat(listener()).isSameAs(listener);
+        assertThat(listener.isClosed()).isFalse();
 
         // Verify the limit provider is null, and was unable to be recreated due to the validation error.
         assertThat(limitProvider()).isNull();
@@ -324,7 +322,7 @@ class QueryLimiterRefreshTest {
         assertThat(cache()).isSameAs(cache);
         assertThat(tracker()).isSameAs(tracker);
         assertThat(limitProvider()).isNotNull().isNotSameAs(limitProvider);
-        assertThat(listener()).isNotNull().isNotSameAs(listener);
+        assertThat(listener()).isSameAs(listener);
 
         // Verify the limiter is in a READY state.
         assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
@@ -388,6 +386,36 @@ class QueryLimiterRefreshTest {
         assertThat(limiter.getActiveQueries()).containsExactly("query");
     }
 
+    @DisplayName("Replaces the limit configuration publisher only when its configuration changes")
+    @Test
+    void replacesPublisherOnlyWhenItsConfigurationChanges() throws Exception {
+        start(QueryLimiterMode.ENFORCE, 1, 10);
+        ZkPojoPublisherImpl<QueryLimitConfiguration> publisher = publisher();
+        CloseableListener listener = listener();
+        assertThat(publisher).isNotNull();
+        assertThat(publisherClient(publisher)).isNotNull();
+
+        // A refresh with the same publisher configuration keeps the publisher and its listener.
+        refresh(QueryLimiterMode.ENFORCE, 2, 10);
+        assertThat(publisher()).isSameAs(publisher);
+        assertThat(listener()).isSameAs(listener);
+
+        // A refresh with a different publisher configuration replaces the publisher and its listener, and shuts down the old publisher.
+        refresh(QueryLimiterMode.ENFORCE, 2, 10, "otherNamespace");
+        assertThat(publisher()).isNotNull().isNotSameAs(publisher);
+        assertThat(publisherClient(publisher())).isNotNull();
+        assertThat(listener()).isNotNull().isNotSameAs(listener);
+        assertThat(listener.isClosed()).isTrue();
+        assertThat(publisherClient(publisher)).isNull();
+        assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+
+        // Closing the limiter shuts down the current publisher.
+        ZkPojoPublisherImpl<QueryLimitConfiguration> replacement = publisher();
+        limiter.close();
+        assertThat(publisher()).isNull();
+        assertThat(publisherClient(replacement)).isNull();
+    }
+
     @DisplayName("Refresh does not reactivate limiter after limiter is closed")
     @Test
     void ignoresRefreshInitiationAndDoesNotReactivateAfterClose() throws Exception {
@@ -427,7 +455,6 @@ class QueryLimiterRefreshTest {
         ConfigurableApplicationContext applicationContext = new ThreadSafeClassPathXmlApplicationContext(context, new ReentrantReadWriteLock());
         ReflectionTestUtils.setField(limiter, "applicationContext", applicationContext);
         ReflectionTestUtils.setField(limiter, "config", context.getBean("queryLimiterConfig"));
-        ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", context.getBean("queryLimitConfigPublisher"));
         limiter.setup();
 
         configuration = new ConfigurationBean();
@@ -448,11 +475,19 @@ class QueryLimiterRefreshTest {
     }
 
     private void refresh(QueryLimiterMode mode, int userLimit, int systemLimit) throws Exception {
-        writeConfiguration(mode, userLimit, systemLimit);
+        refresh(mode, userLimit, systemLimit, DEFAULT_PUBLISHER_NAMESPACE);
+    }
+
+    private void refresh(QueryLimiterMode mode, int userLimit, int systemLimit, String publisherNamespace) throws Exception {
+        writeConfiguration(mode, userLimit, systemLimit, publisherNamespace);
         configuration.refreshInternal();
     }
 
     private void writeConfiguration(QueryLimiterMode mode, int userLimit, int systemLimit) throws Exception {
+        writeConfiguration(mode, userLimit, systemLimit, DEFAULT_PUBLISHER_NAMESPACE);
+    }
+
+    private void writeConfiguration(QueryLimiterMode mode, int userLimit, int systemLimit, String publisherNamespace) throws Exception {
         // @formatter:off
         String xml = "<beans xmlns='http://www.springframework.org/schema/beans' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' "
                         + "xsi:schemaLocation='http://www.springframework.org/schema/beans https://www.springframework.org/schema/beans/spring-beans.xsd'>"
@@ -467,13 +502,11 @@ class QueryLimiterRefreshTest {
                         + "<property name='mode' value='" + mode
                         + "'/><property name='zkClientBuilder' ref='builder'/>"
                         + "<property name='limitConfiguration' ref='limits'/>"
+                        + "<property name='limitConfigPublisherConfiguration' ref='queryLimitConfigPublisherConfig'/>"
                         + "</bean>"
                         + "<bean id='queryLimitConfigPublisherConfig' class='datawave.core.common.zookeeper.ZkPojoPublisherConfiguration'>"
                         + "<property name='zkClientBuilder' ref='builder'/>"
-                        + "<property name='namespace' value='queryLimitConfig'/>"
-                        + "</bean>"
-                        + "<bean id='queryLimitConfigPublisher' class='datawave.webservice.query.limit.QueryLimitConfigPublisher'>"
-                        + "<property name='configuration' ref='queryLimitConfigPublisherConfig'/>"
+                        + "<property name='namespace' value='" + publisherNamespace + "'/>"
                         + "</bean>"
                         + "</beans>";
         // @formatter:on
@@ -494,6 +527,18 @@ class QueryLimiterRefreshTest {
 
     private ActiveQueryTracker tracker() {
         return (ActiveQueryTracker) ReflectionTestUtils.getField(limiter, "activeQueryTracker");
+    }
+
+    @SuppressWarnings("unchecked")
+    private ZkPojoPublisherImpl<QueryLimitConfiguration> publisher() {
+        return (ZkPojoPublisherImpl<QueryLimitConfiguration>) ReflectionTestUtils.getField(limiter, "limitConfigPublisher");
+    }
+
+    /**
+     * Return the given publisher's Zookeeper client, which is null once the publisher is shut down.
+     */
+    private CuratorFramework publisherClient(ZkPojoPublisherImpl<QueryLimitConfiguration> publisher) {
+        return (CuratorFramework) ReflectionTestUtils.getField(publisher, "zkClient");
     }
 
     private CloseableListener listener() {

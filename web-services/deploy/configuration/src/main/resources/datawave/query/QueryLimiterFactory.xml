@@ -100,16 +100,14 @@
         <property name="defaultUserQueryLimit" value="100"/>
     </bean>
 
-    <!-- Configuration for the QueryLimitConfigPublisher. -->
+    <!--
+        Configuration for the publisher of QueryLimitConfiguration updates, created by the QueryLimiterImpl. Remove the limitConfigPublisherConfiguration
+        property below to disable dynamic updates of the limits.
+    -->
     <bean id="queryLimitConfigPublisherConfig" class="datawave.core.common.zookeeper.ZkPojoPublisherConfiguration">
         <property name="namespace" value="queryLimitConfig"/>
         <property name="zkClientBuilder" ref="defaultZkClientBuilder"/>
         <property name="hdfsConfigUrls" value="${hdfs.site.config.urls}"/>
-    </bean>
-
-    <!-- Setup for a QueryLimitConfigPublisher. -->
-    <bean id="queryLimitConfigPublisher" class="datawave.webservice.query.limit.QueryLimitConfigPublisher" init-method="setup" destroy-method="shutdown">
-        <property name="configuration" ref="queryLimitConfigPublisherConfig"/>
     </bean>
 
     <!-- Configuration for the QueryLimiterImpl instance. -->
@@ -117,5 +115,6 @@
         <property name="mode" value="ENFORCE"/>
         <property name="zkClientBuilder" ref="defaultZkClientBuilder"/>
         <property name="limitConfiguration" ref="queryLimitConfig"/>
+        <property name="limitConfigPublisherConfiguration" ref="queryLimitConfigPublisherConfig"/>
     </bean>
 </beans>

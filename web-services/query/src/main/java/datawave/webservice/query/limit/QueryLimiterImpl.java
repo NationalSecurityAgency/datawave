@@ -11,14 +11,18 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import javax.annotation.PostConstruct;
@@ -48,6 +52,8 @@ import com.google.common.util.concurrent.Striped;
 import datawave.configuration.RefreshLifecycle;
 import datawave.configuration.spring.SpringBean;
 import datawave.core.common.zookeeper.CloseableListener;
+import datawave.core.common.zookeeper.ZkPojoPublisherConfiguration;
+import datawave.core.common.zookeeper.ZkPojoPublisherImpl;
 
 /**
  * The implementation of {@link QueryLimiter}.
@@ -86,7 +92,7 @@ public class QueryLimiterImpl implements QueryLimiter {
 
         /**
          * The query limiter is applying updated configuration, either from a Spring CDI refresh or from a query limit configuration published via the query
-         * limit config publisher.
+         * limit configuration publisher.
          */
         UPDATING,
 
@@ -143,10 +149,23 @@ public class QueryLimiterImpl implements QueryLimiter {
     @SuppressWarnings("CdiInjectionPointsInspection")
     private ApplicationContext applicationContext;
 
-    @SpringBean(name = "queryLimitConfigPublisher")
-    @Inject
-    @SuppressWarnings("CdiInjectionPointsInspection")
-    private QueryLimitConfigPublisher queryLimitConfigPublisher;
+    /**
+     * Creates new, unconfigured publishers of {@link QueryLimitConfiguration} updates. This exists only so that tests can wire in mock publishers; it is never
+     * changed outside of tests.
+     */
+    private Supplier<ZkPojoPublisherImpl<QueryLimitConfiguration>> limitConfigPublisherFactory = () -> new ZkPojoPublisherImpl<>(QueryLimitConfiguration.class);
+
+    /**
+     * The publisher of {@link QueryLimitConfiguration} updates. Created from {@link QueryLimiterImplConfiguration#getLimitConfigPublisherConfiguration()}, and
+     * null if that is null or the limiter is not active.
+     */
+    private ZkPojoPublisherImpl<QueryLimitConfiguration> limitConfigPublisher;
+
+    /**
+     * Publishers that have been replaced or are no longer needed, and must be shut down. A publisher holds its own lock while supplying updates to the
+     * listener, which acquires {@link #lock}, so a publisher must never be shut down while holding the write lock. See {@link #shutdownRetiredPublishers()}.
+     */
+    private final Queue<ZkPojoPublisherImpl<QueryLimitConfiguration>> retiredPublishers = new ConcurrentLinkedQueue<>();
 
     /**
      * The cache of query heartbeats.
@@ -200,18 +219,22 @@ public class QueryLimiterImpl implements QueryLimiter {
     @PostConstruct
     public void setup() {
         log.debug("Setting up limiter");
-        // Connect a new Zookeeper client before obtaining the write lock, if one is needed.
-        PreparedZkClient preparedZkClient = prepareZkClient();
+        // Connect a new Zookeeper client and set up a new limit configuration publisher before obtaining the write lock, if they are needed.
+        QueryLimiterImplConfiguration currentConfig = getConfig();
+        PreparedZkClient preparedZkClient = prepareZkClient(currentConfig);
+        PreparedPublisher preparedPublisher = preparePublisher(currentConfig);
         try {
             lock.writeLock().lock();
             try {
                 // Attempt to activate the limiter.
-                activate(preparedZkClient);
+                activate(preparedZkClient, preparedPublisher);
             } finally {
                 lock.writeLock().unlock();
             }
         } finally {
             closeIfUnused(preparedZkClient);
+            shutdownIfUnused(preparedPublisher);
+            shutdownRetiredPublishers();
         }
     }
 
@@ -229,25 +252,23 @@ public class QueryLimiterImpl implements QueryLimiter {
                 log.debug("Limiter is in a closed state, nothing to do");
                 return;
             }
-            // Fetch the refreshed beans, and connect a new Zookeeper client if the refreshed configuration needs one, before obtaining the write lock.
+            // Fetch the refreshed configuration. Connect a new Zookeeper client and set up a new limit configuration publisher if the refreshed configuration
+            // needs them, before obtaining the write lock. This will reduce the amount of time we are holding the write lock.
             QueryLimiterImplConfiguration refreshedConfig = applicationContext.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class);
-            QueryLimitConfigPublisher refreshedPublisher = applicationContext.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class);
             PreparedZkClient preparedZkClient = prepareZkClient(refreshedConfig);
+            PreparedPublisher preparedPublisher = preparePublisher(refreshedConfig);
             try {
                 lock.writeLock().lock();
                 try {
                     // Check the state again, since the limiter may have been closed while the Zookeeper client was connecting.
                     if (getState() != State.CLOSED) {
-                        log.debug("Refreshing configuration and query limit config publisher, Zookeeper-dependent resources will not be affected");
+                        log.debug("Refreshing configuration, Zookeeper-dependent resources will not be affected");
                         // Put the limiter in an UPDATING state.
                         setState(State.UPDATING);
-                        // Close the limit update listener so that we recreate it after activating the listener.
-                        closeLimitUpdateListener();
-                        // Update the beans.
+                        // Update the configuration.
                         setConfiguration(refreshedConfig);
-                        this.queryLimitConfigPublisher = refreshedPublisher;
-                        // Reactivate the limiter to recreate the limit provider and limit config update listener.
-                        activate(preparedZkClient);
+                        // Reactivate the limiter to recreate the limit provider, and replace the limit configuration publisher if its configuration changed.
+                        activate(preparedZkClient, preparedPublisher);
                     } else {
                         log.debug("Limiter is in a closed state, nothing to do");
                     }
@@ -256,6 +277,8 @@ public class QueryLimiterImpl implements QueryLimiter {
                 }
             } finally {
                 closeIfUnused(preparedZkClient);
+                shutdownIfUnused(preparedPublisher);
+                shutdownRetiredPublishers();
             }
         }
     }
@@ -265,8 +288,10 @@ public class QueryLimiterImpl implements QueryLimiter {
      *
      * @param preparedZkClient
      *            a Zookeeper client connected before obtaining the write lock, to be used if a new Zookeeper client is needed. May be null.
+     * @param preparedPublisher
+     *            a limit configuration publisher set up before obtaining the write lock, to be used if a new publisher is needed. May be null.
      */
-    private void activate(PreparedZkClient preparedZkClient) {
+    private void activate(PreparedZkClient preparedZkClient, PreparedPublisher preparedPublisher) {
         lock.writeLock().lock();
         try {
             log.debug("Activating limiter with configuration {}", this.config);
@@ -278,10 +303,12 @@ public class QueryLimiterImpl implements QueryLimiter {
             if (config.getMode() == QueryLimiterMode.DISABLED) {
                 log.debug("Limiter mode is {}, deactivating limiter", config.getMode());
                 deactivate(State.READY);
+                retireLimitConfigPublisher();
                 closeZookeeperResources();
             } else {
                 log.debug("Limiter mode is {}, activating limiter", config.getMode());
                 // Otherwise, initialize the underlying resources.
+                initLimitConfigPublisher(preparedPublisher);
                 listenForLimitUpdates();
                 initLimitProvider();
                 initZkClient(preparedZkClient);
@@ -308,19 +335,178 @@ public class QueryLimiterImpl implements QueryLimiter {
     }
 
     /**
-     * Listen for updates to the {@link QueryLimitConfiguration} from {@link #queryLimitConfigPublisher}.
+     * Initialize the limit configuration publisher if one is configured. If the publisher configuration changed, the current publisher is retired first, so
+     * that a failure to set up the new publisher leaves no publisher behind. If no publisher is configured, creation of the publisher is skipped.
+     *
+     * @param preparedPublisher
+     *            a publisher set up before obtaining the write lock, or the error that occurred while setting it up. May be null, in which case a new publisher
+     *            is set up while holding the write lock.
+     */
+    private void initLimitConfigPublisher(PreparedPublisher preparedPublisher) {
+        lock.writeLock().lock();
+        try {
+            ZkPojoPublisherConfiguration publisherConfig = this.config.getLimitConfigPublisherConfiguration();
+            // Compare against the publisher's own configuration, since this.config may have been replaced since the publisher was set up.
+            if (this.limitConfigPublisher != null && Objects.equals(publisherConfig, this.limitConfigPublisher.getConfiguration())) {
+                log.debug("Limit configuration publisher configuration is unchanged, skipping initialization");
+                return;
+            }
+
+            retireLimitConfigPublisher();
+
+            if (publisherConfig == null) {
+                log.debug("No limit configuration publisher is configured, skipping initialization");
+                return;
+            }
+
+            if (preparedPublisher != null && Objects.equals(preparedPublisher.config, publisherConfig)) {
+                // Use the publisher set up before obtaining the write lock, or throw the error that occurred while setting it up.
+                if (preparedPublisher.error != null) {
+                    throw preparedPublisher.error;
+                }
+                this.limitConfigPublisher = preparedPublisher.publisher;
+                preparedPublisher.used = true;
+            } else {
+                // A publisher was not set up for this configuration before obtaining the write lock, e.g. because another thread retired it in the meantime.
+                log.debug("No limit configuration publisher was prepared, setting up while holding the write lock");
+                this.limitConfigPublisher = createLimitConfigPublisher(publisherConfig);
+            }
+        } catch (Exception e) {
+            log.error("Failed to initialize limit configuration publisher", e);
+            throw new QueryLimitException("Failed to initialize limit configuration publisher", e);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Read the current configuration.
+     *
+     * @return the configuration, possibly null
+     */
+    private QueryLimiterImplConfiguration getConfig() {
+        lock.readLock().lock();
+        try {
+            return this.config;
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * If activation with the given configuration will need a new limit configuration publisher, set one up. This must be called without holding the write lock,
+     * since setting up a publisher waits for Zookeeper. Any error that occurs is returned within the result rather than thrown, so that it is reported by
+     * {@link #initLimitConfigPublisher(PreparedPublisher)}. The caller must pass the result to {@link #shutdownIfUnused(PreparedPublisher)} after activation.
+     *
+     * @param config
+     *            the configuration that will be activated
+     * @return the prepared publisher, or null if a new publisher is not needed
+     */
+    private PreparedPublisher preparePublisher(QueryLimiterImplConfiguration config) {
+        ZkPojoPublisherConfiguration publisherConfig;
+        lock.readLock().lock();
+        try {
+            // A new publisher is not needed if the limiter will be disabled, or activation will fail before needing it, or none is configured, or the current
+            // publisher has the same configuration.
+            if (config == null || config.getMode() == null || config.getMode() == QueryLimiterMode.DISABLED
+                            || config.getLimitConfigPublisherConfiguration() == null) {
+                return null;
+            }
+            publisherConfig = config.getLimitConfigPublisherConfiguration();
+            if (this.limitConfigPublisher != null && publisherConfig.equals(this.limitConfigPublisher.getConfiguration())) {
+                return null;
+            }
+        } finally {
+            lock.readLock().unlock();
+        }
+
+        try {
+            return new PreparedPublisher(publisherConfig, createLimitConfigPublisher(publisherConfig), null);
+        } catch (Exception e) {
+            return new PreparedPublisher(publisherConfig, null, e);
+        }
+    }
+
+    /**
+     * Create and set up a new limit configuration publisher. This waits for the publisher to connect to Zookeeper and initialize its caches.
+     *
+     * @param publisherConfig
+     *            the publisher configuration
+     * @return the publisher
+     */
+    private ZkPojoPublisherImpl<QueryLimitConfiguration> createLimitConfigPublisher(ZkPojoPublisherConfiguration publisherConfig) {
+        log.debug("Setting up limit configuration publisher with configuration {}", publisherConfig);
+        ZkPojoPublisherImpl<QueryLimitConfiguration> publisher = limitConfigPublisherFactory.get();
+        publisher.setConfiguration(publisherConfig);
+        // The publisher shuts itself down if setup fails.
+        publisher.setup();
+        return publisher;
+    }
+
+    /**
+     * Shut down the prepared publisher if it was not used by activation, e.g. because activation failed before needing it, or the limiter was closed in the
+     * meantime. Must not be called while holding the write lock.
+     *
+     * @param preparedPublisher
+     *            the prepared publisher, may be null
+     */
+    private void shutdownIfUnused(PreparedPublisher preparedPublisher) {
+        if (preparedPublisher != null && preparedPublisher.publisher != null && !preparedPublisher.used) {
+            log.debug("Shutting down unused prepared limit configuration publisher");
+            shutdown(preparedPublisher.publisher);
+        }
+    }
+
+    /**
+     * Close the limit update listener, and queue the current limit configuration publisher to be shut down by {@link #shutdownRetiredPublishers()}.
+     */
+    private void retireLimitConfigPublisher() {
+        lock.writeLock().lock();
+        try {
+            closeLimitUpdateListener();
+            if (this.limitConfigPublisher != null) {
+                log.debug("Retiring limit configuration publisher");
+                this.retiredPublishers.add(this.limitConfigPublisher);
+                this.limitConfigPublisher = null;
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Shut down any retired limit configuration publishers. Must not be called while holding the write lock, see {@link #retiredPublishers}.
+     */
+    private void shutdownRetiredPublishers() {
+        ZkPojoPublisherImpl<QueryLimitConfiguration> publisher;
+        while ((publisher = this.retiredPublishers.poll()) != null) {
+            log.debug("Shutting down retired limit configuration publisher");
+            shutdown(publisher);
+        }
+    }
+
+    private void shutdown(ZkPojoPublisherImpl<QueryLimitConfiguration> publisher) {
+        try {
+            publisher.shutdown();
+        } catch (Exception e) {
+            log.error("Error shutting down limit configuration publisher", e);
+        }
+    }
+
+    /**
+     * Listen for updates to the {@link QueryLimitConfiguration} from {@link #limitConfigPublisher}.
      */
     private void listenForLimitUpdates() {
         lock.writeLock().lock();
         try {
-            // Do not recreate the listener if it already exists. This only needs to be recreated when a new publisher is injected via a CDI refresh.
+            // Do not recreate the listener if it already exists. This only needs to be recreated when the publisher is replaced.
             if (this.limitUpdateListener == null) {
-                if (this.queryLimitConfigPublisher != null) {
+                if (this.limitConfigPublisher != null) {
                     log.debug("Creating listener for query limit configuration updates");
                     Consumer<QueryLimitConfiguration> updateConsumer = createLimitUpdateConsumer();
-                    this.limitUpdateListener = this.queryLimitConfigPublisher.createListener(updateConsumer);
+                    this.limitUpdateListener = this.limitConfigPublisher.createListener(updateConsumer);
                 } else {
-                    log.debug("Query limit configuration publisher is null, unable to listen for query limit configuration updates");
+                    log.debug("No query limit configuration publisher, unable to listen for query limit configuration updates");
                 }
             } else {
                 log.debug("Already listening for query limit configuration updates, skipping initialization");
@@ -332,8 +518,8 @@ public class QueryLimiterImpl implements QueryLimiter {
 
     /**
      * Create a {@link Consumer} that will accept a new {@link QueryLimitConfiguration} and apply the updated limits to this limiter. The consumer throws a
-     * {@link ConfigurationUpdateException} if the update cannot be applied, so that {@link #queryLimitConfigPublisher} records the failure in its publish
-     * attempt. This occurs if the new configuration is null or invalid, the limiter is not in state {@link State#READY} or {@link State#FAILED}, the limiter
+     * {@link ConfigurationUpdateException} if the update cannot be applied, so that {@link #limitConfigPublisher} records the failure in its publish attempt.
+     * This occurs if the new configuration is null or invalid, the limiter is not in state {@link State#READY} or {@link State#FAILED}, the limiter
      * configuration is null, the limiter mode is {@link QueryLimiterMode#DISABLED}, or the limiter fails to re-activate after applying the new configuration.
      * Applying an update to a {@link State#FAILED} limiter re-attempts its activation, even if the new configuration is identical to the current configuration.
      *
@@ -391,7 +577,8 @@ public class QueryLimiterImpl implements QueryLimiter {
                         this.config.setLimitConfiguration(newConfigCopy);
                         // Re-activate the query limiter to reinitialize the limit provider from the new limit config. If activation failed before due to an
                         // invalid query limit config, this will ensure resources like the zookeeper client and heartbeat cache are initialized.
-                        activate(preparedZkClient);
+                        // The publisher configuration is unchanged, so the current publisher is kept.
+                        activate(preparedZkClient, null);
                     } catch (Exception e) {
                         // If an error occurs, it will be for a reason other than the new query limit configuration, e.g. an invalid Zookeeper client config.
                         log.error("Failed to re-activate query limiter after query limit config update");
@@ -461,22 +648,6 @@ public class QueryLimiterImpl implements QueryLimiter {
         } finally {
             lock.writeLock().unlock();
         }
-    }
-
-    /**
-     * If activation with the current configuration will need a new Zookeeper client, connect one. See {@link #prepareZkClient(QueryLimiterImplConfiguration)}.
-     *
-     * @return the prepared client, or null if a new client is not needed
-     */
-    private PreparedZkClient prepareZkClient() {
-        QueryLimiterImplConfiguration currentConfig;
-        lock.readLock().lock();
-        try {
-            currentConfig = this.config;
-        } finally {
-            lock.readLock().unlock();
-        }
-        return prepareZkClient(currentConfig);
     }
 
     /**
@@ -651,15 +822,16 @@ public class QueryLimiterImpl implements QueryLimiter {
         try {
             log.debug("Shutting down limiter");
             deactivate(State.CLOSED);
-            closeLimitUpdateListener();
+            retireLimitConfigPublisher();
             closeZookeeperResources();
         } finally {
             lock.writeLock().unlock();
         }
+        shutdownRetiredPublishers();
     }
 
     /**
-     * Close the listener for updates to the query limit configuration, and remove it from the query limit config publisher.
+     * Close the listener for updates to the query limit configuration, and remove it from the query limit configuration publisher.
      */
     private void closeLimitUpdateListener() {
         // Clean up the limit update listener.
@@ -670,9 +842,9 @@ public class QueryLimiterImpl implements QueryLimiter {
             } catch (Exception e) {
                 log.warn("Error when closing limit config update listener", e);
             }
-            if (this.queryLimitConfigPublisher != null) {
+            if (this.limitConfigPublisher != null) {
                 try {
-                    this.queryLimitConfigPublisher.removeListener(this.limitUpdateListener);
+                    this.limitConfigPublisher.removeListener(this.limitUpdateListener);
                 } catch (Exception e) {
                     log.warn("Error when removing listener from limit config update publisher", e);
                 }
@@ -1037,6 +1209,27 @@ public class QueryLimiterImpl implements QueryLimiter {
 
         private PreparedZkClient(CuratorFramework client, Exception error) {
             this.client = client;
+            this.error = error;
+        }
+    }
+
+    /**
+     * A limit configuration publisher set up before obtaining the write lock, or the error that occurred while setting it up.
+     */
+    private static class PreparedPublisher {
+
+        private final ZkPojoPublisherConfiguration config;
+        private final ZkPojoPublisherImpl<QueryLimitConfiguration> publisher;
+        private final Exception error;
+
+        /**
+         * Whether the publisher was used as the limiter's publisher. Only accessed by the thread that prepared the publisher.
+         */
+        private boolean used;
+
+        private PreparedPublisher(ZkPojoPublisherConfiguration config, ZkPojoPublisherImpl<QueryLimitConfiguration> publisher, Exception error) {
+            this.config = config;
+            this.publisher = publisher;
             this.error = error;
         }
     }

@@ -59,9 +59,6 @@ class QueryLimiterImplMockTest {
     @Mock
     private QueryHeartbeatCache heartbeatCache;
 
-    @Mock
-    private QueryLimitConfigPublisher queryLimitConfigPublisher;
-
     /**
      * Tests for {@link QueryLimiterImpl#checkLimits(String, String, String)}.
      */

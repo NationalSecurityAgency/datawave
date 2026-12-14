@@ -225,6 +225,15 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
     }
 
     /**
+     * Return the configuration supplied via {@link #setConfiguration(ZkPojoPublisherConfiguration)}.
+     *
+     * @return the configuration, possibly null
+     */
+    public ZkPojoPublisherConfiguration getConfiguration() {
+        return config;
+    }
+
+    /**
      * Initialize this {@link ZkPojoPublisherImpl}, starting up internal resources.
      */
     public void setup() {
