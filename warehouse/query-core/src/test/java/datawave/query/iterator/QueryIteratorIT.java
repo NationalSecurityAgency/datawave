@@ -1363,11 +1363,19 @@ public class QueryIteratorIT {
         options.put(UNIQUE_FIELDS, "EVENT_FIELD2[ALL]");
         options.put(QueryParameters.MOST_RECENT_UNIQUE, "true");
 
-        replayAll();
         List<Map.Entry<Key,Document>> results = lookupTask.lookupWithTeardown(baseIterator, options, iterEnv, getShardRange());
-        verifyAll();
 
         eval(results, Collections.singletonList(getBaseExpectedEvent("123.345.458")));
+
+        if (filter != null && mockingDetails(filter).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(filter));
+        }
+        if (iterEnv != null && mockingDetails(iterEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(iterEnv));
+        }
+        if (pluginEnv != null && mockingDetails(pluginEnv).isMock()) {
+            verifyNoMoreInteractions(ignoreStubs(pluginEnv));
+        }
     }
 
     protected void configureIterator() {
