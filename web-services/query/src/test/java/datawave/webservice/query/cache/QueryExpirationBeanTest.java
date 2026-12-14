@@ -2,6 +2,7 @@ package datawave.webservice.query.cache;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.same;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -19,7 +20,8 @@ import datawave.core.query.logic.QueryLogic;
 import datawave.microservice.query.Query;
 import datawave.microservice.query.QueryImpl;
 import datawave.microservice.query.config.QueryExpirationProperties;
-import datawave.microservice.querymetric.BaseQueryMetric;
+import datawave.microservice.querymetric.BaseQueryMetric.Lifecycle;
+import datawave.microservice.querymetric.QueryMetric;
 import datawave.webservice.query.exception.DatawaveErrorCode;
 import datawave.webservice.query.exception.QueryException;
 import datawave.webservice.query.limit.QueryLimiter;
@@ -111,7 +113,7 @@ public class QueryExpirationBeanTest {
         bean.removeIdleOrExpired();
 
         // Verify the query is removed.
-        verifyQueryRemoved(query, DatawaveErrorCode.QUERY_TIMEOUT);
+        verifyQueryRemoved(query, Lifecycle.TIMEOUT, DatawaveErrorCode.QUERY_TIMEOUT);
     }
 
     /**
@@ -129,7 +131,7 @@ public class QueryExpirationBeanTest {
         bean.removeIdleOrExpired();
 
         // Verify the query is removed.
-        verifyQueryRemoved(query, DatawaveErrorCode.QUERY_TIMEOUT);
+        verifyQueryRemoved(query, Lifecycle.NEXTTIMEOUT, DatawaveErrorCode.QUERY_TIMEOUT);
     }
 
     /**
@@ -157,13 +159,13 @@ public class QueryExpirationBeanTest {
         verifyQueryNotRemoved(okayQuery2);
         verifyQueryNotRemoved(okayQuery3);
 
-        verifyQueryRemoved(idleQuery1, DatawaveErrorCode.QUERY_TIMEOUT);
-        verifyQueryRemoved(idleQuery2, DatawaveErrorCode.QUERY_TIMEOUT);
-        verifyQueryRemoved(idleQuery3, DatawaveErrorCode.QUERY_TIMEOUT);
+        verifyQueryRemoved(idleQuery1, Lifecycle.TIMEOUT, DatawaveErrorCode.QUERY_TIMEOUT);
+        verifyQueryRemoved(idleQuery2, Lifecycle.TIMEOUT, DatawaveErrorCode.QUERY_TIMEOUT);
+        verifyQueryRemoved(idleQuery3, Lifecycle.TIMEOUT, DatawaveErrorCode.QUERY_TIMEOUT);
 
-        verifyQueryRemoved(nextTooLongQuery1, DatawaveErrorCode.QUERY_TIMEOUT);
-        verifyQueryRemoved(nextTooLongQuery2, DatawaveErrorCode.QUERY_TIMEOUT);
-        verifyQueryRemoved(nextTooLongQuery3, DatawaveErrorCode.QUERY_TIMEOUT);
+        verifyQueryRemoved(nextTooLongQuery1, Lifecycle.NEXTTIMEOUT, DatawaveErrorCode.QUERY_TIMEOUT);
+        verifyQueryRemoved(nextTooLongQuery2, Lifecycle.NEXTTIMEOUT, DatawaveErrorCode.QUERY_TIMEOUT);
+        verifyQueryRemoved(nextTooLongQuery3, Lifecycle.NEXTTIMEOUT, DatawaveErrorCode.QUERY_TIMEOUT);
     }
 
     /**
@@ -186,15 +188,15 @@ public class QueryExpirationBeanTest {
         bean.close();
 
         // Verify all queries were removed due to a server shutdown.
-        verifyQueryRemoved(okayQuery1, DatawaveErrorCode.SERVER_SHUTDOWN);
-        verifyQueryRemoved(okayQuery2, DatawaveErrorCode.SERVER_SHUTDOWN);
-        verifyQueryRemoved(okayQuery3, DatawaveErrorCode.SERVER_SHUTDOWN);
-        verifyQueryRemoved(idleQuery1, DatawaveErrorCode.SERVER_SHUTDOWN);
-        verifyQueryRemoved(idleQuery2, DatawaveErrorCode.SERVER_SHUTDOWN);
-        verifyQueryRemoved(idleQuery3, DatawaveErrorCode.SERVER_SHUTDOWN);
-        verifyQueryRemoved(nextTooLongQuery1, DatawaveErrorCode.SERVER_SHUTDOWN);
-        verifyQueryRemoved(nextTooLongQuery2, DatawaveErrorCode.SERVER_SHUTDOWN);
-        verifyQueryRemoved(nextTooLongQuery3, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(okayQuery1, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(okayQuery2, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(okayQuery3, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(idleQuery1, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(idleQuery2, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(idleQuery3, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(nextTooLongQuery1, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(nextTooLongQuery2, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
+        verifyQueryRemoved(nextTooLongQuery3, Lifecycle.SHUTDOWN, DatawaveErrorCode.SERVER_SHUTDOWN);
     }
 
     /**
@@ -299,8 +301,7 @@ public class QueryExpirationBeanTest {
         when(queryLogic.getCollectQueryMetrics()).thenReturn(true);
         // noinspection unchecked
         when(query.getLogic()).thenReturn(queryLogic);
-        BaseQueryMetric metric = Mockito.mock(BaseQueryMetric.class);
-        when(query.getMetric()).thenReturn(metric);
+        when(query.getMetric()).thenReturn(new QueryMetric());
 
         // Add the query to the cache.
         queryCache.put(settings.getId().toString(), query);
@@ -331,12 +332,13 @@ public class QueryExpirationBeanTest {
         assertThat(query.getSettings().getUncaughtExceptionHandler()).isNull();
     }
 
-    private void verifyQueryRemoved(RunningQuery query, DatawaveErrorCode errorCode) throws Exception {
+    private void verifyQueryRemoved(RunningQuery query, Lifecycle lifecycle, DatawaveErrorCode errorCode) throws Exception {
         Query settings = query.getSettings();
         String queryId = settings.getId().toString();
 
-        // Verify the metric bean updated metrics for the query.
-        verify(metricsBean).updateMetric(query.getMetric());
+        // Verify the recorded lifecycle and metrics update.
+        assertThat(query.getMetric().getLifecycle()).isEqualTo(lifecycle);
+        verify(metricsBean).updateMetric(same(query.getMetric()));
 
         // Verify that the query was canceled if it had an active call.
         if (query.hasActiveCall()) {
