@@ -119,7 +119,7 @@ public class AnnotationServiceStartupTest {
         private final org.apache.accumulo.core.client.AccumuloClient accumuloClient;
 
         public MockInMemoryAccumuloConnectionFactory(String username, String instanceName) throws Exception {
-            InMemoryAccumulo inMemoryInstance = InMemoryAccumulo.getInstance(instanceName);
+            InMemoryAccumulo inMemoryInstance = InMemoryAccumulo.getCachedInstance(instanceName);
             this.accumuloClient = new InMemoryAccumuloClient(username, inMemoryInstance);
             accumuloClient.securityOperations().changeUserAuthorizations(username, new org.apache.accumulo.core.security.Authorizations("PUBLIC", "PRIVATE"));
         }

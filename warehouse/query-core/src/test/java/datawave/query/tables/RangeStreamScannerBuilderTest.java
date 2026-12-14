@@ -31,7 +31,7 @@ import datawave.microservice.query.QueryImpl;
 import datawave.webservice.query.util.QueryUncaughtExceptionHandler;
 
 public class RangeStreamScannerBuilderTest implements BaseScannerSessionTest<RangeStreamScannerBuilder> {
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(RangeStreamScannerBuilderTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(RangeStreamScannerBuilderTest.class.getName());
 
     private static AccumuloClient client;
     private static final String tableName = "shard";

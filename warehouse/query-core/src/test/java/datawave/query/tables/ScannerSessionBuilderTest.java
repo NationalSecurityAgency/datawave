@@ -31,7 +31,7 @@ import datawave.webservice.query.util.QueryUncaughtExceptionHandler;
 
 public class ScannerSessionBuilderTest implements BaseScannerSessionTest<ScannerSessionBuilder> {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(ScannerSessionBuilderTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ScannerSessionBuilderTest.class.getName());
 
     private static AccumuloClient client;
     private static final String tableName = "shard";

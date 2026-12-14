@@ -74,7 +74,8 @@ public class ContentQueryLogicFunctionalTest {
 
     @BeforeAll
     public static void setUp() throws Exception {
-        InMemoryAccumuloClient client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance(ContentQueryLogicFunctionalTest.class.toString()));
+        InMemoryAccumuloClient client = new InMemoryAccumuloClient("root",
+                        InMemoryAccumulo.getCachedInstance(ContentQueryLogicFunctionalTest.class.toString()));
         QueryTestTableHelper qtth = new QueryTestTableHelper(client, log);
         connector = qtth.client;
         WiseGuysIngest.writeItAll(connector, WiseGuysIngest.WhatKindaRange.DOCUMENT);

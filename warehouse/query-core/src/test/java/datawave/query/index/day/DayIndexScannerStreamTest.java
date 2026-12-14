@@ -50,7 +50,7 @@ class DayIndexScannerStreamTest {
 
     @BeforeAll
     public static void setup() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(DayIndexScannerStreamTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(DayIndexScannerStreamTest.class.getName());
         ingestUtil = new DayIndexIngestUtil(instance);
         ingestUtil.writeData();
     }

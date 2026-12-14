@@ -59,7 +59,7 @@ public class RegexFunctionQueryTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance(RegexFunctionQueryTest.class.getName()));
+        client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(RegexFunctionQueryTest.class.getName()));
         for (String table : Set.of(TableName.SHARD, TableName.SHARD_INDEX, TableName.SHARD_RINDEX, TableName.METADATA)) {
             client.tableOperations().create(table);
         }

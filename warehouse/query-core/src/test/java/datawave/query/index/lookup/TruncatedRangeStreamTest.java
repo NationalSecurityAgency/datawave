@@ -59,7 +59,7 @@ public class TruncatedRangeStreamTest {
     private final List<String> expected = new ArrayList<>();
     private final List<String> results = new ArrayList<>();
 
-    private final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(TruncatedRangeStreamTest.class.getName());
+    private final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(TruncatedRangeStreamTest.class.getName());
     private final AccumuloClient client = new InMemoryAccumuloClient("", instance);
     private final Authorizations auths = new Authorizations("VIZ-A", "VIZ-B", "VIZ-C");
     private final String indexTableName = TableName.TRUNCATED_SHARD_INDEX;

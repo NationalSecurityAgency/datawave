@@ -21,12 +21,12 @@ public class MockAccumuloConfiguration {
     @Bean
     @Qualifier("warehouse")
     public InMemoryAccumulo warehouseInstance(@Qualifier("warehouse") AccumuloProperties warehouseProperties) {
-        return InMemoryAccumulo.getInstance(warehouseProperties.getInstanceName());
+        return InMemoryAccumulo.getCachedInstance(warehouseProperties.getInstanceName());
     }
 
     @Bean
     @Qualifier("warehouse")
     public AccumuloClient warehouseClient(@Qualifier("warehouse") AccumuloProperties warehouseProperties) throws AccumuloSecurityException {
-        return new InMemoryAccumuloClient(warehouseProperties.getUsername(), InMemoryAccumulo.getInstance(warehouseProperties.getInstanceName()));
+        return new InMemoryAccumuloClient(warehouseProperties.getUsername(), InMemoryAccumulo.getCachedInstance(warehouseProperties.getInstanceName()));
     }
 }

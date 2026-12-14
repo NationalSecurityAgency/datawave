@@ -59,7 +59,7 @@ public class DiscoveryTransformerTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(DiscoveryTransformerTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(DiscoveryTransformerTest.class.getName());
         client = new InMemoryAccumuloClient("", instance);
         client.tableOperations().create(METADATA_TABLE_NAME);
     }

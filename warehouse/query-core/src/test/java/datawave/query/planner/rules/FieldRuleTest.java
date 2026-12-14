@@ -78,7 +78,7 @@ public class FieldRuleTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(FieldRuleTest.class.getSimpleName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(FieldRuleTest.class.getSimpleName());
         clientForTest = new InMemoryAccumuloClient("", instance);
         VisibilityWiseGuysIngestWithModel.writeItAll(clientForTest);
     }

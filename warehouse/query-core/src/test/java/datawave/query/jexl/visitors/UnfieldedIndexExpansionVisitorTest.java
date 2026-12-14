@@ -46,7 +46,7 @@ import datawave.util.time.DateHelper;
 
 public class UnfieldedIndexExpansionVisitorTest {
 
-    private static InMemoryAccumulo instance = InMemoryAccumulo.getInstance(UnfieldedIndexExpansionVisitorTest.class.toString());
+    private static InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(UnfieldedIndexExpansionVisitorTest.class.toString());
     private static AccumuloClient conn;
 
     private final static Long timestamp = DateHelper.parse("20210101").getTime();

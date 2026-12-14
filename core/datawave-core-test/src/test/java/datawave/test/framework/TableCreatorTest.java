@@ -22,7 +22,7 @@ class TableCreatorTest {
 
     @BeforeEach
     void createClient() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(getClass().getSimpleName() + "-" + UUID.randomUUID());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(getClass().getSimpleName() + "-" + UUID.randomUUID());
         client = new InMemoryAccumuloClient("root", instance);
     }
 

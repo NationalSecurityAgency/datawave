@@ -78,7 +78,7 @@ class IndexFieldHoleTest {
      */
     @BeforeEach
     void setUp() throws AccumuloSecurityException, AccumuloException, TableExistsException {
-        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance(AllFieldMetadataHelper.class.toString()));
+        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(AllFieldMetadataHelper.class.toString()));
         if (!accumuloClient.tableOperations().exists(TABLE_METADATA)) {
             accumuloClient.tableOperations().create(TABLE_METADATA);
         }

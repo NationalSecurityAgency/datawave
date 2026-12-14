@@ -82,7 +82,7 @@ public abstract class IndexConversionUtils {
         macClient = mac.createAccumuloClient("root", new PasswordToken(PASS));
         macTops = macClient.tableOperations();
 
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(IndexConversionUtils.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(IndexConversionUtils.class.getName());
         imaClient = new InMemoryAccumuloClient("root", instance);
         imaTops = imaClient.tableOperations();
 

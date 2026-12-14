@@ -68,7 +68,7 @@ public class MetadataHelperTest {
 
     @BeforeEach
     public void setup() throws AccumuloException, TableExistsException, AccumuloSecurityException {
-        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance(MetadataHelperTest.class.toString()));
+        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(MetadataHelperTest.class.toString()));
         if (!accumuloClient.tableOperations().exists(TABLE_METADATA)) {
             accumuloClient.tableOperations().create(TABLE_METADATA);
         }

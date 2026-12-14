@@ -53,7 +53,7 @@ public class BitSetIndexEntryIteratorTest {
     @BeforeAll
     public static void setup() throws Exception {
         // should port over to MiniAccumuloCluster at some point
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(BitSetIndexEntryIteratorTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(BitSetIndexEntryIteratorTest.class.getName());
         ingestUtil = new DayIndexIngestUtil(instance);
         ingestUtil.writeData();
     }

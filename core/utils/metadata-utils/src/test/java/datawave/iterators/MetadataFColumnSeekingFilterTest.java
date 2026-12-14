@@ -62,7 +62,7 @@ class MetadataFColumnSeekingFilterTest {
 
     @BeforeAll
     public static void setup() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(MetadataFColumnSeekingFilterTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(MetadataFColumnSeekingFilterTest.class.getName());
         client = new InMemoryAccumuloClient("", instance);
         client.tableOperations().create(METADATA_TABLE_NAME);
         writeData();

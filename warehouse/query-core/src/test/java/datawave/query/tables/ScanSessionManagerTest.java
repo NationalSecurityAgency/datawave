@@ -41,7 +41,7 @@ import datawave.table.constants.TableName;
 
 public class ScanSessionManagerTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(ScanSessionManagerTest.class.getSimpleName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ScanSessionManagerTest.class.getSimpleName());
     private static AccumuloClient client;
 
     private final String tableName = TableName.SHARD;

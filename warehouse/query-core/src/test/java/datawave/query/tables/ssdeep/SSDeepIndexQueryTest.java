@@ -121,7 +121,7 @@ public class SSDeepIndexQueryTest {
     public static void loadData() throws Exception {
         final String tableName = SSDeepIndexHandler.DEFAULT_SSDEEP_INDEX_TABLE_NAME;
 
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance("ssdeepTestInstance");
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance("ssdeepTestInstance");
         accumuloClient = new InMemoryAccumuloClient("root", i);
 
         /* create the table */

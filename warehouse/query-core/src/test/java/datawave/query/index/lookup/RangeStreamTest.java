@@ -60,7 +60,7 @@ import datawave.test.JexlNodeAssert;
  */
 public class RangeStreamTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(RangeStreamTest.class.toString());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(RangeStreamTest.class.toString());
     private static AccumuloClient client;
     private ShardQueryConfiguration config;
 

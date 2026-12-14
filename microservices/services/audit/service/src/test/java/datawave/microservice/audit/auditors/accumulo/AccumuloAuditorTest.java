@@ -163,7 +163,7 @@ public class AccumuloAuditorTest {
         @Bean
         public AccumuloClient accumuloClient(AccumuloAuditProperties accumuloAuditProperties) throws AccumuloSecurityException {
             Accumulo accumulo = accumuloAuditProperties.getAccumuloConfig();
-            return new InMemoryAccumuloClient(accumulo.getUsername(), InMemoryAccumulo.getInstance(accumulo.getInstanceName()));
+            return new InMemoryAccumuloClient(accumulo.getUsername(), InMemoryAccumulo.getCachedInstance(accumulo.getInstanceName()));
         }
     }
 }

@@ -45,7 +45,7 @@ public class EdgeMetadataCQStripperCombinerTest {
     @BeforeEach
     public void init() throws Exception {
 
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance(EdgeMetadataCQStripperCombinerTest.class.toString());
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(EdgeMetadataCQStripperCombinerTest.class.toString());
         accumuloClient = new InMemoryAccumuloClient("root", i);
 
         // Create a table

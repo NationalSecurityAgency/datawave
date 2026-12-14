@@ -131,7 +131,7 @@ public class ExcerptIT extends AbstractQueryTest {
 
     @BeforeAll
     public static void setupIngest() throws AccumuloSecurityException, AccumuloException {
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance(TermFrequencyContextIT.class.getName());
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(TermFrequencyContextIT.class.getName());
         client = new InMemoryAccumuloClient("", i);
 
         ingest = new AbstractIngest(client, auths);

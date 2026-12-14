@@ -41,7 +41,7 @@ public class SizesTest extends AbstractQueryTest {
     private static final Logger log = LoggerFactory.getLogger(SizesTest.class);
 
     // static utilities for test
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(SizesTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(SizesTest.class.getName());
     private static AccumuloClient clientForSetup;
     private static SizesIngest ingest;
 

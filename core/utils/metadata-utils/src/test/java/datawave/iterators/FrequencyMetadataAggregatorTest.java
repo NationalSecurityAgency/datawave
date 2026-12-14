@@ -64,7 +64,7 @@ public class FrequencyMetadataAggregatorTest {
 
     @BeforeEach
     public void setUp() throws Exception {
-        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance(FrequencyMetadataAggregatorTest.class.toString()));
+        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(FrequencyMetadataAggregatorTest.class.toString()));
         if (!accumuloClient.tableOperations().exists(TABLE_METADATA)) {
             accumuloClient.tableOperations().create(TABLE_METADATA);
         }

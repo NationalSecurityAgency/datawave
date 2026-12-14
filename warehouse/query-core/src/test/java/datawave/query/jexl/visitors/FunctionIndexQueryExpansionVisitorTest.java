@@ -322,7 +322,7 @@ public class FunctionIndexQueryExpansionVisitorTest {
 
         // Create an in-memory accumulo instance and write the data index table.
         InMemoryAccumuloClient client = new InMemoryAccumuloClient("root",
-                        InMemoryAccumulo.getInstance(FunctionIndexQueryExpansionVisitorTest.class.getName()));
+                        InMemoryAccumulo.getCachedInstance(FunctionIndexQueryExpansionVisitorTest.class.getName()));
         client.tableOperations().create(TableName.DATE_INDEX);
         DateIndexTestIngest.writeItAll(client);
 

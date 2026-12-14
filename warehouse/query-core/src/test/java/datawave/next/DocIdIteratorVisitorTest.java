@@ -812,7 +812,7 @@ public class DocIdIteratorVisitorTest extends FieldIndexDataTestUtil {
 
         @BeforeEach
         void setupFixture() throws Exception {
-            client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance(getClass().getName()));
+            client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(getClass().getName()));
             new QueryTestTableHelper(client, Logger.getLogger(getClass()));
             client.securityOperations().changeUserAuthorizations("root", auths);
             writeFixture();

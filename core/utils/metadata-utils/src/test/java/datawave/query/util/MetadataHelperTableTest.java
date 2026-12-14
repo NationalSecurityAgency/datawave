@@ -74,7 +74,7 @@ public class MetadataHelperTableTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(MetadataHelperTableTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(MetadataHelperTableTest.class.getName());
         client = new InMemoryAccumuloClient("", instance);
         client.tableOperations().create(METADATA_TABLE_NAME);
         writeData();

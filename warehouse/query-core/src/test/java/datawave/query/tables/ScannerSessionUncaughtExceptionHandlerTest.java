@@ -45,7 +45,7 @@ import datawave.webservice.query.util.QueryUncaughtExceptionHandler;
  */
 public class ScannerSessionUncaughtExceptionHandlerTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(ScannerSessionUncaughtExceptionHandlerTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ScannerSessionUncaughtExceptionHandlerTest.class.getName());
 
     private static final String tableName = "shard";
     private static final Long ts = System.currentTimeMillis();

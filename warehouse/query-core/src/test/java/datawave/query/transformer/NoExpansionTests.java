@@ -79,7 +79,7 @@ public class NoExpansionTests extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(NoExpansionTests.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(NoExpansionTests.class.getName());
         clientForSetup = new InMemoryAccumuloClient("", instance);
 
         // this helper class will generate the extra index tables

@@ -49,7 +49,7 @@ public class DateIndexQueryExpansionVisitorTest {
     @BeforeAll
     public static void before() throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("GMT"));
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance(DateIndexQueryExpansionVisitorTest.class.getName());
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(DateIndexQueryExpansionVisitorTest.class.getName());
         client = new InMemoryAccumuloClient("root", i);
     }
 

@@ -61,7 +61,7 @@ public class QueryTestTableHelper {
     public QueryTestTableHelper(String instanceName, Logger log, RebuildingScannerTestHelper.TEARDOWN teardown, RebuildingScannerTestHelper.INTERRUPT interrupt)
                     throws AccumuloSecurityException, AccumuloException, TableExistsException, TableNotFoundException {
         // create mock instance and connector
-        InMemoryAccumulo acu = InMemoryAccumulo.getInstance(instanceName);
+        InMemoryAccumulo acu = InMemoryAccumulo.getCachedInstance(instanceName);
         this.client = RebuildingScannerTestHelper.getClient(acu, "root", new PasswordToken(""), teardown, interrupt);
         this.log = log;
 

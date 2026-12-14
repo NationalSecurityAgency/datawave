@@ -61,7 +61,7 @@ class PhraseTermQueryTest extends AbstractQueryTest {
 
     @BeforeAll
     static void createData() throws Exception {
-        client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance(PhraseTermQueryTest.class.getSimpleName() + "-" + UUID.randomUUID()));
+        client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(PhraseTermQueryTest.class.getSimpleName() + "-" + UUID.randomUUID()));
         client.securityOperations().changeUserAuthorizations("root", AUTHS);
         TableCreator.createTables(client);
         TableWriter.write(client, List.of(field("UUID", List.of("one", "two", "three"), I, E), field("ANCHOR", List.of("all"), I, E),

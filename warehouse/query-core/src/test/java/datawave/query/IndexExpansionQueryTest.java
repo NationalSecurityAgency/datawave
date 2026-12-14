@@ -198,7 +198,7 @@ public class IndexExpansionQueryTest extends AbstractQueryTest {
         } else {
             // do not use a rebuilding scanner because the test requires exceptions to propagate
             // all the way back to the client.
-            InMemoryAccumulo instance = InMemoryAccumulo.getInstance(IndexExpansionQueryTest.class.getName());
+            InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(IndexExpansionQueryTest.class.getName());
             client = new InMemoryAccumuloClient("root", instance);
         }
 

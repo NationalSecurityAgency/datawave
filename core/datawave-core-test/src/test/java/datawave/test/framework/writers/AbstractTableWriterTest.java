@@ -42,7 +42,7 @@ public abstract class AbstractTableWriterTest {
     @BeforeEach
     void createClientAndTables() throws Exception {
         // a fresh instance per test method, so entries written by one test cannot be scanned by another
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(getClass().getSimpleName() + "-" + UUID.randomUUID());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(getClass().getSimpleName() + "-" + UUID.randomUUID());
         client = new InMemoryAccumuloClient("root", instance);
         TableCreator.createTables(client);
         client.securityOperations().changeUserAuthorizations("root", AUTHS);

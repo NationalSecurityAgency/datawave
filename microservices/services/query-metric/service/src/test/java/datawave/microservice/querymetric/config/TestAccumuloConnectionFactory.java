@@ -64,7 +64,7 @@ class TestAccumuloConnectionFactory extends AccumuloConnectionFactoryImpl {
             super(connectionPoolProperties.getUsername(), connectionPoolProperties.getPassword(), "mock", "mock");
             this.connectionPoolProperties = connectionPoolProperties;
             try (AccumuloClient accumuloClient = new InMemoryAccumuloClient(connectionPoolProperties.getUsername(),
-                            InMemoryAccumulo.getInstance(connectionPoolProperties.getInstance()))) {
+                            InMemoryAccumulo.getCachedInstance(connectionPoolProperties.getInstance()))) {
                 accumuloClient.securityOperations().changeUserAuthorizations(accumuloClient.whoami(), new Authorizations("PUBLIC", "A", "B", "C"));
             } catch (AccumuloSecurityException e) {
                 log.error(e.getMessage(), e);
@@ -73,7 +73,7 @@ class TestAccumuloConnectionFactory extends AccumuloConnectionFactoryImpl {
 
         public PooledObject<AccumuloClient> makeObject() throws Exception {
             return new DefaultPooledObject(new InMemoryAccumuloClient(this.connectionPoolProperties.getUsername(),
-                            InMemoryAccumulo.getInstance(connectionPoolProperties.getInstance())));
+                            InMemoryAccumulo.getCachedInstance(connectionPoolProperties.getInstance())));
         }
     }
 }

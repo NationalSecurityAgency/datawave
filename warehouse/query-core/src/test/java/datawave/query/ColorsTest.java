@@ -93,7 +93,7 @@ public class ColorsTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance(ColorsTest.class.getName());
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(ColorsTest.class.getName());
         client = new InMemoryAccumuloClient("", i);
 
         ColorsIngest.writeData(client);

@@ -30,7 +30,7 @@ class AbstractIngestTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance(UUID.randomUUID().toString()));
+        client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(UUID.randomUUID().toString()));
         ingest = new AbstractIngest(client, AUTHS);
     }
 

@@ -70,7 +70,7 @@ public class MultiNormalizerTest extends AbstractQueryTest {
         return auths;
     }
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(MultiNormalizerTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(MultiNormalizerTest.class.getName());
     private static AccumuloClient clientForSetup;
     private static final IndexIngestUtil ingestUtil = new IndexIngestUtil();
 

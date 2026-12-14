@@ -60,7 +60,7 @@ public class ShardReindexVerificationMapperTest {
         config = new Configuration();
         context = mock(Mapper.Context.class);
 
-        instance = InMemoryAccumulo.getInstance(this.getClass().toString());
+        instance = InMemoryAccumulo.getCachedInstance(this.getClass().toString());
         accumuloClient = new InMemoryAccumuloClient("root", instance);
 
         lenient().doReturn(config).when(context).getConfiguration();

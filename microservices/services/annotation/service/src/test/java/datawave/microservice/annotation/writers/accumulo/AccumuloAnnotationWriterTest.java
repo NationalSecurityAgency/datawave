@@ -321,7 +321,7 @@ public class AccumuloAnnotationWriterTest {
         private final AccumuloClient accumuloClient;
 
         public MockInMemoryAccumuloConnectionFactory(String username, String instanceName) throws Exception {
-            InMemoryAccumulo inMemoryInstance = InMemoryAccumulo.getInstance(instanceName);
+            InMemoryAccumulo inMemoryInstance = InMemoryAccumulo.getCachedInstance(instanceName);
             this.accumuloClient = new InMemoryAccumuloClient(username, inMemoryInstance);
             accumuloClient.securityOperations().changeUserAuthorizations(username, new Authorizations("PUBLIC", "PRIVATE"));
         }

@@ -34,7 +34,7 @@ public class TruncatedIndexScannerTest {
 
     private static final Logger log = LoggerFactory.getLogger(TruncatedIndexScannerTest.class);
 
-    private final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(TruncatedIndexScannerTest.class.getName());
+    private final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(TruncatedIndexScannerTest.class.getName());
     private final AccumuloClient client = new InMemoryAccumuloClient("", instance);
     private final Authorizations auths = new Authorizations("VIZ-A", "VIZ-B", "VIZ-C");
     private final String indexTableName = TableName.TRUNCATED_SHARD_INDEX;

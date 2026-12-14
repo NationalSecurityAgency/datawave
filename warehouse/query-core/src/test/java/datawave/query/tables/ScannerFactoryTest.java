@@ -29,7 +29,7 @@ import datawave.table.constants.TableName;
 
 class ScannerFactoryTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(ScannerFactoryTest.class.getSimpleName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ScannerFactoryTest.class.getSimpleName());
     private static ScannerFactory scannerFactory;
     private static final ShardQueryConfiguration config = new ShardQueryConfiguration();
 

@@ -137,7 +137,7 @@ public class ListIvaratorUnionQueryTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(ListIvaratorUnionQueryTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ListIvaratorUnionQueryTest.class.getName());
         client = new InMemoryAccumuloClient("", instance);
 
         ingest = new AbstractIngest(client, auths);

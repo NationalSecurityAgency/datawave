@@ -152,7 +152,7 @@ public class IntermediateResultsQueryTest extends AbstractQueryTest {
             mac.start();
             client = mac.createAccumuloClient("root", new PasswordToken(PASSWORD));
         } else {
-            InMemoryAccumulo instance = InMemoryAccumulo.getInstance(IntermediateResultsQueryTest.class.getName());
+            InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(IntermediateResultsQueryTest.class.getName());
             client = new InMemoryAccumuloClient("root", instance);
         }
 

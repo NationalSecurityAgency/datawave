@@ -42,7 +42,7 @@ public class DiscoveryIteratorTest {
 
     @Test
     public void testHappyPath() throws Throwable {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance("DiscoveryIteratorTest");
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("DiscoveryIteratorTest");
         AccumuloClient client = new InMemoryAccumuloClient("root", instance);
 
         client.tableOperations().create("index");
@@ -202,7 +202,7 @@ public class DiscoveryIteratorTest {
 
     @Test
     public void testReverseIndex() throws Throwable {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance("DiscoveryIteratorTest");
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("DiscoveryIteratorTest");
         AccumuloClient client = new InMemoryAccumuloClient("root", instance);
 
         client.tableOperations().create("reverseIndex");

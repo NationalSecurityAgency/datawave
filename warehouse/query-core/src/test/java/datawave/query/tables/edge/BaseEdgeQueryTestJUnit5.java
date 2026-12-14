@@ -228,7 +228,7 @@ public abstract class BaseEdgeQueryTestJUnit5 {
         // Need to set SDFs after setting the timezone to GMT, else dates will be EST and converted to GMT
         simpleFormat = new SimpleDateFormat("yyyyMMdd");
 
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance(BaseEdgeQueryTestJUnit5.class.toString());
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(BaseEdgeQueryTestJUnit5.class.toString());
         client = new InMemoryAccumuloClient("root", i);
 
         // Create the CB tables

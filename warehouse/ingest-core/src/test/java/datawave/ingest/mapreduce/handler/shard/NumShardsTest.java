@@ -187,7 +187,7 @@ public class NumShardsTest {
                     throws AccumuloException, AccumuloSecurityException, TableExistsException, TableNotFoundException, IOException, ParseException {
         // configure mock accumulo instance and populate with a couple of multiple numshards entries
         PasswordToken noPasswordToken = new PasswordToken();
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance("mock");
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance("mock");
         AccumuloClient client = new InMemoryAccumuloClient("root", i);
 
         Configuration conf = new Configuration();
@@ -259,7 +259,7 @@ public class NumShardsTest {
                     throws AccumuloException, AccumuloSecurityException, TableExistsException, TableNotFoundException, IOException, ParseException {
         // configure mock accumulo instance and populate with a couple of multiple numshards entries
         PasswordToken noPasswordToken = new PasswordToken();
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance("mock2");
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance("mock2");
         AccumuloClient client = new InMemoryAccumuloClient("root", i);
 
         Configuration conf = new Configuration();

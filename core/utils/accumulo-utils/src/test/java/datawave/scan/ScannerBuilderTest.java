@@ -25,7 +25,7 @@ import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 
 public class ScannerBuilderTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(ScannerBuilderTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ScannerBuilderTest.class.getName());
 
     private static AccumuloClient client;
     private static final String tableName = "shard";

@@ -43,7 +43,7 @@ import datawave.webservice.query.util.QueryUncaughtExceptionHandler;
  */
 public class BatchScannerSessionThreadingTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getInstance(BatchScannerSessionThreadingTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(BatchScannerSessionThreadingTest.class.getName());
 
     private static final String tableName = "shard";
 

@@ -83,7 +83,7 @@ public class DateIndexHelperTest implements ApplicationContextAware {
         System.setProperty("file.encoding", "UTF8");
 
         // create mock instance and connector
-        InMemoryAccumulo i = InMemoryAccumulo.getInstance(DateIndexHelperTest.class.getName());
+        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(DateIndexHelperTest.class.getName());
         client = new InMemoryAccumuloClient("root", i);
         recordWriter = new MockAccumuloRecordWriter();
         TableOperations tops = client.tableOperations();

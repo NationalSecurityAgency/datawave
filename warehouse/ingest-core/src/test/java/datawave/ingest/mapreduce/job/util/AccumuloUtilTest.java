@@ -28,7 +28,7 @@ public class AccumuloUtilTest {
 
     @BeforeEach
     public void setup() throws AccumuloSecurityException, AccumuloException, TableExistsException, TableNotFoundException {
-        instance = InMemoryAccumulo.getInstance(this.getClass().toString());
+        instance = InMemoryAccumulo.getCachedInstance(this.getClass().toString());
         accumuloClient = new InMemoryAccumuloClient("root", instance);
 
         // test1 will act as a simulated metadata table

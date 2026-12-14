@@ -79,7 +79,7 @@ public class ModelBeanTest {
         ReflectionTestUtils.setField(bean, "connectionFactory", connectionFactory);
         ReflectionTestUtils.setField(bean, "cache", cache);
 
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance("test");
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("test");
         client = new InMemoryAccumuloClient("root", instance);
 
         DatawaveUser user = new DatawaveUser(SubjectIssuerDNPair.of(userDN, issuerDN), UserType.USER, Arrays.asList(auths), null, null, 0L);

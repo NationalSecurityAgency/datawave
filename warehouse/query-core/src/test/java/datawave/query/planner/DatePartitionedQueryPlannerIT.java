@@ -129,7 +129,7 @@ class DatePartitionedQueryPlannerIT extends AbstractQueryTest {
     @BeforeAll
     static void beforeAll() throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("GMT"));
-        client = new InMemoryAccumuloClient("", InMemoryAccumulo.getInstance(DatePartitionedQueryPlannerIT.class.getName()));
+        client = new InMemoryAccumuloClient("", InMemoryAccumulo.getCachedInstance(DatePartitionedQueryPlannerIT.class.getName()));
     }
 
     @BeforeEach

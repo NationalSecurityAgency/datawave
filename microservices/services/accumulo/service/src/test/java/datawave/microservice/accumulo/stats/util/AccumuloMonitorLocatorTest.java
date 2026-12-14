@@ -38,7 +38,7 @@ public class AccumuloMonitorLocatorTest {
     public void setup() throws Exception {
         Properties testProperties = new Properties();
         testProperties.setProperty(ClientProperty.INSTANCE_ZOOKEEPERS.getKey(), String.format("localhost:%d", ZK_PORT));
-        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getInstance("testInstance")) {
+        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance("testInstance")) {
             @Override
             public Properties properties() {
                 return testProperties;

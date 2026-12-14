@@ -52,13 +52,14 @@ public class InMemoryAccumulo {
     final AtomicInteger tableIdCounter = new AtomicInteger(0);
 
     /**
-     * Gets or creates a named InMemoryAccumulo instance. Named instances allow multiple clients to share the same underlying data (tables, users, etc).
+     * Gets the InMemoryAccumulo instance with the given name from the instance cache, creating and caching one if it does not exist. Cached instances allow
+     * multiple clients to share the same underlying data (tables, users, etc).
      *
      * @param instanceName
-     *            the name for this instance
-     * @return the InMemoryAccumulo for the given name
+     *            the name of the cached instance
+     * @return the cached InMemoryAccumulo for the given name
      */
-    public static InMemoryAccumulo getInstance(String instanceName) {
+    public static InMemoryAccumulo getCachedInstance(String instanceName) {
         synchronized (namedInstances) {
             return namedInstances.computeIfAbsent(instanceName, k -> new InMemoryAccumulo());
         }

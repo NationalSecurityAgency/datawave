@@ -45,7 +45,7 @@ import reactor.core.Disposable;
 class AnnotationSplitDeliveryTest {
     @Test
     void confirmedApiWriteIsConsumedAndPersistedBySeparateWriterContext() throws Exception {
-        AccumuloClient client = new InMemoryAccumuloClient("writer", InMemoryAccumulo.getInstance("annotation-split-" + UUID.randomUUID()));
+        AccumuloClient client = new InMemoryAccumuloClient("writer", InMemoryAccumulo.getCachedInstance("annotation-split-" + UUID.randomUUID()));
         client.securityOperations().changeUserAuthorizations("writer", new Authorizations("PUBLIC", "PRIVATE"));
         AccumuloConnectionFactory writerFactory = Mockito.mock(AccumuloConnectionFactory.class);
         Mockito.when(writerFactory.getClient(anyString(), anyCollection(), anyString(), any(), anyMap())).thenReturn(client);

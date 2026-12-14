@@ -60,7 +60,7 @@ public class LenientFieldsTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getInstance(LenientFieldsTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(LenientFieldsTest.class.getName());
         client = new InMemoryAccumuloClient("root", instance);
 
         QueryTestTableHelper tableHelper = new QueryTestTableHelper(client, log);
