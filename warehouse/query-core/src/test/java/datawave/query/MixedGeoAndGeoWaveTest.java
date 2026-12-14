@@ -360,7 +360,7 @@ public class MixedGeoAndGeoWaveTest extends AbstractQueryTest {
         // Metadata cache keys do not distinguish the isolated instance from the shared fixture.
         MetadataCacheManager metadataCacheManager = new MetadataCacheManager(metadataHelperCacheManager);
         metadataCacheManager.evictCaches();
-        try (AccumuloClient boundaryClient = new InMemoryAccumuloClient("root", new InMemoryInstance())) {
+        try (AccumuloClient boundaryClient = new InMemoryAccumuloClient("root", new InMemoryAccumulo())) {
             boundaryClient.securityOperations().changeUserAuthorizations("root", auths);
             MixedGeoAndGeoWaveIngest.ingestData(boundaryClient, POINT_FIELD, boundaryPoints, 0, BEGIN_DATE);
             new IndexIngestUtil().write(boundaryClient, auths);

@@ -164,7 +164,7 @@ public class RunningQueryTest {
     public void testConstructorRetainsAndAppliesPredictor() throws Exception {
         DatawaveUser user = new DatawaveUser(userDN, UserType.USER, null, null, null, 0L);
         DatawavePrincipal principal = new DatawavePrincipal(Collections.singletonList(user));
-        InMemoryInstance instance = new InMemoryInstance("predictor test instance");
+        InMemoryAccumulo instance = new InMemoryAccumulo("predictor test instance");
         try (AccumuloClient client = new InMemoryAccumuloClient("root", instance)) {
             SampleGenericQueryConfiguration config = new SampleGenericQueryConfiguration();
             doReturn(config).when(logic).initialize(any(), any(), any());

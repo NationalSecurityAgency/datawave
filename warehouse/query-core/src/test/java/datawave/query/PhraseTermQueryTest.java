@@ -25,8 +25,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import datawave.accumulo.inmemory.InMemoryAccumulo;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
-import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.query.tables.ShardQueryLogic;
 import datawave.query.util.AbstractQueryTest;
@@ -61,7 +61,7 @@ class PhraseTermQueryTest extends AbstractQueryTest {
 
     @BeforeAll
     static void createData() throws Exception {
-        client = new InMemoryAccumuloClient("root", new InMemoryInstance(PhraseTermQueryTest.class.getSimpleName() + "-" + UUID.randomUUID()));
+        client = new InMemoryAccumuloClient("root", new InMemoryAccumulo(PhraseTermQueryTest.class.getSimpleName() + "-" + UUID.randomUUID()));
         client.securityOperations().changeUserAuthorizations("root", AUTHS);
         TableCreator.createTables(client);
         TableWriter.write(client, List.of(field("UUID", List.of("one", "two", "three"), I, E), field("ANCHOR", List.of("all"), I, E),
