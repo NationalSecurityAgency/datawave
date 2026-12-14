@@ -610,7 +610,7 @@ public class Document extends AttributeBag<Document> implements Serializable {
             // Get an instance of the concrete Attribute
             Attribute<?> attr;
             try {
-                attr = (Attribute<?>) clz.getDeclaredConstructor().newInstance();
+                attr = (Attribute<?>) SerializationConstructors.constructor(clz).newInstance();
             } catch (InstantiationException | IllegalAccessException | NoSuchMethodException | InvocationTargetException e) {
                 throw new IOException(e);
             }
@@ -827,16 +827,12 @@ public class Document extends AttributeBag<Document> implements Serializable {
             // Get the fieldName
             String fieldName = input.readString();
 
-            String clazzName;
             int index = input.readInt(true);
-            if (index == 0) {
-                clazzName = input.readString();
-            } else {
-                clazzName = DatawaveAttributeIndex.getAttributeClassName(index);
+            Attribute<?> attr = DatawaveAttributeIndex.createAttribute(index);
+            if (attr == null) {
+                String clazzName = index == 0 ? input.readString() : DatawaveAttributeIndex.getAttributeClassName(index);
+                attr = createAttributeFromClassName(clazzName);
             }
-
-            // create the attribute and populate from the input
-            Attribute<?> attr = createAttributeFromClassName(clazzName);
             attr.read(kryo, input);
 
             // Add the attribute back to the Map
@@ -868,7 +864,7 @@ public class Document extends AttributeBag<Document> implements Serializable {
         if (Attribute.class.isAssignableFrom(clz)) {
             // Get an instance of the concrete Attribute
             try {
-                attr = (Attribute<?>) clz.getDeclaredConstructor().newInstance();
+                attr = (Attribute<?>) SerializationConstructors.constructor(clz).newInstance();
             } catch (InstantiationException | IllegalAccessException | NoSuchMethodException | InvocationTargetException e) {
                 throw new RuntimeException(e);
             }
