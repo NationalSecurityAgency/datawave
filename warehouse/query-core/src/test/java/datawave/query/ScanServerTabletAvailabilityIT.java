@@ -1,6 +1,5 @@
 package datawave.query;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -15,7 +14,6 @@ import java.util.Random;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -582,7 +580,7 @@ public class ScanServerTabletAvailabilityIT extends AbstractQueryTest {
         }
 
         @AfterEach
-        void tearDown() throws AccumuloException, TableNotFoundException, AccumuloSecurityException {
+        void tearDown() throws AccumuloException, TableNotFoundException, AccumuloSecurityException, InterruptedException {
             TableOperations tops = client.tableOperations();
             for (String table : DATA_TABLES) {
                 // Set the availability of all tablets in the table to UNHOSTED to force the tablets to be unloaded.
@@ -590,11 +588,21 @@ public class ScanServerTabletAvailabilityIT extends AbstractQueryTest {
                 TableId tableId = TableId.of(tops.tableIdMap().get(table));
 
                 // Wait for all tablets to be unloaded.
-                await().atMost(30, TimeUnit.SECONDS).pollDelay(250, TimeUnit.MILLISECONDS).until(() -> countTabletsWithLocation(client, tableId) == 0);
+                awaitNoHostedTablets(tableId);
 
                 // Reset the availability fo all tablets back to ONDEMAND.
                 tops.setTabletAvailability(table, RowRange.all(), TabletAvailability.ONDEMAND);
             }
+        }
+
+        private void awaitNoHostedTablets(TableId tableId) throws InterruptedException {
+            long deadline = System.currentTimeMillis() + 30_000L;
+            long hosted;
+            do {
+                Thread.sleep(250L);
+                hosted = countTabletsWithLocation(client, tableId);
+            } while (hosted > 0 && System.currentTimeMillis() < deadline);
+            assertEquals(0, hosted, "tablets still hosted for table " + tableId);
         }
 
         private long countTabletsWithLocation(AccumuloClient client, TableId tableId) {
