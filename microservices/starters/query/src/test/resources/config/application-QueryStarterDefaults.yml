@@ -498,12 +498,12 @@ datawave:
     lookup:
       columnVisibility: ""
       beginDate: "20100101 000000.000"
-      types: *defaultUuidTypes
+      uuidTypes: *defaultUuidTypes
 
     translateid:
       columnVisibility: ""
       beginDate: "20100101 000000.000"
-      types: *defaultUuidTypes
+      uuidTypes: *defaultUuidTypes
 
     edge:
       # Uncomment the following line to override the edge beans to load

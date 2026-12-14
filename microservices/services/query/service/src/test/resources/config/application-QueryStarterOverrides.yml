@@ -23,7 +23,7 @@ datawave:
           maxResults: 10
 
     lookup:
-      types:
+      uuidTypes:
         'EVENT_ID':
           fieldName: 'EVENT_ID'
           queryLogics:
