@@ -45,11 +45,12 @@ The builder can also be configured as a Spring bean:
 
 # ZkPojoPublisher
 
-The interface [ZkPojoPublisher](ZkPojoPublisher.java) and its corresponding implementation [ZkPojoPublisherImpl](ZkPojoPublisherImpl.java) provides the ability to trigger and publish updates of a configured class instance to any subscribers using Zookeeper to listen for updates and triggering events. A publisher instance can be configured with the following:
-* `pojoClass`: The class of the object type the publisher will deserialize and publish.
-* `namespace`: The Zookeeper namespace that the publisher nodes will be managed under.
+The interface [ZkPojoPublisher](ZkPojoPublisher.java) and its corresponding implementation [ZkPojoPublisherImpl](ZkPojoPublisherImpl.java) provides the ability to trigger and publish updates of a configured class instance to any subscribers using Zookeeper to listen for updates and triggering events. The class of the object type the publisher will deserialize and publish is supplied to the constructor, e.g. `new ZkPojoPublisherImpl<>(MyPojo.class)`. A publisher instance is configured via `setConfiguration()` with a [ZkPojoPublisherConfiguration](ZkPojoPublisherConfiguration.java), which supports the following:
+* `namespace`: The Zookeeper namespace that the publisher nodes will be managed under. Overrides the namespace of `zkClientBuilder`.
 * `zkClientBuilder`: An instance of [ZkClientBuilder](ZkClientBuilder.java).
 * `hdfsConfigUrls`: A comma-delimited list of hadoop configuration files.
+* `zkClientConnectTimeout` and `zkClientConnectTimeoutUnit`: How long setup waits for the Zookeeper client to connect. Defaults to 30 seconds.
+* `zkCacheInitializationTimeout` and `zkCacheInitializationTimeoutUnit`: How long setup waits for the Zookeeper caches to initialize. Defaults to 30 seconds.
 * `namespaceLockTimeout` and `namespaceLockTimeoutUnit`: How long setup waits for another publisher on the same server to release the namespace lock. Defaults to 90 seconds. See [Namespace lock](#namespace-lock).
 
 A ZkPojoPublisher will attempt to reload and publish a new instance of its configured class when one of the following happens:
