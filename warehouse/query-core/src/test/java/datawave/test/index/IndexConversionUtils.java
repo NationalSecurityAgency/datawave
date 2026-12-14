@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.nio.file.Path;
-import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
@@ -46,7 +45,7 @@ import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.ingest.protobuf.Uid;
 import datawave.table.constants.TableName;
-import datawave.test.MacTestUtil;
+import datawave.test.framework.util.MacTestUtil;
 
 /**
  * This class contains all boilerplate code to support declarative style tests
@@ -175,7 +174,7 @@ public abstract class IndexConversionUtils {
      *            the value
      */
     protected void expect(Key key, Value value) {
-        expected.add(new AbstractMap.SimpleEntry<>(key, value));
+        expected.add(Map.entry(key, value));
     }
 
     protected Key create(String row, String cf, String cq) {

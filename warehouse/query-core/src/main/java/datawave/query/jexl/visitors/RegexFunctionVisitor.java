@@ -31,7 +31,7 @@ import datawave.webservice.query.exception.QueryException;
  * <code>filter:includeRegex(FIELD_A||FIELD_B,'regex.*')</code> to be rewritten all fields must be index-only.
  * <ul>
  * <li><code>filter:includeRegex</code> becomes an <code>ASTERNode</code></li>
- * <li><code>filter:excludeRegex</code> becomes an <code>ASTNRNode</code></li>
+ * <li><code>filter:excludeRegex</code> becomes a negated <code>ASTERNode</code></li>
  * </ul>
  */
 public class RegexFunctionVisitor extends FunctionIndexQueryExpansionVisitor {
@@ -140,7 +140,8 @@ public class RegexFunctionVisitor extends FunctionIndexQueryExpansionVisitor {
                 if (functionName.equals(INCLUDE_REGEX)) {
                     return JexlNodeFactory.buildERNode(field, regex);
                 } else {
-                    return JexlNodeFactory.buildNRNode(field, regex);
+                    // Function expansion runs after RewriteNegationsVisitor, so emit the normalized form here.
+                    return JexlNodes.negate(JexlNodeFactory.buildERNode(field, regex));
                 }
             }
         } catch (JavaRegexParseException e) {
