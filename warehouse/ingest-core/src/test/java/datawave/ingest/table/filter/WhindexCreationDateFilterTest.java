@@ -1,6 +1,6 @@
 package datawave.ingest.table.filter;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
 import java.util.AbstractMap;
@@ -26,7 +26,7 @@ import org.apache.accumulo.core.iterators.user.SummingCombiner;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.accumulo.core.spi.common.ServiceEnvironment;
 import org.apache.hadoop.io.Text;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 import datawave.data.ColumnFamilyConstants;
 import datawave.query.iterator.SortedListKeyValueIterator;
