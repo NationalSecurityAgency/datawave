@@ -3,8 +3,11 @@ package datawave.webservice.query.limit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -149,6 +152,97 @@ class QueryHeartbeatCacheTest {
 
         cache.stopAndRemove("queryId");
 
+        // The heartbeat is removed from the cache immediately, and stopped in the background.
+        assertThat(cache.get("queryId")).isNull();
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertNodesStopped(heartbeat));
+    }
+
+    /**
+     * Verify that stopping and removing heartbeats does not block when Zookeeper is unreachable.
+     */
+    @Test
+    void testStopAndRemoveDoesNotBlockWhenZookeeperIsUnreachable() throws Exception {
+        QueryHeartbeat heartbeat1 = createHeartbeat("queryId1");
+        QueryHeartbeat heartbeat2 = createHeartbeat("queryId2");
+        cache.put(heartbeat1);
+        cache.put(heartbeat2);
+
+        server.stop();
+
+        // Deleting the nodes would block until the client's connection timeout elapses for each attempt.
+        assertTimeout(Duration.ofSeconds(5), () -> {
+            cache.stopAndRemove("queryId1");
+            cache.stopAndRemove(Set.of("queryId2"));
+        });
+        assertThat(cache.isEmpty()).isTrue();
+
+        // Restart the server so closing the cache in tearDown() does not block.
+        server.restart();
+    }
+
+    /**
+     * Verify that a heartbeat stopped while Zookeeper is unreachable has its node deleted from Zookeeper after Zookeeper becomes reachable.
+     */
+    @Test
+    void testStopAndRemoveDeletesNodesAfterZookeeperIsReachable() throws Exception {
+        CuratorFramework client = getClient();
+        PersistentNode node = createNode(client, "/heartbeat");
+        cache.put(new QueryHeartbeat("queryId", List.of(node)));
+
+        server.stop();
+        cache.stopAndRemove("queryId");
+        server.restart();
+
+        CuratorFramework observer = getClient();
+        await().atMost(Duration.ofSeconds(60)).until(() -> observer.checkExists().forPath("/heartbeat") == null);
+        observer.close();
+    }
+
+    /**
+     * Verify that {@link QueryHeartbeatCache#close(boolean)} with stopAllHeartbeats=true waits for heartbeats already submitted to be stopped.
+     */
+    @Test
+    void testCloseWaitsForPendingStops() throws InterruptedException {
+        QueryHeartbeat heartbeat1 = createHeartbeat("queryId1");
+        QueryHeartbeat heartbeat2 = createHeartbeat("queryId2");
+        cache.put(heartbeat1);
+        cache.put(heartbeat2);
+
+        cache.stopAndRemove("queryId1");
+        cache.close(true);
+
+        assertThat(heartbeat1.isStopped()).isTrue();
+        assertThat(heartbeat2.isStopped()).isTrue();
+        assertNodesStopped(heartbeat1);
+        assertNodesStopped(heartbeat2);
+    }
+
+    /**
+     * Verify that {@link QueryHeartbeatCache#close(boolean)} with stopAllHeartbeats=false does not stop heartbeats in the cache.
+     */
+    @Test
+    void testCloseWithoutStoppingHeartbeats() throws InterruptedException {
+        QueryHeartbeat heartbeat = createHeartbeat("queryId");
+        cache.put(heartbeat);
+
+        cache.close(false);
+
+        assertThat(cache.isEmpty()).isTrue();
+        assertThat(heartbeat.isStopped()).isFalse();
+        heartbeat.stopWithoutNotifyingListener();
+    }
+
+    /**
+     * Verify that heartbeats removed after the cache is closed are stopped in the calling thread.
+     */
+    @Test
+    void testStopAndRemoveAfterClose() throws InterruptedException {
+        cache.close(true);
+        QueryHeartbeat heartbeat = createHeartbeat("queryId");
+        cache.put(heartbeat);
+
+        assertThatNoException().isThrownBy(() -> cache.stopAndRemove("queryId"));
+
         assertThat(cache.get("queryId")).isNull();
         assertNodesStopped(heartbeat);
     }
@@ -198,7 +292,7 @@ class QueryHeartbeatCacheTest {
     }
 
     /**
-     * Verify that {@link QueryHeartbeatCache#close(boolean)} ()} clears the cache.
+     * Verify that {@link QueryHeartbeatCache#close(boolean)} clears the cache given a value of {@code true}.
      */
     @Test
     void testClose() throws InterruptedException {

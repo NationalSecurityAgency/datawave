@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -37,6 +38,7 @@ import javax.enterprise.event.Observes;
 import javax.inject.Inject;
 
 import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.state.ConnectionStateListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
@@ -83,7 +85,8 @@ public class QueryLimiterImpl implements QueryLimiter {
         FAILED,
 
         /**
-         * The query limiter is refreshing internal configurations due to a triggered Spring CDI refresh.
+         * The query limiter is applying updated configuration, either from a Spring CDI refresh or from a query limit configuration published via the query
+         * limit config publisher.
          */
         UPDATING,
 
@@ -108,6 +111,25 @@ public class QueryLimiterImpl implements QueryLimiter {
      * The Zookeeper client.
      */
     private CuratorFramework zkClient;
+
+    /**
+     * Whether {@link #zkClient} is currently connected to Zookeeper, as reported by {@link #connectionStateListener}.
+     */
+    private final AtomicBoolean zkConnected = new AtomicBoolean(false);
+
+    /**
+     * A listener that tracks whether {@link #zkClient} is connected to Zookeeper. While disconnected, limit checks and query tracking fail open rather than
+     * blocking on Zookeeper operations until they time out. This listener runs on Curator's event thread and must not acquire {@link #lock}.
+     */
+    private final ConnectionStateListener connectionStateListener = (client, newState) -> {
+        boolean isConnected = newState.isConnected();
+        zkConnected.set(isConnected);
+        if (isConnected) {
+            log.info("Zookeeper connection state changed to {}", newState);
+        } else {
+            log.warn("Zookeeper connection state changed to {}, limits will not be enforced and queries will not be tracked until reconnected", newState);
+        }
+    };
 
     /**
      * The configuration for this {@link QueryLimiterImpl}.
@@ -177,14 +199,19 @@ public class QueryLimiterImpl implements QueryLimiter {
      */
     @PostConstruct
     public void setup() {
-        lock.writeLock().lock();
+        log.debug("Setting up limiter");
+        // Connect a new Zookeeper client before obtaining the write lock, if one is needed.
+        PreparedZkClient preparedZkClient = prepareZkClient();
         try {
-            log.debug("Setting up limiter");
-
-            // Attempt to activate the limiter.
-            activate();
+            lock.writeLock().lock();
+            try {
+                // Attempt to activate the limiter.
+                activate(preparedZkClient);
+            } finally {
+                lock.writeLock().unlock();
+            }
         } finally {
-            lock.writeLock().unlock();
+            closeIfUnused(preparedZkClient);
         }
     }
 
@@ -197,33 +224,49 @@ public class QueryLimiterImpl implements QueryLimiter {
     @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
     public void onRefresh(@Observes RefreshLifecycle lifecycle) {
         if (lifecycle == RefreshLifecycle.COMPLETE) {
-            lock.writeLock().lock();
             log.debug("Spring CDI refresh triggered");
+            if (getState() == State.CLOSED) {
+                log.debug("Limiter is in a closed state, nothing to do");
+                return;
+            }
+            // Fetch the refreshed beans, and connect a new Zookeeper client if the refreshed configuration needs one, before obtaining the write lock.
+            QueryLimiterImplConfiguration refreshedConfig = applicationContext.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class);
+            QueryLimitConfigPublisher refreshedPublisher = applicationContext.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class);
+            PreparedZkClient preparedZkClient = prepareZkClient(refreshedConfig);
             try {
-                if (getState() != State.CLOSED) {
-                    log.debug("Refreshing configuration and query limit config publisher, Zookeeper-dependent resources will not be affected");
-                    // Put the limiter in an UPDATING state.
-                    setState(State.UPDATING);
-                    // Close the limit update listener so that we recreate it after activating the listener.
-                    closeLimitUpdateListener();
-                    // Update the beans.
-                    setConfiguration(applicationContext.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class));
-                    this.queryLimitConfigPublisher = applicationContext.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class);
-                    // Reactivate the limiter to recreate the limit provider and limit config update listener.
-                    activate();
-                } else {
-                    log.debug("Limiter is in a closed state, nothing to do");
+                lock.writeLock().lock();
+                try {
+                    // Check the state again, since the limiter may have been closed while the Zookeeper client was connecting.
+                    if (getState() != State.CLOSED) {
+                        log.debug("Refreshing configuration and query limit config publisher, Zookeeper-dependent resources will not be affected");
+                        // Put the limiter in an UPDATING state.
+                        setState(State.UPDATING);
+                        // Close the limit update listener so that we recreate it after activating the listener.
+                        closeLimitUpdateListener();
+                        // Update the beans.
+                        setConfiguration(refreshedConfig);
+                        this.queryLimitConfigPublisher = refreshedPublisher;
+                        // Reactivate the limiter to recreate the limit provider and limit config update listener.
+                        activate(preparedZkClient);
+                    } else {
+                        log.debug("Limiter is in a closed state, nothing to do");
+                    }
+                } finally {
+                    lock.writeLock().unlock();
                 }
             } finally {
-                lock.writeLock().unlock();
+                closeIfUnused(preparedZkClient);
             }
         }
     }
 
     /**
      * Attempt to activate this {@link QueryLimiterImpl} instance.
+     *
+     * @param preparedZkClient
+     *            a Zookeeper client connected before obtaining the write lock, to be used if a new Zookeeper client is needed. May be null.
      */
-    private void activate() {
+    private void activate(PreparedZkClient preparedZkClient) {
         lock.writeLock().lock();
         try {
             log.debug("Activating limiter with configuration {}", this.config);
@@ -241,7 +284,7 @@ public class QueryLimiterImpl implements QueryLimiter {
                 // Otherwise, initialize the underlying resources.
                 listenForLimitUpdates();
                 initLimitProvider();
-                initZkClient();
+                initZkClient(preparedZkClient);
                 initHeartbeatCache();
                 initActiveQueryTracker();
             }
@@ -288,53 +331,76 @@ public class QueryLimiterImpl implements QueryLimiter {
     }
 
     /**
-     * Create a {@link Consumer} that will accept a new {@link QueryLimitConfiguration} and apply the updated limits to this limiter.
+     * Create a {@link Consumer} that will accept a new {@link QueryLimitConfiguration} and apply the updated limits to this limiter. The consumer throws a
+     * {@link ConfigurationUpdateException} if the update cannot be applied, so that {@link #queryLimitConfigPublisher} records the failure in its publish
+     * attempt. This occurs if the new configuration is null or invalid, the limiter is not in state {@link State#READY} or {@link State#FAILED}, the limiter
+     * configuration is null, the limiter mode is {@link QueryLimiterMode#DISABLED}, or the limiter fails to re-activate after applying the new configuration.
+     * Applying an update to a {@link State#FAILED} limiter re-attempts its activation, even if the new configuration is identical to the current configuration.
      *
      * @return the new consumer
      */
     private Consumer<QueryLimitConfiguration> createLimitUpdateConsumer() {
         return newConfig -> {
+            // A failed limiter may need a new Zookeeper client to recover. If so, connect it before obtaining the write lock.
+            PreparedZkClient preparedZkClient = (newConfig != null && getState() == State.FAILED) ? prepareZkClient(withLimits(newConfig)) : null;
             lock.writeLock().lock();
             try {
                 log.debug("Received query limit configuration update from publisher: {}", newConfig);
 
+                // The publisher will log any exception thrown below and record it as part of the publish attempt.
                 if (newConfig == null) {
                     log.warn("New query limit configuration is null, cannot apply query limit update");
-                    // Do not apply an update to a limiter that is not ready.
-                } else if (getState() != State.READY) {
-                    log.warn("Query limiter has state {}, cannot apply query limit update to limiter that is not in state {}", getState(), State.READY);
-                    // Do not apply an update to a limiter that is disabled.
+                    throw new ConfigurationUpdateException("New query limit configuration is null, cannot apply query limit update");
+                } else if (getState() != State.READY && getState() != State.FAILED) {
+                    // Do not apply an update to a limiter that is not ready or failed. An update may allow a failed limiter to recover.
+                    State state = getState();
+                    log.warn("Query limiter has state {}, cannot apply query limit update to limiter that is not in state {} or {}", state, State.READY,
+                                    State.FAILED);
+                    throw new ConfigurationUpdateException("Query limiter has state " + state
+                                    + ", cannot apply query limit update to limiter that is not in state " + State.READY + " or " + State.FAILED);
+                } else if (this.config == null) {
+                    // Do not apply an update to a limiter without a configuration.
+                    log.warn("Limiter configuration is null, cannot apply query limit update");
+                    throw new ConfigurationUpdateException("Limiter configuration is null, cannot apply query limit update");
                 } else if (this.config.getMode() == QueryLimiterMode.DISABLED) {
+                    // Do not apply an update to a limiter that is disabled.
                     log.warn("Query limiter mode is {}, cannot apply query limit update", QueryLimiterMode.DISABLED);
+                    throw new ConfigurationUpdateException("Query limiter mode is " + QueryLimiterMode.DISABLED + ", cannot apply query limit update");
                 } else {
+                    // Make a deep copy to be safe from external modifications, e.g. by other listeners supplied the same instance. Use the copy for all checks
+                    // below, since copying normalizes the configuration (e.g. null lists become empty) in the same way as the currently applied configuration.
+                    QueryLimitConfiguration newConfigCopy = newConfig.deepCopy();
                     try {
-                        // If the new limits are identical to the old limits, there's nothing to do.
-                        if (newConfig.equals(config.getLimitConfiguration())) {
-                            log.warn("New query limit configuration is identical to old configuration, nothing to do");
+                        // If the limiter is ready and the new limits are identical to the old limits, there's nothing to do. If the limiter failed, re-attempt
+                        // activation even with identical limits, since it may have failed for a reason other than the limits, e.g. a Zookeeper outage.
+                        if (getState() == State.READY && newConfigCopy.equals(config.getLimitConfiguration())) {
+                            log.debug("New query limit configuration is identical to old configuration, nothing to do");
                             return;
                         }
                         // Verify we can create a limit provider from the given configuration. The constructor will throw an exception if it is invalid.
-                        new LimitProvider(newConfig);
+                        new LimitProvider(newConfigCopy);
                     } catch (Exception e) {
-                        log.warn("Cannot apply update for an invalid query limit configuration", e);
-                        return;
+                        log.warn("Cannot apply update for an invalid query limit configuration");
+                        throw new ConfigurationUpdateException("Cannot apply update for an invalid query limit configuration", e);
                     }
                     try {
                         log.debug("Applying query limit update and re-activating");
                         // Put the limiter in an UPDATING state.
                         setState(State.UPDATING);
                         // At this point we know we were given a valid query limit configuration. Update the query limiter config.
-                        this.config.setLimitConfiguration(newConfig);
+                        this.config.setLimitConfiguration(newConfigCopy);
                         // Re-activate the query limiter to reinitialize the limit provider from the new limit config. If activation failed before due to an
                         // invalid query limit config, this will ensure resources like the zookeeper client and heartbeat cache are initialized.
-                        activate();
+                        activate(preparedZkClient);
                     } catch (Exception e) {
                         // If an error occurs, it will be for a reason other than the new query limit configuration, e.g. an invalid Zookeeper client config.
-                        log.error("Failed to re-activate query limiter after query limit config update", e);
+                        log.error("Failed to re-activate query limiter after query limit config update");
+                        throw new ConfigurationUpdateException("Failed to re-activate query limiter after query limit config update", e);
                     }
                 }
             } finally {
                 lock.writeLock().unlock();
+                closeIfUnused(preparedZkClient);
             }
         };
     }
@@ -357,26 +423,33 @@ public class QueryLimiterImpl implements QueryLimiter {
 
     /**
      * Initialize the Zookeeper client. This should only be done once in a {@link QueryLimiterImpl}'s lifetime.
+     *
+     * @param preparedZkClient
+     *            a Zookeeper client connected before obtaining the write lock, or the error that occurred while connecting it. May be null, in which case a new
+     *            client is connected while holding the write lock.
      */
-    private void initZkClient() {
+    private void initZkClient(PreparedZkClient preparedZkClient) {
         lock.writeLock().lock();
         try {
             // Initialize the Zookeeper client only if it hasn't been initialized yet.
             if (this.zkClient == null) {
-                log.debug("Creating Zookeeper client with namespace {} and client connect timeout of {} {} using client builder {}",
-                                QueryLimiterUtils.ZOOKEEPER_NAMESPACE, this.config.getZkClientConnectTimeout(), this.config.getZkClientConnectTimeoutUnit(),
-                                this.config.getZkClientBuilder());
+                if (preparedZkClient != null) {
+                    // Use the client connected before obtaining the write lock, or throw the error that occurred while connecting it.
+                    if (preparedZkClient.error != null) {
+                        throw preparedZkClient.error;
+                    }
+                    this.zkClient = preparedZkClient.client;
+                    preparedZkClient.used = true;
+                } else {
+                    // A client was not connected before obtaining the write lock, e.g. because another thread closed the Zookeeper client in the meantime.
+                    log.debug("No Zookeeper client was prepared, connecting while holding the write lock");
+                    this.zkClient = createZkClient(this.config);
+                }
 
-                checkNotNull(this.config.getZkClientBuilder(), "Zookeeper client builder cannot be null");
-                checkArgument(this.config.getZkClientConnectTimeout() > 0, "Zookeeper client connect timeout must be greater than 0");
-                checkNotNull(this.config.getZkClientConnectTimeoutUnit(), "Zookeeper client connect timeout unit cannot be null");
-
-                // @formatter:off
-                this.zkClient = this.config.getZkClientBuilder()
-                                .duplicate()
-                                .setNamespace(QueryLimiterUtils.ZOOKEEPER_NAMESPACE)
-                                .buildAndStart(this.config.getZkClientConnectTimeout(), this.config.getZkClientConnectTimeoutUnit());
-                // @formatter:on
+                // Track the connection state. Register the listener before reading the current state, since Curator will not notify a listener added after
+                // the client has already connected.
+                this.zkClient.getConnectionStateListenable().addListener(connectionStateListener);
+                this.zkConnected.set(this.zkClient.getZookeeperClient().isConnected());
             } else {
                 log.debug("Zookeeper client already exists, skipping initialization");
             }
@@ -387,6 +460,124 @@ public class QueryLimiterImpl implements QueryLimiter {
             throw new QueryLimitException("Failed to initialize Zookeeper client", e);
         } finally {
             lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * If activation with the current configuration will need a new Zookeeper client, connect one. See {@link #prepareZkClient(QueryLimiterImplConfiguration)}.
+     *
+     * @return the prepared client, or null if a new client is not needed
+     */
+    private PreparedZkClient prepareZkClient() {
+        QueryLimiterImplConfiguration currentConfig;
+        lock.readLock().lock();
+        try {
+            currentConfig = this.config;
+        } finally {
+            lock.readLock().unlock();
+        }
+        return prepareZkClient(currentConfig);
+    }
+
+    /**
+     * Return a copy of the current configuration with the given limits, or null if there is no current configuration.
+     *
+     * @param limitConfig
+     *            the limits
+     * @return the copy, possibly null
+     */
+    private QueryLimiterImplConfiguration withLimits(QueryLimitConfiguration limitConfig) {
+        lock.readLock().lock();
+        try {
+            if (this.config == null) {
+                return null;
+            }
+            QueryLimiterImplConfiguration copy = new QueryLimiterImplConfiguration(this.config);
+            copy.setLimitConfiguration(limitConfig);
+            return copy;
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * If activation with the given configuration will need a new Zookeeper client, connect one and wait for it to connect. This must be called without holding
+     * the write lock, so that other threads are not blocked while waiting for Zookeeper. Any error that occurs is returned within the result rather than
+     * thrown, so that it is reported by {@link #initZkClient(PreparedZkClient)} at the same point of activation as it would be otherwise. The caller must pass
+     * the result to {@link #closeIfUnused(PreparedZkClient)} after activation.
+     *
+     * @param config
+     *            the configuration that will be activated
+     * @return the prepared client, or null if a new client is not needed
+     */
+    private PreparedZkClient prepareZkClient(QueryLimiterImplConfiguration config) {
+        lock.readLock().lock();
+        try {
+            // A new client is not needed if the limiter will be disabled, or activation will fail before needing it, or a client already exists.
+            if (config == null || config.getMode() == null || config.getMode() == QueryLimiterMode.DISABLED || this.zkClient != null) {
+                return null;
+            }
+        } finally {
+            lock.readLock().unlock();
+        }
+
+        // Activation will also fail before needing a client if the limits are invalid. Check them first so that activation fails fast rather than after
+        // waiting for a client to connect.
+        try {
+            new LimitProvider(config.getLimitConfiguration());
+        } catch (Exception e) {
+            log.debug("Query limit configuration is invalid, skipping creation of Zookeeper client", e);
+            return null;
+        }
+
+        try {
+            return new PreparedZkClient(createZkClient(config), null);
+        } catch (Exception e) {
+            return new PreparedZkClient(null, e);
+        }
+    }
+
+    /**
+     * Create a new Zookeeper client from the given configuration, and wait for it to connect.
+     *
+     * @param config
+     *            the configuration
+     * @return the connected client
+     * @throws Exception
+     *             if the configuration is invalid, or the client fails to connect within the configured timeout
+     */
+    private CuratorFramework createZkClient(QueryLimiterImplConfiguration config) throws Exception {
+        log.debug("Creating Zookeeper client with namespace {} and client connect timeout of {} {} using client builder {}",
+                        QueryLimiterUtils.ZOOKEEPER_NAMESPACE, config.getZkClientConnectTimeout(), config.getZkClientConnectTimeoutUnit(),
+                        config.getZkClientBuilder());
+
+        checkNotNull(config.getZkClientBuilder(), "Zookeeper client builder cannot be null");
+        checkArgument(config.getZkClientConnectTimeout() > 0, "Zookeeper client connect timeout must be greater than 0");
+        checkNotNull(config.getZkClientConnectTimeoutUnit(), "Zookeeper client connect timeout unit cannot be null");
+
+        // @formatter:off
+        return config.getZkClientBuilder()
+                        .duplicate()
+                        .setNamespace(QueryLimiterUtils.ZOOKEEPER_NAMESPACE)
+                        .buildAndStart(config.getZkClientConnectTimeout(), config.getZkClientConnectTimeoutUnit());
+        // @formatter:on
+    }
+
+    /**
+     * Close the prepared Zookeeper client if it was not used by activation, e.g. because activation failed before needing it or another thread initialized a
+     * client first.
+     *
+     * @param preparedZkClient
+     *            the prepared client, may be null
+     */
+    private void closeIfUnused(PreparedZkClient preparedZkClient) {
+        if (preparedZkClient != null && preparedZkClient.client != null && !preparedZkClient.used) {
+            log.debug("Closing unused prepared Zookeeper client");
+            try {
+                preparedZkClient.client.close();
+            } catch (Exception e) {
+                log.error("Error closing unused prepared Zookeeper client", e);
+            }
         }
     }
 
@@ -475,16 +666,15 @@ public class QueryLimiterImpl implements QueryLimiter {
         log.debug("Closing limit update listener.");
         if (this.limitUpdateListener != null) {
             try {
-                log.info("Calling close on update listener");
                 this.limitUpdateListener.close();
             } catch (Exception e) {
-                log.warn("Error when closing limit config update listener");
+                log.warn("Error when closing limit config update listener", e);
             }
             if (this.queryLimitConfigPublisher != null) {
                 try {
                     this.queryLimitConfigPublisher.removeListener(this.limitUpdateListener);
                 } catch (Exception e) {
-                    log.warn("Error when removing listener from limit config update publisher");
+                    log.warn("Error when removing listener from limit config update publisher", e);
                 }
             } else {
                 // If for some very weird reason, the query limit config publisher is null, calling close() on the listener should still eventually result in
@@ -509,8 +699,9 @@ public class QueryLimiterImpl implements QueryLimiter {
             log.debug("Closing heartbeat cache");
             if (this.heartbeatCache != null) {
                 try {
-                    // Ensure heartbeats in the cache are stopped after they're removed.
-                    this.heartbeatCache.close(true);
+                    // If connected, ensure heartbeats in the cache are stopped after they're removed. If not connected, stopping them would block until
+                    // Zookeeper is reachable. Skip it, since closing the Zookeeper client below ends its session, and the ephemeral nodes along with it.
+                    this.heartbeatCache.close(this.zkConnected.get());
                 } catch (Exception e) {
                     log.error("Error when shutting down heartbeat cache", e);
                 } finally {
@@ -537,11 +728,13 @@ public class QueryLimiterImpl implements QueryLimiter {
             log.debug("Closing Zookeeper client");
             if (this.zkClient != null) {
                 try {
+                    this.zkClient.getConnectionStateListenable().removeListener(connectionStateListener);
                     this.zkClient.close();
                 } catch (Exception e) {
                     log.error("Error closing Zookeeper client", e);
                 } finally {
                     this.zkClient = null;
+                    this.zkConnected.set(false);
                 }
             }
         } finally {
@@ -584,6 +777,11 @@ public class QueryLimiterImpl implements QueryLimiter {
 
             // If limits are enforced, check if any limits have been met.
             if (config.getMode() == QueryLimiterMode.ENFORCE) {
+                // Fail open rather than blocking on Zookeeper operations if we are not connected.
+                if (!zkConnected.get()) {
+                    log.debug("Not connected to Zookeeper, limits will not be checked for userDn: {}, system: {}, queryLogic: {}", userDn, system, queryLogic);
+                    return QueryLimiterResponse.hasNotMetLimit();
+                }
                 LimitChecker checker = new LimitChecker(userDn, system, queryLogic);
                 checker.checkLimits();
                 if (checker.metLimit) {
@@ -642,6 +840,11 @@ public class QueryLimiterImpl implements QueryLimiter {
             // Track the query information only if
             QueryLimiterMode mode = config.getMode();
             if (mode.isTrackingEnabled()) {
+                // Fail open rather than blocking on Zookeeper operations if we are not connected. The query will not count towards any limits.
+                if (!zkConnected.get()) {
+                    log.debug("Not connected to Zookeeper, query {} will not be marked active", queryId);
+                    return;
+                }
                 boolean systemCountsTowardsUserLimits = limitProvider.systemCountsAgainstUserLimit(system);
                 QueryHeartbeat heartbeat;
                 // Get a lock mapped to the query ID. This will prevent write clashes across same EJB Container ecosystem, but not across distributed systems.
@@ -656,7 +859,20 @@ public class QueryLimiterImpl implements QueryLimiter {
                 }
                 // Store the heartbeat into the cache. This acts as a means to keep the connection to Zookeeper alive for the ephemeral nodes stored in the
                 // heartbeat.
-                heartbeatCache.put(heartbeat);
+                try {
+                    heartbeatCache.put(heartbeat);
+                } catch (Exception e) {
+                    log.error("Failed to add heartbeat for query {} to the heartbeat cache, stopping heartbeat", queryId, e);
+                    try {
+                        // Ensure the heartbeat is not left in the cache, and stop it so that its nodes are deleted from Zookeeper rather than left counting
+                        // towards limits. Removing by query ID is safe since trackQuery() fails if the query ID is already tracked.
+                        heartbeatCache.stopAndRemove(queryId);
+                        heartbeat.stopWithoutNotifyingListener();
+                    } catch (Exception cleanupException) {
+                        e.addSuppressed(cleanupException);
+                    }
+                    throw new QueryLimitException("Failed to add heartbeat for query " + queryId + " to the heartbeat cache, query will not be tracked", e);
+                }
             } else {
                 log.trace("Query tracking is not enabled for mode {}, query {} will not be marked active", mode, queryId);
             }
@@ -755,7 +971,7 @@ public class QueryLimiterImpl implements QueryLimiter {
                 log.trace("Query limiter is {}, nothing to do", QueryLimiterMode.DISABLED);
             }
         } catch (Exception e) {
-            log.error("Error while marking query {} inactive", queryId);
+            log.error("Error while marking query {} inactive", queryId, e);
             throw new QueryLimitException("Error while marking query " + queryId + " inactive", e);
         } finally {
             lock.readLock().unlock();
@@ -803,6 +1019,25 @@ public class QueryLimiterImpl implements QueryLimiter {
             return state.get();
         } finally {
             lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * A Zookeeper client connected before obtaining the write lock, or the error that occurred while connecting it.
+     */
+    private static class PreparedZkClient {
+
+        private final CuratorFramework client;
+        private final Exception error;
+
+        /**
+         * Whether the client was used as the limiter's Zookeeper client. Only accessed by the thread that prepared the client.
+         */
+        private boolean used;
+
+        private PreparedZkClient(CuratorFramework client, Exception error) {
+            this.client = client;
+            this.error = error;
         }
     }
 

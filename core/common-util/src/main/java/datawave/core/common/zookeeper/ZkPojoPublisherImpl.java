@@ -188,7 +188,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
     /**
      * Whether {@link #zkClient} is currently connected to Zookeeper, as reported by {@link #connectionStateListener}.
      */
-    private final AtomicBoolean connected = new AtomicBoolean(false);
+    private final AtomicBoolean zkConnected = new AtomicBoolean(false);
 
     /**
      * A listener that tracks whether {@link #zkClient} is connected to Zookeeper. While disconnected, reloads are skipped rather than blocking on Zookeeper
@@ -196,7 +196,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      */
     private final ConnectionStateListener connectionStateListener = (client, newState) -> {
         boolean isConnected = newState.isConnected();
-        connected.set(isConnected);
+        zkConnected.set(isConnected);
         if (isConnected) {
             log.info("Zookeeper connection state changed to {}", newState);
         } else {
@@ -346,7 +346,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                 // Track the connection state so that reloads can be skipped while disconnected. The client is already connected at this point, so the
                 // initial state is read after registering the listener to avoid missing a state change in between.
                 this.zkClient.getConnectionStateListenable().addListener(connectionStateListener);
-                this.connected.set(this.zkClient.getZookeeperClient().isConnected());
+                this.zkConnected.set(this.zkClient.getZookeeperClient().isConnected());
             } else {
                 log.debug("Zookeeper client already exists, skipping initialization");
             }
@@ -632,7 +632,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                     log.error("Error closing Zookeeper client", e);
                 } finally {
                     this.zkClient = null;
-                    this.connected.set(false);
+                    this.zkConnected.set(false);
                 }
             }
         } finally {
@@ -682,7 +682,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
         lock.lock();
         try {
             // Skip the reload if not connected to Zookeeper, rather than blocking on Zookeeper operations until they time out while holding the lock.
-            if (!connected.get()) {
+            if (!zkConnected.get()) {
                 log.warn("Not connected to Zookeeper, skipping reload of {} triggered by {}", pojoClass.getName(), trigger);
                 return;
             }
@@ -942,8 +942,8 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      *
      * @return true if connected, or false otherwise
      */
-    boolean isConnected() {
-        return this.connected.get();
+    boolean getZkConnected() {
+        return this.zkConnected.get();
     }
 
     public enum Trigger {

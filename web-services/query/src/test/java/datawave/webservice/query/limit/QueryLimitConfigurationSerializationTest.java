@@ -259,4 +259,22 @@ class QueryLimitConfigurationSerializationTest {
     void testDeserialization(String format, String source, ObjectMapper mapper) throws JsonProcessingException {
         assertEquals(config, mapper.readValue(source, QueryLimitConfiguration.class));
     }
+
+    static Stream<Arguments> argsWithoutDefaultSystemQueryLimit() {
+        // @formatter:off
+        return Stream.of(
+                        Arguments.of("JSON", "{ \"defaultUserQueryLimit\" : 100 }", jsonMapper),
+                        Arguments.of("YAML", "defaultUserQueryLimit: 100\n", yamlMapper),
+                        Arguments.of("XML", "<QueryLimitConfiguration><defaultUserQueryLimit>100</defaultUserQueryLimit></QueryLimitConfiguration>", xmlMapper));
+        // @formatter:on
+    }
+
+    @DisplayName("Deserialization without a default system query limit results in no default system limit for")
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("argsWithoutDefaultSystemQueryLimit")
+    void testDeserializationWithoutDefaultSystemQueryLimit(String format, String source, ObjectMapper mapper) throws JsonProcessingException {
+        QueryLimitConfiguration deserialized = mapper.readValue(source, QueryLimitConfiguration.class);
+        assertEquals(100, deserialized.getDefaultUserQueryLimit());
+        assertEquals(QueryLimiterUtils.NO_LIMIT, deserialized.getDefaultSystemQueryLimit());
+    }
 }

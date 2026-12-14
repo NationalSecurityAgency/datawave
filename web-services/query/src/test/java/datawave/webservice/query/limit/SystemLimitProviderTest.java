@@ -12,6 +12,8 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SystemLimitProviderTest {
 
@@ -79,6 +81,44 @@ class SystemLimitProviderTest {
             assertThatThrownBy(SystemLimitProviderTest.this::initProvider).isInstanceOf(IllegalArgumentException.class)
                             .hasMessage("System pattern 'SYSTEM\\_01' will resolve to an exact match that is equivalent to system pattern 'SYSTEM_01' from "
                                             + "another system configuration.");
+        }
+
+        /**
+         * Verify that configurations with a wildcard-only system pattern that do not set whether queries count against user limits are allowed, and default to
+         * counting against user limits.
+         */
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"*", ".*"})
+        void testWildcardSystemPatternWithoutCountsAgainstUserLimit(String systemPattern) {
+            givenSystemConfig(systemPattern, 10, null, null);
+
+            initProvider();
+
+            assertThat(provider.countsAgainstUserLimit("SYSTEM_01")).isTrue();
+            assertThat(provider.getCustomLimits("SYSTEM_01")).hasValueSatisfying(limits -> assertThat(limits.getQueryLimit()).isEqualTo(10));
+        }
+
+        /**
+         * Verify that configurations with a query limit of 0 are forbidden.
+         */
+        @Test
+        void testConfigWithZeroQueryLimit() {
+            givenSystemConfig("SYSTEM_01", 0, true, null);
+
+            assertThatThrownBy(SystemLimitProviderTest.this::initProvider).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("Query limit of 0 given for system pattern 'SYSTEM_01', query limit must not be 0");
+        }
+
+        /**
+         * Verify that configurations without a query limit use the default system query limit.
+         */
+        @Test
+        void testConfigWithoutQueryLimitUsesDefault() {
+            givenSystemConfig("SYSTEM_01", null, false, null);
+
+            initProvider();
+
+            assertThat(provider.getCustomLimits("SYSTEM_01")).hasValueSatisfying(limits -> assertThat(limits.getQueryLimit()).isEqualTo(defaultLimit));
         }
 
         /**

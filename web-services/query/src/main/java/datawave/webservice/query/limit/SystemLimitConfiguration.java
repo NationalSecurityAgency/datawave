@@ -24,7 +24,8 @@ public class SystemLimitConfiguration {
     private Boolean countsAgainstUserLimit;
 
     /**
-     * The maximum number of queries that can run concurrently on matching systems. Any negative value implies no limit.
+     * The maximum number of queries that can run concurrently on matching systems. Any negative value implies no limit. A value of 0 is not permitted. If not
+     * set, the default system query limit applies.
      */
     @JsonProperty
     private Integer queryLimit;

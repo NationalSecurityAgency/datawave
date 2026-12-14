@@ -104,10 +104,16 @@ public class SystemLimitProvider {
             }
 
             // Safeguard against allowing a configuration to potentially set whether queries on a system counts against user limits to false for all
-            // systems. Only allow this to be done for exact system names, or non-wildcard-only patterns.
-            if (QueryLimiterUtils.wildcardOnlyPattern.matcher(systemPattern).matches() && !config.getCountsAgainstUserLimit()) {
+            // systems. Only allow this to be done for exact system names, or non-wildcard-only patterns. An unset value defaults to true.
+            if (QueryLimiterUtils.wildcardOnlyPattern.matcher(systemPattern).matches() && Boolean.FALSE.equals(config.getCountsAgainstUserLimit())) {
                 throw new IllegalArgumentException("System pattern '" + systemPattern
                                 + "' is wildcard-only and may not be used to override whether queries count against user limits to false");
+            }
+
+            // Verify that a query limit of 0 was not given, which would reject every query on matching systems.
+            Integer queryLimit = config.getQueryLimit();
+            if (queryLimit != null && queryLimit == 0) {
+                throw new IllegalArgumentException("Query limit of 0 given for system pattern '" + systemPattern + "', query limit must not be 0");
             }
 
             // Verify that no invalid group name patterns were provided.

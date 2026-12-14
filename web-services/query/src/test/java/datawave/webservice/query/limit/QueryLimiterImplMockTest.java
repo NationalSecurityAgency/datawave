@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -13,7 +15,9 @@ import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -23,6 +27,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * General-purpose tests for {@link QueryLimiterImpl} that only require mocked interactions.
@@ -35,6 +40,12 @@ class QueryLimiterImplMockTest {
 
     @Mock
     private QueryLimiterImplConfiguration limiterConfig;
+
+    @BeforeEach
+    void setUp() {
+        // There is no Zookeeper client to report connection state changes, so mark the limiter as connected by default.
+        setZkConnected(true);
+    }
 
     @Mock
     private ActiveQueryTracker activeQueryTracker;
@@ -106,6 +117,19 @@ class QueryLimiterImplMockTest {
         @DisplayName("correctly")
         @Nested
         class BasicFunctionality {
+
+            @DisplayName("does not enforce limits when not connected to Zookeeper")
+            @Test
+            void limitsNotEnforcedWhenNotConnected() throws Exception {
+                setLimiterState(QueryLimiterImpl.State.READY);
+                when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
+                setZkConnected(false);
+
+                QueryLimiterResponse response = limiter.checkLimits("userA", "SYSTEM-01", "EventQueryLogic");
+
+                assertThat(response.metLimit()).isFalse();
+                verifyNoInteractions(activeQueryTracker, limitProvider);
+            }
 
             @DisplayName("does not enforce limits when the query limiter mode is ")
             @ParameterizedTest(name = "{0}")
@@ -187,11 +211,71 @@ class QueryLimiterImplMockTest {
                                 .hasRootCauseMessage("Query limiter is not in a READY state");
                 // @formatter:on
             }
+
+            @DisplayName("the heartbeat cannot be added to the heartbeat cache, after stopping the heartbeat and removing it from the cache")
+            @Test
+            void heartbeatCachePutFails() throws Exception {
+                setLimiterState(QueryLimiterImpl.State.READY);
+                when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
+                QueryHeartbeat heartbeat = mock(QueryHeartbeat.class);
+                when(activeQueryTracker.trackQuery(eq("1234"), eq("usera"), eq("SYSTEM-01"), eq("EventQueryLogic"), anyBoolean())).thenReturn(heartbeat);
+                RuntimeException putException = new RuntimeException("put failed");
+                doThrow(putException).when(heartbeatCache).put(heartbeat);
+
+                // @formatter:off
+                assertThatThrownBy(() -> limiter.markActive("1234", "userA", "SYSTEM-01", "EventQueryLogic"))
+                                .isInstanceOf(QueryLimitException.class)
+                                .hasMessage("Error while marking query 1234 active")
+                                .getCause()
+                                .isInstanceOf(QueryLimitException.class)
+                                .hasMessage("Failed to add heartbeat for query 1234 to the heartbeat cache, query will not be tracked")
+                                .hasCause(putException);
+                // @formatter:on
+
+                verify(heartbeatCache).stopAndRemove("1234");
+                verify(heartbeat).stopWithoutNotifyingListener();
+            }
+
+            @DisplayName("the heartbeat cannot be added to the heartbeat cache, with any error while stopping the heartbeat suppressed")
+            @Test
+            void heartbeatCachePutAndCleanupFail() throws Exception {
+                setLimiterState(QueryLimiterImpl.State.READY);
+                when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
+                QueryHeartbeat heartbeat = mock(QueryHeartbeat.class);
+                when(activeQueryTracker.trackQuery(eq("1234"), eq("usera"), eq("SYSTEM-01"), eq("EventQueryLogic"), anyBoolean())).thenReturn(heartbeat);
+                RuntimeException putException = new RuntimeException("put failed");
+                RuntimeException cleanupException = new RuntimeException("cleanup failed");
+                doThrow(putException).when(heartbeatCache).put(heartbeat);
+                doThrow(cleanupException).when(heartbeatCache).stopAndRemove("1234");
+
+                // The original error is thrown, with the cleanup error suppressed.
+                // @formatter:off
+                assertThatThrownBy(() -> limiter.markActive("1234", "userA", "SYSTEM-01", "EventQueryLogic"))
+                                .isInstanceOf(QueryLimitException.class)
+                                .getCause()
+                                .hasMessage("Failed to add heartbeat for query 1234 to the heartbeat cache, query will not be tracked")
+                                .hasCause(putException);
+                // @formatter:on
+                assertThat(putException.getSuppressed()).containsExactly(cleanupException);
+            }
         }
 
         @DisplayName("correctly")
         @Nested
         class BasicFunctionality {
+
+            @DisplayName("does not track the query when not connected to Zookeeper with mode")
+            @ParameterizedTest(name = "{0}")
+            @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
+            void doesNotTrackWhenNotConnected(QueryLimiterMode mode) throws Exception {
+                setLimiterState(QueryLimiterImpl.State.READY);
+                when(limiterConfig.getMode()).thenReturn(mode);
+                setZkConnected(false);
+
+                limiter.markActive("1234", "userA", "SYSTEM-01", "EventQueryLogic");
+
+                verifyNoInteractions(activeQueryTracker, heartbeatCache, limitProvider);
+            }
 
             @DisplayName("normalizes the user DN, system, and query logic")
             @Test
@@ -473,6 +557,10 @@ class QueryLimiterImplMockTest {
                 verifyNoInteractions(heartbeatCache);
             }
         }
+    }
+
+    private void setZkConnected(boolean connected) {
+        ((AtomicBoolean) ReflectionTestUtils.getField(limiter, "zkConnected")).set(connected);
     }
 
     private void setLimiterState(QueryLimiterImpl.State state) throws NoSuchMethodException, InvocationTargetException, IllegalAccessException {

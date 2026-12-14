@@ -1755,7 +1755,7 @@ public class ZkPojoPublisherImplTest {
         @Test
         void connectedAfterSetup() {
             createPublisher();
-            assertTrue(publisher.isConnected());
+            assertTrue(publisher.getZkConnected());
         }
 
         @DisplayName("is not connected after shutdown()")
@@ -1763,7 +1763,7 @@ public class ZkPojoPublisherImplTest {
         void notConnectedAfterShutdown() {
             createPublisher();
             publisher.shutdown();
-            assertFalse(publisher.isConnected());
+            assertFalse(publisher.getZkConnected());
         }
 
         @DisplayName("tracks when Zookeeper becomes unreachable and reachable again")
@@ -1840,7 +1840,7 @@ public class ZkPojoPublisherImplTest {
          */
         private void waitForConnectionState(boolean connected) {
             try {
-                Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> publisher.isConnected() == connected);
+                Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> publisher.getZkConnected() == connected);
             } catch (Exception e) {
                 fail("Timeout exceeded while waiting for the publisher's connected state to be " + connected + ": " + e.getMessage());
             }

@@ -48,7 +48,7 @@ ZooKeeper connection settings, heartbeat cleanup settings, and node creation tim
 
 Limits may be defined and customized on a per-user and per-system basis. They also may be defined for groups of query logics. On a platform-wide basis, the following may be configured:
 - The default concurrent user query limit. This is the total concurrent queries a user may have running across all systems. May be overridden per user.
-- The default concurrent system query limit. Primarily to avoid a system getting overloaded. If the value is set to a negative limit, no limit will be enforced by default on systemsMay be overridden per system.
+- The default concurrent system query limit. Primarily to avoid a system getting overloaded. If the value is set to a negative limit, or not set at all, no limit will be enforced by default on systems. A value of 0 is not permitted. May be overridden per system.
 
 Custom limits for users, systems, and query logic groups are created by defining instances of the following classes and referencing them within the QueryLimitConfiguration bean:
 - [UserLimitConfiguration](UserLimitConfiguration.java) - supports specifying:
@@ -57,8 +57,9 @@ Custom limits for users, systems, and query logic groups are created by defining
   - The user's concurrent query limit for different query logic groups. Overrides the default limits for the groups. Regex matching against group names is supported. Pattern uniqueness per user is enforced.
 - [SystemLimitConfiguration](SystemLimitConfiguration.java) - supports specifying:
   - The system supplied via the `systemFrom` query parameter. Regex matching is supported, pattern uniqueness is enforced.
-  - The systems' concurrent query limit. Overrides the default value. A negative value implies no limit.
+  - The systems' concurrent query limit. Overrides the default value. A negative value implies no limit. A value of 0 is not permitted. If not set, the default system query limit applies.
   - The systems' concurrent query limit for different query logic groups. Regex matching against group names is supported. Pattern uniqueness per system config is enforced.
+  - Wildcard-only regex is forbidden for matching against systems when combined with a value of false for `countsAgainstUserLimits`. By default, systems will always count against user limits.
 - [QueryLogicGroupLimitConfiguration](QueryLogicGroupLimitConfiguration.java) - supports specifying:
   - The group name.
   - The query logics included in the group. Regex matching is supported. Pattern uniqueness is enforced.
@@ -72,7 +73,9 @@ When using regex patterns in the configurations above, there is the possibility 
 
 ## Dynamic Configuration Updates
 
-The `QueryLimitConfiguration` for the `QueryLimiter` may be updated dynamically through Zookeeper. When the `QueryLimiter` is configured with a [ZkObjectPublisher](../../../zookeeper/ZkObjectPublisher.java), it will subscribe to updates from that publisher. When the publisher receives a triggering event, it will attempt to load a new `QueryLimitConfiguration` from the configured file. See the [ZkObjectPublisher README](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/README.md) for more details. 
+The `QueryLimitConfiguration` for the `QueryLimiter` may be updated dynamically through Zookeeper. When the `QueryLimiter` is configured with a [QueryLimitConfigPublisher](QueryLimitConfigPublisher.java), an extension of [ZkPojoPublisherImpl](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/ZkPojoPublisherImpl.java), it will subscribe to updates from that publisher. When the publisher receives a triggering event, it will attempt to load a new `QueryLimitConfiguration` from the configured file. See the [ZkPojoPublisher README](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/README.md) for more details. 
+
+Published limits are not retained across application restarts or Spring CDI refreshes. After either, the `QueryLimiter` will use the `QueryLimitConfiguration` from its Spring configuration until the publisher is triggered again. The publisher only publishes when triggered, and does not publish the configuration already present in Zookeeper when it starts. Trigger the publisher again after a restart or refresh to re-apply the published limits.
 
 ## Implementation
 

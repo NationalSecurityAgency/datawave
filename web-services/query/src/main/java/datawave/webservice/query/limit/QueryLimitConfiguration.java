@@ -20,10 +20,11 @@ public class QueryLimitConfiguration {
     private int defaultUserQueryLimit;
 
     /**
-     * The default maximum number of active concurrent queries that may be running on a system. Any negative value implies no limit.
+     * The default maximum number of active concurrent queries that may be running on a system. Any negative value implies no limit. A value of 0 is not
+     * permitted. Defaults to {@value QueryLimiterUtils#NO_LIMIT}, i.e. no limit.
      */
     @JsonProperty
-    private int defaultSystemQueryLimit;
+    private int defaultSystemQueryLimit = QueryLimiterUtils.NO_LIMIT;
 
     /**
      * The maximum size to use for internal caches in {@link GroupLimitCache} and {@link PatternMatcher}. This value should be large enough to hold the number

@@ -2,20 +2,35 @@ package datawave.webservice.query.limit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -30,8 +45,12 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import datawave.configuration.RefreshLifecycle;
 import datawave.core.common.zookeeper.CloseableListener;
 import datawave.core.common.zookeeper.ZkClientBuilder;
 
@@ -124,6 +143,33 @@ class QueryLimiterImplTest {
                                 .getCause()
                                 .isInstanceOf(IllegalArgumentException.class)
                                 .hasMessage("Default user query limit must be greater than 0");
+                // @formatter:on
+            }
+
+            @DisplayName("the default system limit is 0")
+            @Test
+            void defaultSystemLimitIsZero() {
+                QueryLimitConfiguration limitConfig = new QueryLimitConfiguration();
+                limitConfig.setDefaultUserQueryLimit(100);
+                limitConfig.setDefaultSystemQueryLimit(0);
+
+                QueryLimiterImplConfiguration config = new QueryLimiterImplConfiguration();
+                config.setMode(QueryLimiterMode.ENFORCE);
+                config.setLimitConfiguration(limitConfig);
+
+                QueryLimiterImpl limiter = new QueryLimiterImpl();
+                limiter.setConfiguration(config);
+
+                // @formatter:off
+                assertThatThrownBy(limiter::setup)
+                                .isInstanceOf(RuntimeException.class)
+                                .hasMessage("Failed to activate limiter")
+                                .getCause()
+                                .isInstanceOf(RuntimeException.class)
+                                .hasMessage("Failed to initialize limit provider")
+                                .getCause()
+                                .isInstanceOf(IllegalArgumentException.class)
+                                .hasMessage("Default system query limit must not be 0");
                 // @formatter:on
             }
 
@@ -373,6 +419,33 @@ class QueryLimiterImplTest {
                     limiter.markActive("retried-query", "user", "system", "logic");
                     assertThat(limiter.getActiveQueries()).contains("retried-query");
                     limiter.markInactive("retried-query");
+                } finally {
+                    limiter.close();
+                }
+            }
+
+            @DisplayName("Fails fast without connecting a Zookeeper client when the limits are invalid")
+            @Test
+            void failsFastWithoutZkClientWhenLimitsAreInvalid() throws Exception {
+                SignallingZkClientBuilder builder = new SignallingZkClientBuilder(server.getConnectString());
+                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                config.setZkClientBuilder(builder);
+                config.setZkClientConnectTimeout(30);
+                config.setZkClientConnectTimeoutUnit(TimeUnit.SECONDS);
+                config.getLimitConfiguration().setDefaultUserQueryLimit(0);
+                QueryLimiterImpl limiter = new QueryLimiterImpl();
+                limiter.setConfiguration(config);
+
+                // Make Zookeeper unreachable, so that connecting a client would wait for the connect timeout.
+                server.stop();
+
+                try {
+                    assertTimeout(Duration.ofSeconds(5),
+                                    () -> assertThatThrownBy(limiter::setup).hasRootCauseMessage("Default user query limit must be greater than 0"));
+
+                    assertThat(builder.lastClient()).isNull();
+                    assertThat(getZookeeperClient(limiter)).isNull();
+                    assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
                 } finally {
                     limiter.close();
                 }
@@ -782,6 +855,1166 @@ class QueryLimiterImplTest {
     }
 
     /**
+     * Tests for how {@link QueryLimiterImpl#onRefresh(RefreshLifecycle)} handles failures.
+     */
+    @DisplayName("Method onRefresh()")
+    @Nested
+    class OnRefreshTests {
+
+        private QueryLimiterImpl limiter;
+        private ApplicationContext context;
+        private QueryLimitConfigPublisher publisher;
+        private CloseableListener listener;
+
+        @BeforeEach
+        void setUp() {
+            publisher = mock(QueryLimitConfigPublisher.class);
+            listener = mock(CloseableListener.class);
+            when(publisher.createListener(any())).thenReturn(listener);
+            context = mock(ApplicationContext.class);
+
+            limiter = new QueryLimiterImpl();
+            limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+            ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", publisher);
+            ReflectionTestUtils.setField(limiter, "applicationContext", context);
+            limiter.setup();
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+        }
+
+        @AfterEach
+        void tearDown() {
+            limiter.close();
+        }
+
+        @DisplayName("leaves the limiter unchanged when fetching a refreshed bean fails for bean")
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"queryLimiterConfig", "queryLimitConfigPublisher"})
+        void getBeanFails(String failingBean) throws Exception {
+            QueryLimiterImplConfiguration originalConfig = getField(limiter, QueryLimiterImplConfiguration.class, "config");
+            CuratorFramework client = getZookeeperClient(limiter);
+            LimitProvider limitProvider = getLimitProvider(limiter);
+            RuntimeException beanException = new RuntimeException("bean " + failingBean + " unavailable");
+            when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class))
+                            .then(invocation -> failingBean.equals("queryLimiterConfig") ? throwIt(beanException) : createConfig(QueryLimiterMode.TRACK_ONLY));
+            when(context.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class)).then(
+                            invocation -> failingBean.equals("queryLimitConfigPublisher") ? throwIt(beanException) : mock(QueryLimitConfigPublisher.class));
+
+            assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).isSameAs(beanException);
+
+            // The limiter keeps its state, configuration, and resources, and continues to enforce limits.
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+            assertThat(getField(limiter, QueryLimiterImplConfiguration.class, "config")).isSameAs(originalConfig);
+            assertThat(getField(limiter, QueryLimitConfigPublisher.class, "queryLimitConfigPublisher")).isSameAs(publisher);
+            assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+            verify(listener, never()).close();
+            assertThat(getZookeeperClient(limiter)).isSameAs(client);
+            assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STARTED);
+            assertThat(getLimitProvider(limiter)).isSameAs(limitProvider);
+            assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+        }
+
+        @DisplayName("fails the limiter and retains tracked queries when activation fails, and recovers on a later refresh")
+        @Test
+        void activationFailsWithTrackedQueries() throws Exception {
+            limiter.markActive("query", "user", "system", "logic");
+            CuratorFramework client = getZookeeperClient(limiter);
+
+            // Refresh with a publisher that cannot create a listener.
+            QueryLimitConfigPublisher failingPublisher = mock(QueryLimitConfigPublisher.class);
+            RuntimeException listenerException = new RuntimeException("cannot create listener");
+            when(failingPublisher.createListener(any())).thenThrow(listenerException);
+            givenRefreshedBeans(createConfig(QueryLimiterMode.ENFORCE), failingPublisher);
+
+            assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).hasMessage("Failed to activate limiter").hasRootCause(listenerException);
+
+            // The limiter is FAILED, the original listener was closed, and the tracked query and its Zookeeper client were retained.
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+            verify(listener).close();
+            verify(publisher).removeListener(listener);
+            assertThat(getLimitConfigUpdateListener(limiter)).isNull();
+            assertThat(getLimitProvider(limiter)).isNull();
+            assertThat(getZookeeperClient(limiter)).isSameAs(client);
+            assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STARTED);
+            assertThat(getHeartbeatCache(limiter).get("query")).isNotNull();
+
+            // A later successful refresh recovers the limiter, reusing the retained client and counting the tracked query.
+            QueryLimiterImplConfiguration refreshedConfig = createConfig(QueryLimiterMode.ENFORCE);
+            refreshedConfig.getLimitConfiguration().setDefaultUserQueryLimit(1);
+            CloseableListener refreshedListener = mock(CloseableListener.class);
+            QueryLimitConfigPublisher refreshedPublisher = mock(QueryLimitConfigPublisher.class);
+            when(refreshedPublisher.createListener(any())).thenReturn(refreshedListener);
+            givenRefreshedBeans(refreshedConfig, refreshedPublisher);
+
+            limiter.onRefresh(RefreshLifecycle.COMPLETE);
+
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+            assertThat(getZookeeperClient(limiter)).isSameAs(client);
+            assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(refreshedListener);
+            assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+        }
+
+        @DisplayName("fails the limiter and closes Zookeeper resources when activation fails without tracked queries")
+        @Test
+        void activationFailsWithoutTrackedQueries() {
+            CuratorFramework client = getZookeeperClient(limiter);
+            QueryLimitConfigPublisher failingPublisher = mock(QueryLimitConfigPublisher.class);
+            when(failingPublisher.createListener(any())).thenThrow(new RuntimeException("cannot create listener"));
+            givenRefreshedBeans(createConfig(QueryLimiterMode.ENFORCE), failingPublisher);
+
+            assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).hasMessage("Failed to activate limiter");
+
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+            assertThat(getZookeeperClient(limiter)).isNull();
+            assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STOPPED);
+            assertThat(getHeartbeatCache(limiter)).isNull();
+            assertThat(getActiveQueryTracker(limiter)).isNull();
+        }
+
+        private void givenRefreshedBeans(QueryLimiterImplConfiguration config, QueryLimitConfigPublisher publisher) {
+            when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class)).thenReturn(config);
+            when(context.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class)).thenReturn(publisher);
+        }
+
+        private Object throwIt(RuntimeException e) {
+            throw e;
+        }
+    }
+
+    /**
+     * Tests for publishing new {@link QueryLimitConfiguration} instances to a {@link QueryLimiterImpl} via its {@link QueryLimitConfigPublisher}.
+     */
+    @DisplayName("Query limit configuration updates")
+    @Nested
+    class LimitConfigurationUpdateTests {
+
+        private QueryLimiterImpl limiter;
+        private QueryLimitConfigPublisher publisher;
+        private CloseableListener listener;
+
+        @BeforeEach
+        void setUp() {
+            publisher = mock(QueryLimitConfigPublisher.class);
+            listener = mock(CloseableListener.class);
+            when(publisher.createListener(any())).thenReturn(listener);
+
+            limiter = new QueryLimiterImpl();
+            ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", publisher);
+        }
+
+        @AfterEach
+        void tearDown() {
+            limiter.close();
+        }
+
+        @DisplayName("listener")
+        @Nested
+        class ListenerRegistration {
+
+            @DisplayName("is registered with the publisher on setup when the mode is")
+            @ParameterizedTest(name = "{0}")
+            @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
+            void registeredOnSetup(QueryLimiterMode mode) {
+                limiter.setConfiguration(createConfig(mode));
+                limiter.setup();
+
+                verify(publisher, times(1)).createListener(any());
+                assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+            }
+
+            @DisplayName("is not registered when the mode is DISABLED")
+            @Test
+            void notRegisteredWhenDisabled() {
+                limiter.setConfiguration(createConfig(QueryLimiterMode.DISABLED));
+                limiter.setup();
+
+                verify(publisher, never()).createListener(any());
+                assertThat(getLimitConfigUpdateListener(limiter)).isNull();
+            }
+
+            @DisplayName("is not registered and does not prevent setup when the publisher is null")
+            @Test
+            void notRegisteredWhenPublisherIsNull() {
+                ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", null);
+                limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+                limiter.setup();
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitConfigUpdateListener(limiter)).isNull();
+            }
+
+            @DisplayName("is not recreated by a second call to setup()")
+            @Test
+            void notRecreatedOnSecondSetup() {
+                limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+                limiter.setup();
+                limiter.setup();
+
+                verify(publisher, times(1)).createListener(any());
+                assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+            }
+
+            @DisplayName("is closed and removed from the publisher on close()")
+            @Test
+            void closedAndRemovedOnClose() {
+                limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+                limiter.setup();
+
+                limiter.close();
+
+                verify(listener).close();
+                verify(publisher).removeListener(listener);
+                assertThat(getLimitConfigUpdateListener(limiter)).isNull();
+            }
+
+            @DisplayName("is registered again when setup() is called after close()")
+            @Test
+            void registeredAgainAfterClose() {
+                limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+                limiter.setup();
+                limiter.close();
+
+                limiter.setup();
+
+                verify(publisher, times(2)).createListener(any());
+                assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+            }
+        }
+
+        @DisplayName("are applied")
+        @Nested
+        class AppliedUpdates {
+
+            @DisplayName("by rebuilding the limit provider from the new configuration")
+            @Test
+            void rebuildsLimitProvider() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                LimitProvider originalProvider = getLimitProvider(limiter);
+                QueryLimitConfiguration newLimitConfig = createLimitConfig(50);
+
+                publish(newLimitConfig);
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isNotNull().isNotSameAs(originalProvider);
+                // The applied configuration is a copy of the published configuration.
+                assertThat(getAppliedLimitConfig()).isEqualTo(newLimitConfig.deepCopy()).isNotSameAs(newLimitConfig);
+            }
+
+            @DisplayName("and enforced by subsequent limit checks")
+            @Test
+            void newLimitsAreEnforced() throws Exception {
+                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                config.setLimitConfiguration(createLimitConfig(100));
+                limiter.setConfiguration(config);
+                limiter.setup();
+                limiter.markActive("query-1", "user", "system", "logic");
+                limiter.markActive("query-2", "user", "system", "logic");
+
+                // Two queries do not meet the original default user limit of 100.
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+
+                publish(createLimitConfig(2));
+
+                // Two queries meet the new default user limit of 2.
+                QueryLimiterResponse response = limiter.checkLimits("user", "system", "logic");
+                assertThat(response.metLimit()).isTrue();
+                assertThat(response.getMessage()).isEqualTo("User 'user' has reached limit of 2 running queries");
+            }
+
+            @DisplayName("without affecting Zookeeper resources or tracked queries for mode")
+            @ParameterizedTest(name = "{0}")
+            @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
+            void preservesZookeeperResourcesAndTrackedQueries(QueryLimiterMode mode) throws Exception {
+                givenReadyLimiter(mode);
+                limiter.markActive("existing-query", "user", "system", "logic");
+                CuratorFramework client = getZookeeperClient(limiter);
+                QueryHeartbeatCache cache = getHeartbeatCache(limiter);
+                ActiveQueryTracker tracker = getActiveQueryTracker(limiter);
+                QueryHeartbeat heartbeat = cache.get("existing-query");
+
+                publish(createLimitConfig(50));
+
+                assertThat(getZookeeperClient(limiter)).isSameAs(client);
+                assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STARTED);
+                assertThat(getHeartbeatCache(limiter)).isSameAs(cache);
+                assertThat(getActiveQueryTracker(limiter)).isSameAs(tracker);
+                assertThat(cache.get("existing-query")).isSameAs(heartbeat);
+                assertThat(limiter.getActiveQueries()).containsExactly("existing-query");
+            }
+
+            @DisplayName("in order when multiple updates are published")
+            @Test
+            void latestUpdateWins() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                QueryLimitConfiguration latestLimitConfig = createLimitConfig(25);
+
+                publish(createLimitConfig(50));
+                publish(latestLimitConfig);
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getAppliedLimitConfig()).isEqualTo(latestLimitConfig.deepCopy());
+            }
+
+            @DisplayName("to a FAILED limiter whose limits were invalid, recovering it")
+            @Test
+            void recoversFailedLimiterWithInvalidLimits() throws Exception {
+                // Set up the limiter with invalid limits. The listener is registered before the limits are validated.
+                givenFailedLimiter(createLimitConfig(0));
+                assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+                assertThat(getZookeeperClient(limiter)).isNull();
+
+                publish(createLimitConfig(2));
+
+                // The limiter is ready, and its Zookeeper-dependent resources have been initialized.
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isNotNull();
+                assertThat(getZookeeperClient(limiter)).isNotNull();
+                assertThat(getHeartbeatCache(limiter)).isNotNull();
+                assertThat(getActiveQueryTracker(limiter)).isNotNull();
+
+                // The new limits are enforced.
+                limiter.markActive("query-1", "user", "system", "logic");
+                limiter.markActive("query-2", "user", "system", "logic");
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+            }
+
+            @DisplayName("to a FAILED limiter with identical limits, re-attempting activation")
+            @Test
+            void reactivatesFailedLimiterWithIdenticalLimits() throws Exception {
+                // Fail setup with valid limits by making Zookeeper unreachable.
+                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                config.setLimitConfiguration(createLimitConfig(100));
+                config.setZkClientConnectTimeout(500);
+                config.setZkClientConnectTimeoutUnit(TimeUnit.MILLISECONDS);
+                limiter.setConfiguration(config);
+                server.stop();
+                assertThatThrownBy(limiter::setup).isInstanceOf(RuntimeException.class).hasRootCauseInstanceOf(TimeoutException.class);
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+
+                // Make Zookeeper reachable again, and allow enough time for the client to connect.
+                server.restart();
+                QueryLimiterImplConfiguration appliedConfig = getField(limiter, QueryLimiterImplConfiguration.class, "config");
+                appliedConfig.setZkClientConnectTimeout(30);
+                appliedConfig.setZkClientConnectTimeoutUnit(TimeUnit.SECONDS);
+
+                // Publish limits identical to the current limits.
+                QueryLimitConfiguration identicalLimitConfig = getAppliedLimitConfig().deepCopy();
+                publish(identicalLimitConfig);
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isNotNull();
+                assertThat(getZookeeperClient(limiter)).isNotNull();
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+            }
+
+            @DisplayName("as a copy that is not affected by later changes to the published configuration")
+            @Test
+            void appliesCopy() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                QueryLimitConfiguration newLimitConfig = createLimitConfig(2);
+                publish(newLimitConfig);
+                LimitProvider providerAfterUpdate = getLimitProvider(limiter);
+
+                // Modify the published instance, as another listener supplied the same instance could.
+                newLimitConfig.setDefaultUserQueryLimit(1);
+                newLimitConfig.setDefaultSystemQueryLimit(0);
+
+                assertThat(getAppliedLimitConfig().getDefaultUserQueryLimit()).isEqualTo(2);
+                assertThat(getAppliedLimitConfig().getDefaultSystemQueryLimit()).isEqualTo(100);
+                assertThat(getLimitProvider(limiter)).isSameAs(providerAfterUpdate);
+
+                // The limits applied from the original published configuration are still enforced.
+                limiter.markActive("query-1", "user", "system", "logic");
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+                limiter.markActive("query-2", "user", "system", "logic");
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+            }
+
+            @DisplayName("without replacing the existing listener")
+            @Test
+            void listenerIsRetained() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+
+                publish(createLimitConfig(50));
+
+                verify(publisher, times(1)).createListener(any());
+                verify(listener, never()).close();
+                assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+            }
+        }
+
+        @DisplayName("are ignored when")
+        @Nested
+        class IgnoredUpdates {
+
+            @DisplayName("the new configuration is identical to the current configuration other than unset lists")
+            @Test
+            void identicalConfigurationWithUnsetLists() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                LimitProvider originalProvider = getLimitProvider(limiter);
+                QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
+
+                // The applied configuration was copied by setConfiguration(), which replaces unset lists with empty lists. A published configuration with the
+                // same limits, but unset lists, is not equal to it.
+                QueryLimitConfiguration unsetListsLimitConfig = new QueryLimitConfiguration();
+                unsetListsLimitConfig.setDefaultUserQueryLimit(originalLimitConfig.getDefaultUserQueryLimit());
+                unsetListsLimitConfig.setDefaultSystemQueryLimit(originalLimitConfig.getDefaultSystemQueryLimit());
+                unsetListsLimitConfig.setInternalCacheMaxSize(originalLimitConfig.getInternalCacheMaxSize());
+                assertThat(unsetListsLimitConfig.getUserConfigs()).isNull();
+                assertThat(originalLimitConfig.getUserConfigs()).isEmpty();
+                assertThat(unsetListsLimitConfig).isNotEqualTo(originalLimitConfig);
+
+                publish(unsetListsLimitConfig);
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isSameAs(originalProvider);
+                assertThat(getAppliedLimitConfig()).isSameAs(originalLimitConfig);
+            }
+
+            @DisplayName("the new configuration is identical to the current configuration")
+            @Test
+            void identicalConfiguration() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                LimitProvider originalProvider = getLimitProvider(limiter);
+                QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
+
+                // An equal, but not the same, instance of the current configuration.
+                QueryLimitConfiguration identicalLimitConfig = originalLimitConfig.deepCopy();
+                assertThat(identicalLimitConfig).isEqualTo(originalLimitConfig).isNotSameAs(originalLimitConfig);
+
+                publish(identicalLimitConfig);
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isSameAs(originalProvider);
+                assertThat(getAppliedLimitConfig()).isSameAs(originalLimitConfig);
+            }
+        }
+
+        @DisplayName("are rejected with an exception when")
+        @Nested
+        class RejectedUpdates {
+
+            @DisplayName("the new configuration is null")
+            @Test
+            void nullConfiguration() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                LimitProvider originalProvider = getLimitProvider(limiter);
+                QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
+
+                // @formatter:off
+                assertThatThrownBy(() -> publish(null))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("New query limit configuration is null, cannot apply query limit update");
+                // @formatter:on
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isSameAs(originalProvider);
+                assertThat(getAppliedLimitConfig()).isSameAs(originalLimitConfig);
+            }
+
+            @DisplayName("the limiter configuration has since been set to null")
+            @Test
+            void nullLimiterConfiguration() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+
+                // Calling setup() directly with a null configuration fails, and leaves the existing listener registered.
+                limiter.setConfiguration(null);
+                assertThatThrownBy(limiter::setup).isInstanceOf(RuntimeException.class);
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+                assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+
+                // @formatter:off
+                assertThatThrownBy(() -> publish(createLimitConfig(50)))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("Limiter configuration is null, cannot apply query limit update");
+                // @formatter:on
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+            }
+
+            @DisplayName("the limiter mode has since been changed to DISABLED")
+            @Test
+            void disabledMode() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+
+                // Calling setup() directly with a DISABLED configuration leaves the existing listener registered.
+                limiter.setConfiguration(createConfig(QueryLimiterMode.DISABLED));
+                limiter.setup();
+                assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(listener);
+                QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
+
+                // @formatter:off
+                assertThatThrownBy(() -> publish(createLimitConfig(50)))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("Query limiter mode is DISABLED, cannot apply query limit update");
+                // @formatter:on
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isNull();
+                assertThat(getAppliedLimitConfig()).isSameAs(originalLimitConfig);
+            }
+
+            @DisplayName("the limiter is closed")
+            @Test
+            void closedLimiter() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                Consumer<QueryLimitConfiguration> consumer = captureConsumer();
+                limiter.close();
+
+                // Invoke the captured consumer directly, as if the publisher delivered an update before evicting the closed listener.
+                // @formatter:off
+                assertThatThrownBy(() -> consumer.accept(createLimitConfig(50)))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("Query limiter has state CLOSED, cannot apply query limit update to limiter that is not in state READY or FAILED");
+                // @formatter:on
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.CLOSED);
+                assertThat(getLimitProvider(limiter)).isNull();
+                assertThat(getZookeeperClient(limiter)).isNull();
+            }
+
+            @DisplayName("the new configuration is invalid")
+            @Test
+            void invalidConfiguration() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                LimitProvider originalProvider = getLimitProvider(limiter);
+                QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
+
+                // A default user limit of 0 is rejected by the LimitProvider.
+                // @formatter:off
+                assertThatThrownBy(() -> publish(createLimitConfig(0)))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("Cannot apply update for an invalid query limit configuration")
+                                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                                .hasRootCauseMessage("Default user query limit must be greater than 0");
+                // @formatter:on
+
+                // The limiter remains usable with the original limits.
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isSameAs(originalProvider);
+                assertThat(getAppliedLimitConfig()).isSameAs(originalLimitConfig);
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+            }
+
+            @DisplayName("the new configuration has a default system limit of 0")
+            @Test
+            void zeroDefaultSystemLimit() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                LimitProvider originalProvider = getLimitProvider(limiter);
+                QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
+                QueryLimitConfiguration newLimitConfig = createLimitConfig(50);
+                newLimitConfig.setDefaultSystemQueryLimit(0);
+
+                // @formatter:off
+                assertThatThrownBy(() -> publish(newLimitConfig))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("Cannot apply update for an invalid query limit configuration")
+                                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                                .hasRootCauseMessage("Default system query limit must not be 0");
+                // @formatter:on
+
+                // The limiter remains usable with the original limits, and does not reject every query.
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getLimitProvider(limiter)).isSameAs(originalProvider);
+                assertThat(getAppliedLimitConfig()).isSameAs(originalLimitConfig);
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+            }
+
+            @DisplayName("the new configuration has a system limit of 0")
+            @Test
+            void zeroSystemLimit() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
+                QueryLimitConfiguration newLimitConfig = createLimitConfig(50);
+                SystemLimitConfiguration systemConfig = new SystemLimitConfiguration();
+                systemConfig.setSystemPattern("system");
+                systemConfig.setQueryLimit(0);
+                newLimitConfig.setSystemConfigs(List.of(systemConfig));
+
+                // @formatter:off
+                assertThatThrownBy(() -> publish(newLimitConfig))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("Cannot apply update for an invalid query limit configuration")
+                                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                                .hasRootCauseMessage("Query limit of 0 given for system pattern 'system', query limit must not be 0");
+                // @formatter:on
+
+                // The limiter remains usable with the original limits, and does not reject every query on the system.
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(getAppliedLimitConfig()).isSameAs(originalLimitConfig);
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+            }
+
+            @DisplayName("the new configuration is invalid and the limiter is FAILED")
+            @Test
+            void invalidConfigurationForFailedLimiter() {
+                givenFailedLimiter(createLimitConfig(0));
+
+                // @formatter:off
+                assertThatThrownBy(() -> publish(createLimitConfig(0)))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("Cannot apply update for an invalid query limit configuration")
+                                .hasRootCauseMessage("Default user query limit must be greater than 0");
+                // @formatter:on
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+                assertThat(getLimitProvider(limiter)).isNull();
+            }
+
+            @DisplayName("the limiter fails to re-activate after applying the new configuration")
+            @Test
+            void reactivationFails() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+
+                // Replace the applied configuration with a spy whose mode becomes null, which fails re-activation after the update passes validation.
+                QueryLimiterImplConfiguration config = spy(getField(limiter, QueryLimiterImplConfiguration.class, "config"));
+                ReflectionTestUtils.setField(limiter, "config", config);
+                doReturn(null).when(config).getMode();
+
+                // @formatter:off
+                assertThatThrownBy(() -> publish(createLimitConfig(50)))
+                                .isInstanceOf(ConfigurationUpdateException.class)
+                                .hasMessage("Failed to re-activate query limiter after query limit config update")
+                                .hasRootCauseInstanceOf(NullPointerException.class)
+                                .hasRootCauseMessage("Limiter mode cannot be null");
+                // @formatter:on
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+                assertThat(getLimitProvider(limiter)).isNull();
+            }
+        }
+
+        @DisplayName("published while a request holds the read lock")
+        @Nested
+        class ConcurrentRequests {
+
+            private final CountDownLatch requestEntered = new CountDownLatch(1);
+            private final CountDownLatch releaseRequest = new CountDownLatch(1);
+
+            @AfterEach
+            void releaseBlockedRequests() {
+                releaseRequest.countDown();
+            }
+
+            @DisplayName("waits for an in-progress checkLimits() call, which uses the original limits")
+            @Test
+            void waitsForCheckLimits() throws Exception {
+                givenReadyLimiterWithUserLimit(1);
+                limiter.markActive("query", "user", "system", "logic");
+                blockRequestsInTracker();
+
+                // Start a limit check that holds the read lock until released.
+                CompletableFuture<QueryLimiterResponse> check = CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return limiter.checkLimits("user", "system", "logic");
+                    } catch (Exception e) {
+                        throw new CompletionException(e);
+                    }
+                });
+                assertThat(requestEntered.await(10, TimeUnit.SECONDS)).isTrue();
+
+                QueryLimitConfiguration newLimitConfig = createLimitConfig(50);
+                CompletableFuture<Void> update = CompletableFuture.runAsync(() -> publish(newLimitConfig));
+
+                // The update waits for the limit check to finish.
+                assertUpdateWaitsForRequest(update);
+
+                releaseRequest.countDown();
+                // The limit check finished using the original user limit of 1, which the tracked query meets.
+                assertThat(check.get(10, TimeUnit.SECONDS).metLimit()).isTrue();
+                update.get(10, TimeUnit.SECONDS);
+
+                // The update was then applied, and the new user limit of 50 is not met.
+                assertThat(getAppliedLimitConfig()).isEqualTo(newLimitConfig.deepCopy());
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+            }
+
+            @DisplayName("waits for an in-progress markActive() call, whose query remains tracked")
+            @Test
+            void waitsForMarkActive() throws Exception {
+                givenReadyLimiterWithUserLimit(1);
+                blockRequestsInTracker();
+
+                // Start marking a query active, holding the read lock until released.
+                CompletableFuture<Void> mark = CompletableFuture.runAsync(() -> {
+                    try {
+                        limiter.markActive("query", "user", "system", "logic");
+                    } catch (Exception e) {
+                        throw new CompletionException(e);
+                    }
+                });
+                assertThat(requestEntered.await(10, TimeUnit.SECONDS)).isTrue();
+
+                QueryLimitConfiguration newLimitConfig = createLimitConfig(1);
+                newLimitConfig.setDefaultSystemQueryLimit(1);
+                CompletableFuture<Void> update = CompletableFuture.runAsync(() -> publish(newLimitConfig));
+
+                // The update waits for the query to be marked active.
+                assertUpdateWaitsForRequest(update);
+
+                releaseRequest.countDown();
+                mark.get(10, TimeUnit.SECONDS);
+                update.get(10, TimeUnit.SECONDS);
+
+                // The query remains tracked after the update, and counts against the new system limit.
+                assertThat(getAppliedLimitConfig()).isEqualTo(newLimitConfig.deepCopy());
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                assertThat(limiter.getActiveQueries()).containsExactly("query");
+                assertThat(limiter.checkLimits("otherUser", "system", "logic").metLimit()).isTrue();
+            }
+
+            private void givenReadyLimiterWithUserLimit(int defaultUserQueryLimit) {
+                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                config.setLimitConfiguration(createLimitConfig(defaultUserQueryLimit));
+                limiter.setConfiguration(config);
+                limiter.setup();
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+            }
+
+            /**
+             * Replace the limiter's active query tracker with a spy that blocks every call until {@link #releaseRequest} is counted down. Requests that use the
+             * tracker do so while holding the limiter's read lock.
+             */
+            private void blockRequestsInTracker() {
+                ActiveQueryTracker tracker = getActiveQueryTracker(limiter);
+                ActiveQueryTracker blockingTracker = mock(ActiveQueryTracker.class, withSettings().spiedInstance(tracker).defaultAnswer(invocation -> {
+                    requestEntered.countDown();
+                    assertThat(releaseRequest.await(30, TimeUnit.SECONDS)).isTrue();
+                    return invocation.callRealMethod();
+                }));
+                ReflectionTestUtils.setField(limiter, "activeQueryTracker", blockingTracker);
+            }
+
+            private void assertUpdateWaitsForRequest(CompletableFuture<Void> update) {
+                QueryLimitConfiguration originalLimitConfig = getAppliedLimitConfig();
+                await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(2)).until(() -> !update.isDone());
+                assertThat(getAppliedLimitConfig()).isSameAs(originalLimitConfig);
+            }
+        }
+
+        private void givenFailedLimiter(QueryLimitConfiguration invalidLimitConfig) {
+            QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+            config.setLimitConfiguration(invalidLimitConfig);
+            limiter.setConfiguration(config);
+            assertThatThrownBy(limiter::setup).isInstanceOf(RuntimeException.class);
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+        }
+
+        private void givenReadyLimiter(QueryLimiterMode mode) {
+            limiter.setConfiguration(createConfig(mode));
+            limiter.setup();
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+        }
+
+        /**
+         * Capture the consumer the limiter registered with the mock publisher.
+         */
+        private Consumer<QueryLimitConfiguration> captureConsumer() {
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Consumer<QueryLimitConfiguration>> captor = ArgumentCaptor.forClass(Consumer.class);
+            verify(publisher).createListener(captor.capture());
+            return captor.getValue();
+        }
+
+        /**
+         * Publish the given configuration to the limiter in the same way the publisher would supply it to a registered listener.
+         */
+        private void publish(QueryLimitConfiguration limitConfig) {
+            captureConsumer().accept(limitConfig);
+        }
+
+        private QueryLimitConfiguration getAppliedLimitConfig() {
+            return getField(limiter, QueryLimiterImplConfiguration.class, "config").getLimitConfiguration();
+        }
+
+        private QueryLimitConfiguration createLimitConfig(int defaultUserQueryLimit) {
+            QueryLimitConfiguration limitConfig = new QueryLimitConfiguration();
+            limitConfig.setDefaultUserQueryLimit(defaultUserQueryLimit);
+            limitConfig.setDefaultSystemQueryLimit(100);
+            limitConfig.setInternalCacheMaxSize(200);
+            return limitConfig;
+        }
+    }
+
+    /**
+     * Tests for how a {@link QueryLimiterImpl} behaves as its connection to Zookeeper changes.
+     */
+    @DisplayName("Zookeeper connection state")
+    @Nested
+    class ZookeeperConnectionStateTests {
+
+        /**
+         * The maximum time an operation may take when it should fail open. This is far below the time Curator would block on a foreground operation while
+         * disconnected.
+         */
+        private final Duration failOpenTimeout = Duration.ofSeconds(5);
+
+        private QueryLimiterImpl limiter;
+
+        @AfterEach
+        void tearDown() {
+            if (limiter != null) {
+                limiter.close();
+            }
+        }
+
+        @DisplayName("is tracked")
+        @Nested
+        class Tracking {
+
+            @DisplayName("as connected after setup")
+            @Test
+            void connectedAfterSetup() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+
+                assertThat(isZkConnected(limiter)).isTrue();
+            }
+
+            @DisplayName("as disconnected after the Zookeeper server stops")
+            @Test
+            void disconnectedAfterServerStops() throws IOException {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+
+                givenServerStopped();
+
+                assertThat(isZkConnected(limiter)).isFalse();
+                // A lost connection does not change the state of the limiter.
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+            }
+
+            @DisplayName("as connected again after the Zookeeper server restarts")
+            @Test
+            void connectedAfterServerRestarts() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                givenServerStopped();
+
+                givenServerRestarted();
+
+                assertThat(isZkConnected(limiter)).isTrue();
+            }
+
+            @DisplayName("as disconnected after close()")
+            @Test
+            void disconnectedAfterClose() {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+
+                limiter.close();
+
+                assertThat(isZkConnected(limiter)).isFalse();
+            }
+
+            @DisplayName("as disconnected when the mode is DISABLED")
+            @Test
+            void disconnectedWhenDisabled() {
+                givenReadyLimiter(QueryLimiterMode.DISABLED);
+
+                assertThat(isZkConnected(limiter)).isFalse();
+            }
+        }
+
+        @DisplayName("fails open when disconnected for")
+        @Nested
+        class FailsOpenWhenDisconnected {
+
+            @DisplayName("checkLimits() by reporting that no limit is met when limits are enforced")
+            @Test
+            void checkLimitsWhenEnforced() throws Exception {
+                givenReadyLimiterWithUserLimit(QueryLimiterMode.ENFORCE, 1);
+                limiter.markActive("query-1", "user", "system", "logic");
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+
+                givenServerStopped();
+
+                assertTimeout(failOpenTimeout, () -> {
+                    QueryLimiterResponse response = limiter.checkLimits("user", "system", "logic");
+                    assertThat(response.metLimit()).isFalse();
+                    assertThat(response.getMessage()).isNull();
+                });
+            }
+
+            @DisplayName("markActive() by not tracking the query with mode")
+            @ParameterizedTest(name = "{0}")
+            @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
+            void markActiveWhenTracked(QueryLimiterMode mode) throws IOException {
+                givenReadyLimiter(mode);
+                givenServerStopped();
+
+                assertTimeout(failOpenTimeout, () -> assertDoesNotThrow(() -> limiter.markActive("new-query", "user", "system", "logic")));
+                assertThat(limiter.getActiveQueries()).doesNotContain("new-query");
+            }
+        }
+
+        @DisplayName("does not affect operations that do not require Zookeeper when disconnected for")
+        @Nested
+        class UnaffectedWhenDisconnected {
+
+            @DisplayName("checkLimits() when the mode is TRACK_ONLY")
+            @Test
+            void checkLimitsWhenTrackOnly() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.TRACK_ONLY);
+                givenServerStopped();
+
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+            }
+
+            @DisplayName("getActiveQueries() and markInactive()")
+            @Test
+            void localQueryTracking() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                limiter.markActive("query-1", "user", "system", "logic");
+                limiter.markActive("query-2", "user", "system", "logic");
+                givenServerStopped();
+
+                assertTimeout(failOpenTimeout, () -> assertThat(limiter.getActiveQueries()).containsExactlyInAnyOrder("query-1", "query-2"));
+
+                assertTimeout(failOpenTimeout, () -> limiter.markInactive("query-1"));
+                assertThat(limiter.getActiveQueries()).containsExactly("query-2");
+
+                assertTimeout(failOpenTimeout, () -> limiter.markInactive(List.of("query-2")));
+                assertThat(limiter.getActiveQueries()).isEmpty();
+            }
+
+            @DisplayName("close() with tracked queries")
+            @Test
+            void close() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.ENFORCE);
+                limiter.markActive("query-1", "user", "system", "logic");
+                limiter.markActive("query-2", "user", "system", "logic");
+                givenServerStopped();
+
+                assertTimeout(failOpenTimeout, () -> limiter.close());
+
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.CLOSED);
+                assertThat(getZookeeperClient(limiter)).isNull();
+                assertThat(getHeartbeatCache(limiter)).isNull();
+            }
+
+            @DisplayName("all methods when the mode is DISABLED")
+            @Test
+            void disabledMode() throws Exception {
+                givenReadyLimiter(QueryLimiterMode.DISABLED);
+                givenServerStopped();
+
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+                assertDoesNotThrow(() -> limiter.markActive("query-1", "user", "system", "logic"));
+                assertThat(limiter.getActiveQueries()).isEmpty();
+                assertDoesNotThrow(() -> limiter.markInactive("query-1"));
+            }
+        }
+
+        @DisplayName("does not block other threads while connecting to Zookeeper during")
+        @Nested
+        class DoesNotBlockWhileConnecting {
+
+            /**
+             * The connect timeout for clients that cannot reach Zookeeper.
+             */
+            private static final int CONNECT_TIMEOUT_SECONDS = 3;
+
+            /**
+             * The maximum time a call from another thread may take while a client is connecting. This is well below {@link #CONNECT_TIMEOUT_SECONDS}.
+             */
+            private final Duration unblockedTimeout = Duration.ofSeconds(1);
+
+            @DisplayName("setup()")
+            @Test
+            void setup() throws Exception {
+                SignallingZkClientBuilder builder = new SignallingZkClientBuilder(server.getConnectString());
+                limiter = new QueryLimiterImpl();
+                limiter.setConfiguration(createConfigWithBuilder(QueryLimiterMode.ENFORCE, builder));
+                server.stop();
+
+                CompletableFuture<Void> setup = CompletableFuture.runAsync(limiter::setup);
+                builder.awaitConnecting();
+
+                // Another thread is not blocked while setup() waits for the client to connect.
+                assertTimeout(unblockedTimeout, () -> assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.UNINITIALIZED));
+                assertThat(setup).isNotDone();
+
+                // Setup fails once the connect timeout elapses.
+                assertThatThrownBy(setup::join).hasRootCauseInstanceOf(TimeoutException.class);
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+            }
+
+            @DisplayName("onRefresh()")
+            @Test
+            void onRefresh() throws Exception {
+                // Start with a DISABLED limiter, which has no Zookeeper client.
+                givenReadyLimiter(QueryLimiterMode.DISABLED);
+
+                // Refresh to an ENFORCE configuration that needs a new Zookeeper client.
+                SignallingZkClientBuilder builder = new SignallingZkClientBuilder(server.getConnectString());
+                ApplicationContext context = mock(ApplicationContext.class);
+                when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class))
+                                .thenReturn(createConfigWithBuilder(QueryLimiterMode.ENFORCE, builder));
+                when(context.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class)).thenReturn(mock(QueryLimitConfigPublisher.class));
+                ReflectionTestUtils.setField(limiter, "applicationContext", context);
+                server.stop();
+
+                CompletableFuture<Void> refresh = CompletableFuture.runAsync(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE));
+                builder.awaitConnecting();
+
+                // Requests continue to be served with the current DISABLED configuration while the client connects.
+                assertTimeout(unblockedTimeout, () -> {
+                    assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+                    assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+                });
+                assertThat(refresh).isNotDone();
+
+                // The refresh fails once the connect timeout elapses.
+                assertThatThrownBy(refresh::join).hasRootCauseInstanceOf(TimeoutException.class);
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+            }
+
+            @DisplayName("a query limit configuration update to a FAILED limiter")
+            @Test
+            void limitConfigurationUpdate() throws Exception {
+                QueryLimitConfigPublisher publisher = mock(QueryLimitConfigPublisher.class);
+                when(publisher.createListener(any())).thenReturn(mock(CloseableListener.class));
+
+                // Fail setup with invalid limits, which closes the client connected for it.
+                SignallingZkClientBuilder builder = new SignallingZkClientBuilder(server.getConnectString());
+                QueryLimiterImplConfiguration config = createConfigWithBuilder(QueryLimiterMode.ENFORCE, builder);
+                config.getLimitConfiguration().setDefaultUserQueryLimit(0);
+                limiter = new QueryLimiterImpl();
+                ReflectionTestUtils.setField(limiter, "queryLimitConfigPublisher", publisher);
+                limiter.setConfiguration(config);
+                assertThatThrownBy(limiter::setup).isInstanceOf(RuntimeException.class);
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+                assertThat(getZookeeperClient(limiter)).isNull();
+
+                @SuppressWarnings("unchecked")
+                ArgumentCaptor<Consumer<QueryLimitConfiguration>> captor = ArgumentCaptor.forClass(Consumer.class);
+                verify(publisher).createListener(captor.capture());
+                QueryLimitConfiguration validLimitConfig = new QueryLimitConfiguration();
+                validLimitConfig.setDefaultUserQueryLimit(100);
+
+                builder.expectConnecting();
+                server.stop();
+                CompletableFuture<Void> update = CompletableFuture.runAsync(() -> captor.getValue().accept(validLimitConfig));
+                builder.awaitConnecting();
+
+                // Another thread is not blocked while the update waits for the client to connect.
+                assertTimeout(unblockedTimeout, () -> assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED));
+                assertThat(update).isNotDone();
+
+                // The update fails once the connect timeout elapses.
+                // @formatter:off
+                assertThatThrownBy(update::join)
+                                .hasCauseInstanceOf(ConfigurationUpdateException.class)
+                                .hasRootCauseInstanceOf(TimeoutException.class);
+                // @formatter:on
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+            }
+
+            private QueryLimiterImplConfiguration createConfigWithBuilder(QueryLimiterMode mode, ZkClientBuilder builder) {
+                QueryLimiterImplConfiguration config = createConfig(mode);
+                config.setZkClientBuilder(builder);
+                config.setZkClientConnectTimeout(CONNECT_TIMEOUT_SECONDS);
+                config.setZkClientConnectTimeoutUnit(TimeUnit.SECONDS);
+                return config;
+            }
+        }
+
+        @DisplayName("closes a Zookeeper client connected during onRefresh() if the limiter is closed in the meantime")
+        @Test
+        void closesUnusedZkClientWhenClosedDuringRefresh() throws Exception {
+            givenReadyLimiter(QueryLimiterMode.DISABLED);
+
+            SignallingZkClientBuilder builder = new SignallingZkClientBuilder(server.getConnectString());
+            QueryLimiterImplConfiguration refreshedConfig = createConfig(QueryLimiterMode.ENFORCE);
+            refreshedConfig.setZkClientBuilder(builder);
+            ApplicationContext context = mock(ApplicationContext.class);
+            when(context.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class)).thenReturn(refreshedConfig);
+            when(context.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class)).thenReturn(mock(QueryLimitConfigPublisher.class));
+            ReflectionTestUtils.setField(limiter, "applicationContext", context);
+
+            // Hold the client while it connects, and close the limiter in the meantime.
+            builder.holdConnecting();
+            CompletableFuture<Void> refresh = CompletableFuture.runAsync(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE));
+            builder.awaitConnecting();
+            limiter.close();
+            builder.releaseConnecting();
+            refresh.join();
+
+            // The refresh did not use the client, and closed it.
+            assertThat(builder.lastClient()).isNotNull();
+            await().atMost(Duration.ofSeconds(10)).until(() -> builder.lastClient().getState() == CuratorFrameworkState.STOPPED);
+            assertThat(getZookeeperClient(limiter)).isNull();
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.CLOSED);
+        }
+
+        @DisplayName("resumes normal operation after reconnecting")
+        @Test
+        void resumesAfterReconnect() throws Exception {
+            givenReadyLimiterWithUserLimit(QueryLimiterMode.ENFORCE, 2);
+            limiter.markActive("query-1", "user", "system", "logic");
+
+            // While disconnected, limits are not checked and new queries are not tracked.
+            givenServerStopped();
+            assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+            limiter.markActive("untracked-query", "user", "system", "logic");
+            givenServerRestarted();
+
+            // Queries started while disconnected do not count towards limits after reconnecting.
+            assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+            limiter.markActive("query-2", "user", "system", "logic");
+            assertThat(limiter.getActiveQueries()).containsExactlyInAnyOrder("query-1", "query-2");
+            QueryLimiterResponse response = limiter.checkLimits("user", "system", "logic");
+            assertThat(response.metLimit()).isTrue();
+            assertThat(response.getMessage()).isEqualTo("User 'user' has reached limit of 2 running queries");
+        }
+
+        @DisplayName("stops counting queries marked inactive while disconnected after reconnecting")
+        @Test
+        void releasesQueriesMarkedInactiveWhileDisconnected() throws Exception {
+            givenReadyLimiterWithUserLimit(QueryLimiterMode.ENFORCE, 1);
+            limiter.markActive("query-1", "user", "system", "logic");
+            assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+
+            givenServerStopped();
+            limiter.markInactive("query-1");
+            givenServerRestarted();
+
+            // The query's nodes are deleted in the background once Zookeeper is reachable, after which the query no longer counts towards limits.
+            await().atMost(Duration.ofSeconds(60)).until(() -> !limiter.checkLimits("user", "system", "logic").metLimit());
+        }
+
+        private void givenReadyLimiter(QueryLimiterMode mode) {
+            limiter = new QueryLimiterImpl();
+            limiter.setConfiguration(createConfig(mode));
+            limiter.setup();
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+        }
+
+        private void givenReadyLimiterWithUserLimit(QueryLimiterMode mode, int defaultUserQueryLimit) {
+            QueryLimiterImplConfiguration config = createConfig(mode);
+            config.getLimitConfiguration().setDefaultSystemQueryLimit(100);
+            config.getLimitConfiguration().setDefaultUserQueryLimit(defaultUserQueryLimit);
+            limiter = new QueryLimiterImpl();
+            limiter.setConfiguration(config);
+            limiter.setup();
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+        }
+
+        private void givenServerStopped() throws IOException {
+            server.stop();
+            if (getZookeeperClient(limiter) != null) {
+                await().atMost(Duration.ofSeconds(30)).until(() -> !isZkConnected(limiter));
+            }
+        }
+
+        private void givenServerRestarted() throws Exception {
+            server.restart();
+            await().atMost(Duration.ofSeconds(30)).until(() -> isZkConnected(limiter));
+        }
+
+        private boolean isZkConnected(QueryLimiterImpl limiter) {
+            return getField(limiter, AtomicBoolean.class, "zkConnected").get();
+        }
+    }
+
+    /**
      * Tests for {@link QueryLimiterImpl#checkLimits(String, String, String)}.
      */
     @DisplayName("Method checkLimits()")
@@ -829,6 +2062,23 @@ class QueryLimiterImplTest {
 
                 // Verify limits are not enforced, and we get a response indicating no limit met.
                 assertLimitNotMet(userA, system1, tldQueryLogic);
+            }
+
+            @DisplayName("when no default system limit is configured")
+            @Test
+            void noDefaultSystemLimit() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultUserQueryLimit(5);
+                givenConfig(config);
+                givenMode(QueryLimiterMode.ENFORCE);
+
+                // Start queries for several users on the same system, none of which meet the default user query limit.
+                startQueries(4, userA, system1, tldQueryLogic);
+                startQueries(4, userB, system1, eventQueryLogic);
+
+                // Verify that no system limit is enforced.
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+                assertLimitNotMet(userB, system1, eventQueryLogic);
             }
         }
 
@@ -1272,6 +2522,70 @@ class QueryLimiterImplTest {
             return clazz.cast(field.get(source));
         } catch (Exception e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * A {@link ZkClientBuilder} that signals when a client starts connecting, and records the last client it created. {@link #duplicate()} returns this same
+     * instance so that the limiter's copies of its configuration use it.
+     */
+    private static class SignallingZkClientBuilder extends ZkClientBuilder {
+
+        private volatile CountDownLatch connecting = new CountDownLatch(1);
+        private volatile CountDownLatch proceed;
+        private volatile CuratorFramework lastClient;
+
+        private SignallingZkClientBuilder(String connectString) {
+            setConnectString(connectString);
+        }
+
+        @Override
+        public ZkClientBuilder duplicate() {
+            return this;
+        }
+
+        @Override
+        public CuratorFramework build() throws Exception {
+            CuratorFramework client = super.build();
+            lastClient = client;
+            return client;
+        }
+
+        @Override
+        public CuratorFramework buildAndStart(int maxWaitTime, TimeUnit timeUnit) throws Exception {
+            connecting.countDown();
+            CuratorFramework client = super.buildAndStart(maxWaitTime, timeUnit);
+            CountDownLatch proceed = this.proceed;
+            if (proceed != null) {
+                assertThat(proceed.await(30, TimeUnit.SECONDS)).isTrue();
+            }
+            return client;
+        }
+
+        /**
+         * Hold clients after they connect until {@link #releaseConnecting()} is called.
+         */
+        private void holdConnecting() {
+            proceed = new CountDownLatch(1);
+        }
+
+        private void releaseConnecting() {
+            proceed.countDown();
+        }
+
+        /**
+         * Reset the signal, so that {@link #awaitConnecting()} waits for the next client to start connecting.
+         */
+        private void expectConnecting() {
+            connecting = new CountDownLatch(1);
+        }
+
+        private void awaitConnecting() throws InterruptedException {
+            assertThat(connecting.await(30, TimeUnit.SECONDS)).isTrue();
+        }
+
+        private CuratorFramework lastClient() {
+            return lastClient;
         }
     }
 
