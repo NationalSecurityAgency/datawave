@@ -2,8 +2,16 @@ package datawave.microservice.query;
 
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
+import java.time.DateTimeException;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.chrono.IsoEra;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.ResolverStyle;
+import java.time.temporal.ChronoField;
 import java.util.Arrays;
-import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -104,25 +112,13 @@ public class DefaultQueryParameters implements QueryParameters {
                 Splitter splitter = Splitter.on(',').omitEmptyStrings().trimResults();
                 this.auths = StringUtils.join(splitter.splitToList(values.get(0)), ",");
             } else if (QUERY_EXPIRATION.equals(param)) {
-                try {
-                    this.expirationDate = parseEndDate(values.get(0));
-                } catch (ParseException e) {
-                    throw new IllegalArgumentException("Error parsing expiration date", e);
-                }
+                this.expirationDate = parseEndDate(values.get(0));
             } else if (QUERY_TRACE.equals(param)) {
                 this.trace = Boolean.parseBoolean(values.get(0));
             } else if (QUERY_BEGIN.equals(param)) {
-                try {
-                    this.beginDate = values.get(0) == null ? null : parseStartDate(values.get(0));
-                } catch (ParseException e) {
-                    throw new IllegalArgumentException("Error parsing begin date", e);
-                }
+                this.beginDate = values.get(0) == null ? null : parseStartDate(values.get(0));
             } else if (QUERY_END.equals(param)) {
-                try {
-                    this.endDate = values.get(0) == null ? null : parseEndDate(values.get(0));
-                } catch (ParseException e) {
-                    throw new IllegalArgumentException("Error parsing end date", e);
-                }
+                this.endDate = values.get(0) == null ? null : parseEndDate(values.get(0));
             } else if (QUERY_VISIBILITY.equals(param)) {
                 this.visibility = values.get(0);
             } else if (QUERY_LOGIC_NAME.equals(param)) {
@@ -248,50 +244,77 @@ public class DefaultQueryParameters implements QueryParameters {
     protected static final String defaultEndTime = "235959";
     protected static final String defaultEndMillisec = "999";
     protected static final String formatPattern = "yyyyMMdd HHmmss.SSS";
-    private static final SimpleDateFormat dateFormat;
+    private static final DateTimeFormatter dateFormatter = new DateTimeFormatterBuilder().appendPattern(formatPattern)
+                    .parseDefaulting(ChronoField.ERA, IsoEra.CE.getValue()).toFormatter().withResolverStyle(ResolverStyle.STRICT);
 
-    static {
-        dateFormat = new SimpleDateFormat(formatPattern);
-        dateFormat.setLenient(false);
-    }
-
-    public static Date parseStartDate(String s) throws ParseException {
+    /**
+     * Parse a start date. A date without a time of day starts at 000000, and a time of day without milliseconds starts at 000.
+     *
+     * @param s
+     *            the date to parse, see {@link #parseDate(String, String, String)}
+     * @return the parsed date
+     * @throws RuntimeException
+     *             if the date cannot be parsed
+     */
+    public static Date parseStartDate(String s) {
         return parseDate(s, defaultStartTime, defaultStartMillisec);
     }
 
-    public static Date parseEndDate(String s) throws ParseException {
+    /**
+     * Parse an end date. A date without a time of day ends at 235959, and a time of day without milliseconds ends at 999.
+     *
+     * @param s
+     *            the date to parse, see {@link #parseDate(String, String, String)}
+     * @return the parsed date
+     * @throws RuntimeException
+     *             if the date cannot be parsed
+     */
+    public static Date parseEndDate(String s) {
         return parseDate(s, defaultEndTime, defaultEndMillisec);
     }
 
-    public static synchronized Date parseDate(String s, String defaultTime, String defaultMillisec) throws ParseException {
-        Date d;
-        ParseException e = null;
-        synchronized (DefaultQueryParameters.dateFormat) {
-            String str = s;
-            if (str.equals("+24Hours")) {
-                d = DateUtils.addDays(new Date(), 1);
-            } else {
-                if (StringUtils.isNotBlank(defaultTime) && !str.contains(" ")) {
-                    str = str + " " + defaultTime;
-                }
-
-                if (StringUtils.isNotBlank(defaultMillisec) && !str.contains(".")) {
-                    str = str + "." + defaultMillisec;
-                }
-
-                try {
-                    d = DefaultQueryParameters.dateFormat.parse(str);
-                    // if any time value in HHmmss was set either by default or by the user
-                    // then we want to include ALL of that second by setting the milliseconds to 999
-                    if (DateUtils.getFragmentInMilliseconds(d, Calendar.HOUR_OF_DAY) > 0) {
-                        DateUtils.setMilliseconds(d, 999);
-                    }
-                } catch (ParseException pe) {
-                    throw new RuntimeException("Unable to parse date " + str + " with format " + formatPattern, e);
-                }
-            }
+    /**
+     * Parse a date in the JVM default time zone. If the parsed date has a fraction of a second, its milliseconds are set to 999 to include all of that second.
+     *
+     * @param s
+     *            the date to parse: either "+24Hours" for one day from now, or a date in the format yyyyMMdd, yyyyMMdd HHmmss or yyyyMMdd HHmmss.SSS
+     * @param defaultTime
+     *            the time of day in the format HHmmss to use if s has no time of day, may be null or blank
+     * @param defaultMillisec
+     *            the milliseconds in the format SSS to use if s has no milliseconds, may be null or blank
+     * @return the parsed date
+     * @throws RuntimeException
+     *             if the date cannot be parsed
+     */
+    public static Date parseDate(String s, String defaultTime, String defaultMillisec) {
+        ZoneId zone = ZoneId.systemDefault();
+        if (s.equals("+24Hours")) {
+            return Date.from(ZonedDateTime.now(zone).plusDays(1).toInstant());
         }
-        return d;
+
+        String str = s;
+        if (StringUtils.isNotBlank(defaultTime) && !str.contains(" ")) {
+            str = str + " " + defaultTime;
+        }
+
+        if (StringUtils.isNotBlank(defaultMillisec) && !str.contains(".")) {
+            str = str + "." + defaultMillisec;
+        }
+
+        try {
+            LocalDateTime dateTime = LocalDateTime.parse(str, dateFormatter);
+            if (dateTime.getNano() > 0) {
+                dateTime = dateTime.withNano(999_000_000);
+            }
+            // Use the later offset for a time of day that occurs twice and reject one that never occurs.
+            ZonedDateTime zonedDateTime = dateTime.atZone(zone).withLaterOffsetAtOverlap();
+            if (!zonedDateTime.toLocalDateTime().equals(dateTime)) {
+                throw new DateTimeException(dateTime + " does not exist in time zone " + zone);
+            }
+            return Date.from(zonedDateTime.toInstant());
+        } catch (DateTimeException e) {
+            throw new RuntimeException("Unable to parse date " + str + " with format " + formatPattern, e);
+        }
     }
 
     /**
