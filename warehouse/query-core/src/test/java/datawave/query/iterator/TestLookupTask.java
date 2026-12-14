@@ -73,7 +73,7 @@ public class TestLookupTask<T extends QueryIterator> {
                 while (iterator.hasTop()) {
                     Document document = deserializeAndFilterDocument(iterator.getTopValue());
                     if (!document.getDictionary().isEmpty()) {
-                        results.add(new AbstractMap.SimpleEntry<>(iterator.getTopKey(), document));
+                        results.add(Map.entry(iterator.getTopKey(), document));
                     } else {
                         log.trace("Filtering out invalid document");
                     }

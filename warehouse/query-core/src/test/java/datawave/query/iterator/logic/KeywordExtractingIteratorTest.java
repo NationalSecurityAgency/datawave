@@ -27,13 +27,12 @@ import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.IteratorEnvironment;
 import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.hadoop.io.Text;
-import org.easymock.EasyMockExtension;
-import org.easymock.EasyMockSupport;
-import org.easymock.Mock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.google.gson.Gson;
 
@@ -43,8 +42,8 @@ import datawave.util.keyword.KeywordExtractor;
 import datawave.util.keyword.KeywordResults;
 import datawave.util.keyword.VisibleContent;
 
-@ExtendWith(EasyMockExtension.class)
-public class KeywordExtractingIteratorTest extends EasyMockSupport {
+@ExtendWith(MockitoExtension.class)
+public class KeywordExtractingIteratorTest {
 
     private static final Text row = new Text("20220115_1");
     private static final Text colf = Constants.D_COLUMN_FAMILY;
@@ -86,7 +85,7 @@ public class KeywordExtractingIteratorTest extends EasyMockSupport {
         b64s.close();
         bos.close();
         Value value = new Value(bos.toByteArray());
-        Map.Entry<Key,Value> entry = new AbstractMap.SimpleEntry<>(key, value);
+        Map.Entry<Key,Value> entry = Map.entry(key, value);
         source.add(entry);
     }
 
@@ -177,8 +176,7 @@ public class KeywordExtractingIteratorTest extends EasyMockSupport {
         languagemap.put(rowDtUid, "ENGLISH");
         givenOptions(String.join(Constants.COMMA, viewNames), languagemap);
 
-        List<Map.Entry<String,VisibleContent>> orderedContent = List
-                        .of(new AbstractMap.SimpleEntry<>("CONTENT1", new VisibleContent("ALL", email987654321Content1)));
+        List<Map.Entry<String,VisibleContent>> orderedContent = List.of(Map.entry("CONTENT1", new VisibleContent("ALL", email987654321Content1)));
         KeywordExtractor expectedKeywordExtractor = new KeywordExtractor(rowDtUid, orderedContent, "ENGLISH", options);
 
         initIterator();
@@ -212,8 +210,7 @@ public class KeywordExtractingIteratorTest extends EasyMockSupport {
         languagemap.put(rowDtUid, "ENGLISH");
         givenOptions(String.join(Constants.COMMA, viewNames), languagemap);
 
-        List<Map.Entry<String,VisibleContent>> orderedContent = List
-                        .of(new AbstractMap.SimpleEntry<>("CONTENT1", new VisibleContent("ALL", email987654321Content1)));
+        List<Map.Entry<String,VisibleContent>> orderedContent = List.of(Map.entry("CONTENT1", new VisibleContent("ALL", email987654321Content1)));
         KeywordExtractor expectedKeywordExtractor = new KeywordExtractor(rowDtUid, orderedContent, "ENGLISH", options);
 
         initIterator();
@@ -248,8 +245,7 @@ public class KeywordExtractingIteratorTest extends EasyMockSupport {
         languagemap.put(rowDtUid, "ENGLISH");
         givenOptions(String.join(Constants.COMMA, viewNames), languagemap);
 
-        List<Map.Entry<String,VisibleContent>> orderedContent = List
-                        .of(new AbstractMap.SimpleEntry<>("CONTENT1", new VisibleContent("ALL", email987654321Content1)));
+        List<Map.Entry<String,VisibleContent>> orderedContent = List.of(Map.entry("CONTENT1", new VisibleContent("ALL", email987654321Content1)));
         KeywordExtractor expectedKeywordExtractor = new KeywordExtractor(rowDtUid, orderedContent, "ENGLISH", options);
 
         initIterator();
@@ -283,8 +279,7 @@ public class KeywordExtractingIteratorTest extends EasyMockSupport {
         languagemap.put(rowDtUid, "ENGLISH");
         givenOptions(String.join(Constants.COMMA, viewNames), languagemap);
 
-        List<Map.Entry<String,VisibleContent>> orderedContent = List
-                        .of(new AbstractMap.SimpleEntry<>("CONTENT2", new VisibleContent("ALL", email987654321Content2)));
+        List<Map.Entry<String,VisibleContent>> orderedContent = List.of(Map.entry("CONTENT2", new VisibleContent("ALL", email987654321Content2)));
         KeywordExtractor expectedKeywordExtractor = new KeywordExtractor(rowDtUid, orderedContent, "ENGLISH", options);
 
         initIterator();
@@ -317,8 +312,7 @@ public class KeywordExtractingIteratorTest extends EasyMockSupport {
         languagemap.put(rowDtUid, "ENGLISH");
         options.put(DOCUMENT_LANGUAGES, new Gson().toJson(languagemap));
 
-        List<Map.Entry<String,VisibleContent>> orderedContent = List
-                        .of(new AbstractMap.SimpleEntry<>("CONTENT", new VisibleContent("ALL", pdf111222333Content)));
+        List<Map.Entry<String,VisibleContent>> orderedContent = List.of(Map.entry("CONTENT", new VisibleContent("ALL", pdf111222333Content)));
         KeywordExtractor expectedKeywordExtractor = new KeywordExtractor(rowDtUid, orderedContent, "ENGLISH", options);
 
         initIterator();
@@ -335,6 +329,27 @@ public class KeywordExtractingIteratorTest extends EasyMockSupport {
         assertEquals(row, topKey.getRow());
         assertEquals(Constants.D_COLUMN_FAMILY, topKey.getColumnFamily());
         assertTrue(topKey.getColumnQualifier().toString().startsWith(dtUid));
+        assertEquals(expectedKeywordExtractor.extractKeywords().toJson(), KeywordResults.deserialize(iterator.getTopValue().get()).toJson());
+    }
+
+    @Test
+    public void testContentIsLimitedBeforeKeywordExtraction() throws IOException {
+        String uid = "987.654.321";
+        String rowDtUid = row + "/email/" + uid;
+        String dtUid = "email" + Constants.NULL + uid;
+        givenOptions("CONTENT1", Map.of(rowDtUid, "ENGLISH"));
+        options.put(KeywordExtractor.MAX_CONTENT_CHARS, "300");
+
+        List<Map.Entry<String,VisibleContent>> orderedContent = List
+                        .of(new AbstractMap.SimpleEntry<>("CONTENT1", new VisibleContent("ALL", email987654321Content1.substring(0, 300))));
+        KeywordExtractor expectedKeywordExtractor = new KeywordExtractor(rowDtUid, orderedContent, "ENGLISH", options);
+        initIterator();
+
+        Key startKey = new Key(row, Constants.D_COLUMN_FAMILY, new Text(dtUid + Constants.NULL));
+        Key endKey = new Key(row, Constants.D_COLUMN_FAMILY, new Text(dtUid + Constants.NULL + ALL));
+        iterator.seek(new Range(startKey, true, endKey, false), Collections.emptyList(), false);
+
+        assertTrue(iterator.hasTop());
         assertEquals(expectedKeywordExtractor.extractKeywords().toJson(), KeywordResults.deserialize(iterator.getTopValue().get()).toJson());
     }
 }

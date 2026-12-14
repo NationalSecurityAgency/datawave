@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
-import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -24,13 +23,12 @@ import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.IteratorEnvironment;
 import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.hadoop.io.Text;
-import org.easymock.EasyMockExtension;
-import org.easymock.EasyMockSupport;
-import org.easymock.Mock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.Multimap;
@@ -41,8 +39,8 @@ import datawave.query.Constants;
 import datawave.query.iterator.SortedListKeyValueIterator;
 import datawave.table.constants.ColumnFamilyConstants;
 
-@ExtendWith(EasyMockExtension.class)
-public class TermFrequencyExcerptIteratorTest extends EasyMockSupport {
+@ExtendWith(MockitoExtension.class)
+public class TermFrequencyExcerptIteratorTest {
 
     private static final Text row = new Text("20220115_1");
     private static final Text colf = ColumnFamilyConstants.TERM_FREQUENCY_TEXT;
@@ -80,7 +78,7 @@ public class TermFrequencyExcerptIteratorTest extends EasyMockSupport {
             // @formatter:on
             Key key = new Key(row, colf, colq, new ColumnVisibility("ALL"), new Date().getTime());
             Value value = new Value(info.toByteArray());
-            Map.Entry<Key,Value> entry = new AbstractMap.SimpleEntry<>(key, value);
+            Map.Entry<Key,Value> entry = Map.entry(key, value);
             source.add(entry);
         }
     }
@@ -115,7 +113,7 @@ public class TermFrequencyExcerptIteratorTest extends EasyMockSupport {
                 // @formatter:on
                 Key key = new Key(row, colf, colq, new ColumnVisibility("ALL"), new Date().getTime());
                 Value value = new Value(info.toByteArray());
-                Map.Entry<Key,Value> entry = new AbstractMap.SimpleEntry<>(key, value);
+                Map.Entry<Key,Value> entry = Map.entry(key, value);
                 source.add(entry);
                 i++;
             }

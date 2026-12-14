@@ -318,7 +318,7 @@ public class RFileUtilTest {
 
     public static Key addData(List<Map.Entry<Key,Value>> data, int key, int value) {
         Key created = createKey(key);
-        data.add(new AbstractMap.SimpleEntry<>(created, createValue(value)));
+        data.add(Map.entry(created, createValue(value)));
         return created;
     }
 
