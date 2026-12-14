@@ -152,6 +152,7 @@
         - listenerCleanupIntervalUnit: The time unit for listenerCleanupInterval. Defaults to MINUTES.
     -->
     <bean id="queryLimitConfigPublisherConfig" class="datawave.core.common.zookeeper.ZkPojoPublisherConfiguration">
+        <property name="namespace" value="queryLimitConfig"/>
         <property name="zkClientBuilder" ref="defaultZkClientBuilder"/>
         <property name="hdfsConfigUrls" value="${hdfs.site.config.urls}"/>
     </bean>
@@ -182,6 +183,5 @@
         <property name="mode" value="ENFORCE"/>
         <property name="zkClientBuilder" ref="defaultZkClientBuilder"/>
         <property name="limitConfiguration" ref="queryLimitConfig"/>
-        <property name="confgPublisher" ref="queryLimitConfigPublisher"/>
     </bean>
 </beans>

@@ -328,6 +328,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
             log.error("Failed to initialize Zookeeper client", e);
             // If an error occurred, ensure the Zookeeper client is closed to avoid leaking the connection.
             closeZkClient();
+            throw new RuntimeException("Failed to initialize Zookeeper client", e);
         } finally {
             lock.unlock();
         }
