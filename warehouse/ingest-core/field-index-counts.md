@@ -4,7 +4,7 @@
 
 ## Running the job
 
-Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. The job writes counts with empty column visibility. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read access to the results table so the driver can skip imported observations. The bulk loader needs permission to import into the results table. Restrict the HDFS output directory to the job, the loader, and users authorized to read the counts. Map workers read Accumulo metadata with the ingest account and open RFiles and age-off rule files with the Hadoop credentials supplied by the cluster. On secure installations that need delegation tokens for additional HDFS nameservices, list their URIs in the standard Hadoop setting `mapreduce.job.hdfs-servers`.
+Create a dedicated results table once (for example, `createtable shardFieldCounts` in the Accumulo shell). Restrict its readers to users authorized to see the aggregate across the service account's visibility labels. Give the service account read access to shard data and tablet metadata, its intended visibility authorizations, and read access to the results table so the driver can skip imported observations. The bulk loader needs permission to import into the results table. Restrict the HDFS output directory to the job, the loader, and users authorized to read the counts. Map workers read Accumulo metadata with the ingest account and open RFiles and age-off rule files with the Hadoop credentials supplied by the cluster. On secure installations that need delegation tokens for additional HDFS nameservices, list their URIs in the standard Hadoop setting `mapreduce.job.hdfs-servers`.
 
 From a deployed ingest installation with its job cache loaded, run the launcher with the source table, field name, result table and reducer count. The launcher gets `WAREHOUSE_INSTANCE_NAME`, `WAREHOUSE_ZOOKEEPERS`, `USERNAME`, and `PASSWORD` from the ingest environment. For example, this service-account crontab entry runs daily at 02:00 UTC on a host supporting `CRON_TZ`:
 
@@ -12,6 +12,14 @@ From a deployed ingest installation with its job cache loaded, run the launcher 
 CRON_TZ=UTC
 0 2 * * * /opt/datawave/ingest/bin/ingest/daily-field-index-count.sh -Dmapreduce.job.queuename=batch shard EVENT_ID shardFieldCounts 64
 ```
+
+Use `--visibility` to apply one Accumulo column visibility to every output cell, including counts, age-off policy metadata, and the completion marker. Quote expressions for the shell. For example, the following run requires both the `ANALYST` and `COUNTS` authorizations to read its results.
+
+```sh
+daily-field-index-count.sh shard EVENT_ID shardFieldCounts 64 --visibility 'ANALYST&COUNTS'
+```
+
+Omitting the option uses empty visibility. Source scans continue to use the job account’s authorizations. That account must also satisfy the output expression so the driver can recognize an imported observation on retry. An observation already queued or imported keeps its original visibility. Changing the option on a rerun does not relabel existing data.
 
 The driver distributes tablet row boundaries through Hadoop input splits. By default each mapper handles up to 32 tablet ranges, assigned round-robin. For 3,200 tablets this gives 100 mappers, with ranges 1, 101, 201 and so on assigned to the first mapper. This spreads neighboring shards of a busy day across tasks. The running task reports its current row range and RFile count. Set `-Dmapreduce.input.lineinputformat.linespermap=8` before the positional arguments to use smaller batches. An explicit Hadoop site setting also takes precedence over the default. Existing launcher commands may still supply the old work path before the reducer count. The job ignores that path.
 
@@ -39,7 +47,7 @@ To retain files for a separate import, pass `-Ddatawave.field.count.bulkOutput=h
 importdirectory -t shardFieldCounts <bundle>/mapFiles/shardFieldCounts false
 ```
 
-After a successful manual import, the bundle directory can be removed. For automated import, a separate DataWave loader can watch that base with the job directory pattern `field-count-*`. Use the same base on the destination filesystem for all producers and loaders of a given observation so retries share its reservation until import completes. An interrupted submission that never reached Hadoop can leave a reserved directory. After confirming that neither a job nor a loader owns it, remove that incomplete bundle before retrying.
+After a successful manual import, the bundle directory can be removed. For automated import, a separate DataWave loader can watch that base with the job directory pattern `field-count-*`. Use the same base on the destination filesystem for all producers and loaders of a given observation so retries share its reservation until import completes. The driver releases the reservation if submission fails before the input format finishes planning the splits or if the split count exceeds the configured map limit. If submission may have reached the cluster, the driver keeps the reservation and logs the job ID and bundle path. A driver that exits abruptly can also leave a reservation. Confirm that neither a job nor a loader owns the bundle before removing it and retrying.
 
 ## Limiting the shard dates
 

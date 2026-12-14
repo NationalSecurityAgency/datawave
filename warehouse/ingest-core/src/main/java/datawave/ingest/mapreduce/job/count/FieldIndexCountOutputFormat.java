@@ -12,6 +12,7 @@ import org.apache.accumulo.core.client.rfile.RFileWriter;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.LoadPlan;
 import org.apache.accumulo.core.data.Value;
+import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileAlreadyExistsException;
@@ -36,20 +37,22 @@ import datawave.ingest.mapreduce.job.BulkIngestMapFileLoader;
 public class FieldIndexCountOutputFormat extends SequenceFileOutputFormat<Key,LongWritable> {
     private static final String COUNTS = FieldIndexCountMapper.PREFIX + "countsTable";
     private static final String ROW = FieldIndexCountMapper.PREFIX + "resultRow";
+    private static final String VISIBILITY = FieldIndexCountMapper.PREFIX + "outputVisibility";
     private static final String POLICIES = FieldIndexCountMapper.PREFIX + "policies";
     private static final String TIMESTAMP = FieldIndexCountMapper.PREFIX + "timestamp";
     private static final Text FILE_PROPERTIES = new Text(FieldIndexCountMapper.PREFIX + "countsFileProperties");
     private static final TypeReference<Map<String,String>> STRING_MAP = new TypeReference<>() {};
     private static final String RFILE = "counts.rf";
 
-    static Path configure(Job job, String table, Map<String,String> tableProperties, String row, Map<String,String> policies, long timestamp)
-                    throws IOException {
+    static Path configure(Job job, String table, Map<String,String> tableProperties, String row, ColumnVisibility visibility, Map<String,String> policies,
+                    long timestamp) throws IOException {
         Configuration conf = job.getConfiguration();
         conf.setBoolean(MRJobConfig.SETUP_CLEANUP_NEEDED, true);
         conf.setInt(FileOutputCommitter.FILEOUTPUTCOMMITTER_ALGORITHM_VERSION, 2);
         conf.set(COUNTS, table);
-        // JSON escapes the NUL separators for the Hadoop configuration XML.
+        // JSON preserves NUL row separators and the empty visibility through Hadoop configuration XML.
         conf.set(ROW, FieldIndexCountMapper.JSON.writeValueAsString(row));
+        conf.set(VISIBILITY, FieldIndexCountMapper.JSON.writeValueAsString(visibility.getExpression()));
         conf.set(POLICIES, FieldIndexCountMapper.JSON.writeValueAsString(policies));
         conf.setLong(TIMESTAMP, timestamp);
         Map<String,String> fileProperties = new TreeMap<>();
@@ -141,6 +144,7 @@ public class FieldIndexCountOutputFormat extends SequenceFileOutputFormat<Key,Lo
     private static void writeBulkFiles(JobContext job, FileSystem fs, Path subtotals, Path staged) throws IOException {
         Configuration conf = job.getConfiguration();
         String row = FieldIndexCountMapper.JSON.readValue(conf.getRaw(ROW), String.class);
+        ColumnVisibility visibility = new ColumnVisibility(FieldIndexCountMapper.JSON.readValue(conf.getRaw(VISIBILITY), byte[].class));
         long timestamp = conf.getLong(TIMESTAMP, 0);
         Map<Key,Long> totals = new TreeMap<>();
         for (int partition = 0; partition < job.getNumReduceTasks(); partition++) {
@@ -149,7 +153,7 @@ public class FieldIndexCountOutputFormat extends SequenceFileOutputFormat<Key,Lo
                 Key metric = new Key();
                 LongWritable count = new LongWritable();
                 while (reader.next(metric, count)) {
-                    Key cell = new Key(row, metric.getRow().toString(), metric.getColumnFamily().toString(), timestamp);
+                    Key cell = new Key(row, metric.getRow().toString(), metric.getColumnFamily().toString(), visibility, timestamp);
                     totals.merge(cell, count.get(), Math::addExact);
                 }
             }
@@ -158,8 +162,8 @@ public class FieldIndexCountOutputFormat extends SequenceFileOutputFormat<Key,Lo
         Map<Key,String> cells = new TreeMap<>();
         totals.forEach((cell, count) -> cells.put(cell, count.toString()));
         Map<String,String> policies = FieldIndexCountMapper.JSON.readValue(conf.getRaw(POLICIES), STRING_MAP);
-        policies.forEach((name, value) -> cells.put(new Key(row, "policy", name, timestamp), value));
-        cells.put(new Key(row, "status", "complete", timestamp), "1");
+        policies.forEach((name, value) -> cells.put(new Key(row, "policy", name, visibility, timestamp), value));
+        cells.put(new Key(row, "status", "complete", visibility, timestamp), "1");
 
         Path table = new Path(staged, conf.get(COUNTS));
         fs.mkdirs(table);

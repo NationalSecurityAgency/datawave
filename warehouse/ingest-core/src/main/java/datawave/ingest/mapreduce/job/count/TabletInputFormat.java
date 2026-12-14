@@ -26,10 +26,17 @@ import org.apache.hadoop.mapreduce.lib.input.NLineInputFormat;
 /** Plan only row extents at submission time. Hadoop distributes the serialized splits to the map tasks. */
 public class TabletInputFormat extends InputFormat<NullWritable,KeyExtent> {
     static final String START_DAY = FieldIndexCountMapper.PREFIX + "startDay";
+    static final String PLANNED_SPLITS = FieldIndexCountMapper.PREFIX + "plannedSplits";
     static final String END_DAY = FieldIndexCountMapper.PREFIX + "endDay";
 
     @Override
     public List<InputSplit> getSplits(JobContext job) throws IOException {
+        List<InputSplit> splits = planSplits(job);
+        job.getConfiguration().setInt(PLANNED_SPLITS, splits.size());
+        return splits;
+    }
+
+    private static List<InputSplit> planSplits(JobContext job) throws IOException {
         Configuration conf = job.getConfiguration();
         TableId id = TableId.of(conf.get(TableScanIterators.TABLE_ID));
         String startDay = conf.get(START_DAY);

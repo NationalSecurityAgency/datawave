@@ -3,6 +3,7 @@ package datawave.ingest.mapreduce.job.count;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -53,6 +54,7 @@ import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.InputSplit;
 import org.apache.hadoop.mapreduce.Job;
+import org.apache.hadoop.mapreduce.MRJobConfig;
 import org.apache.hadoop.mapreduce.OutputCommitter;
 import org.apache.hadoop.mapreduce.RecordReader;
 import org.apache.hadoop.mapreduce.RecordWriter;
@@ -148,6 +150,30 @@ class FieldIndexCountJobTest {
     }
 
     @Test
+    void releasesReservationOnSplitFailureAndRetainsItWhenSubmissionIsUncertain() throws Exception {
+        Configuration conf = new Configuration();
+        conf.set("mapreduce.framework.name", "local");
+        conf.set(FieldIndexCountMapper.PREFIX + "bulkOutput", temp.toString());
+        Job job = Job.getInstance(conf);
+        job.setOutputFormatClass(FieldIndexCountOutputFormat.class);
+        job.setInputFormatClass(TabletInputFormat.class);
+        job.getConfiguration().set(TableScanIterators.TABLE_ID, "1");
+        var bundle = FieldIndexCountOutputFormat.configure(job, "counts", Map.of(), "row", new ColumnVisibility(), Map.of(), 1);
+        assertTrue(FieldIndexCountOutputFormat.reserve(job));
+        // Split planning needs Accumulo credentials. Hadoop has already allocated an ID when the planner fails.
+        IOException failure = assertThrows(IOException.class, job::submit);
+        assertTrue(failure.getMessage().contains("Missing job credential"));
+        assertNotNull(job.getJobID());
+        FieldIndexCountJob.handleSubmissionFailure(job, bundle, -1, failure);
+        assertFalse(Files.exists(Path.of(bundle.toUri())));
+
+        assertTrue(FieldIndexCountOutputFormat.reserve(job));
+        job.getConfiguration().setInt(TabletInputFormat.PLANNED_SPLITS, 1);
+        FieldIndexCountJob.handleSubmissionFailure(job, bundle, -1, new IOException("Lost submission response"));
+        assertThrows(IOException.class, () -> FieldIndexCountOutputFormat.reserve(job));
+    }
+
+    @Test
     void rejectsInvalidShardDatesBeforeConnecting() throws Exception {
         String[] base = {"client.properties", "shard", "F", "counts", "1", "--shard-date-range"};
         for (String[] dates : List.of(new String[] {"20250101"}, new String[] {"20250229", "20250301"}, new String[] {"20250101", "20241231"},
@@ -156,6 +182,12 @@ class FieldIndexCountJobTest {
             System.arraycopy(dates, 0, args, base.length, dates.length);
             assertEquals(2, ToolRunner.run(new Configuration(), new FieldIndexCountJob(), args));
         }
+    }
+
+    @Test
+    void rejectsInvalidVisibilityBeforeConnecting() throws Exception {
+        String[] args = {"client.properties", "shard", "F", "counts", "1", "--visibility", "A&"};
+        assertEquals(2, ToolRunner.run(new Configuration(), new FieldIndexCountJob(), args));
     }
 
     @Test
@@ -225,6 +257,13 @@ class FieldIndexCountJobTest {
                 conf.set("fs.defaultFS", "file:///");
                 conf.set(FieldIndexCountMapper.PREFIX + "bulkOutput", temp.resolve("bulk").toString());
                 String[] args = {"shard", "F", "counts", "2", "-i", cluster.getInstanceName(), "-zk", cluster.getZooKeepers(), "-u", "root", "-p", "test"};
+                Configuration capped = new Configuration(conf);
+                capped.setInt(MRJobConfig.JOB_MAX_MAP, 0);
+                IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class, () -> ToolRunner.run(capped, new FieldIndexCountJob(), args));
+                assertTrue(rejected.getMessage().contains("exceeded limit"));
+                try (var bundles = Files.list(temp.resolve("bulk"))) {
+                    assertEquals(0, bundles.count());
+                }
                 Configuration missingFileConf = new Configuration(conf);
                 missingFileConf.setClass("fs.file.impl", MissingRFileSystem.class, LocalFileSystem.class);
                 missingFileConf.setBoolean("fs.file.impl.disable.cache", true);
@@ -303,7 +342,7 @@ class FieldIndexCountJobTest {
         job.setNumReduceTasks(2);
         job.setOutputKeyClass(Key.class);
         job.setOutputValueClass(LongWritable.class);
-        var bundle = FieldIndexCountOutputFormat.configure(job, "commitCounts", Map.of(), "observation", Map.of(), 123);
+        var bundle = FieldIndexCountOutputFormat.configure(job, "commitCounts", Map.of(), "observation", new ColumnVisibility(), Map.of(), 123);
         assertTrue(FieldIndexCountOutputFormat.reserve(job));
         assertThrows(IOException.class, () -> FieldIndexCountOutputFormat.reserve(job));
         TaskAttemptContext context = new TaskAttemptContextImpl(job.getConfiguration(), new TaskAttemptID("local", 1, TaskType.REDUCE, 0, 0));
@@ -318,7 +357,7 @@ class FieldIndexCountJobTest {
         committer.commitJob(job);
         committer.commitJob(job);
         assertFalse(FieldIndexCountOutputFormat.reserve(job));
-        assertFalse(FieldIndexCountJob.published(client, "commitCounts", "observation"));
+        assertFalse(FieldIndexCountJob.published(client, "commitCounts", "observation", Authorizations.EMPTY));
         // The default DataWave loader uses the V1 import API. Other scenarios exercise V2 with the generated plan.
         Path directory = Path.of(bundle.toUri());
         Path failures = Files.createDirectory(directory.resolve("failures"));
@@ -472,8 +511,14 @@ class FieldIndexCountJobTest {
     }
 
     private void verifyComparison(AccumuloClient client, Configuration conf, String[] args) throws Exception {
-        String[] daily = args.clone();
+        String expression = "\"COUNTS&REPORTS\"";
+        Authorizations auths = new Authorizations("COUNTS&REPORTS");
+        String[] daily = Arrays.copyOf(args, args.length + 2);
+        daily[args.length] = "--visibility";
+        daily[args.length + 1] = expression;
         daily[1] = "COMPARE";
+        assertThrows(IllegalArgumentException.class, () -> ToolRunner.run(conf, new FieldIndexCountJob(), daily));
+        client.securityOperations().changeUserAuthorizations(client.whoami(), auths);
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), daily));
 
         // Both policies retain three events across two shards, but keep different values of each multivalued event.
@@ -488,12 +533,20 @@ class FieldIndexCountJobTest {
         assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), compare));
 
         importReady(client);
-        Map<String,Map<String,String>> rows = new TreeMap<>();
+        assertEquals(0, ToolRunner.run(conf, new FieldIndexCountJob(), compare));
+        try (var bundles = Files.list(temp.resolve("bulk"))) {
+            assertEquals(0, bundles.count());
+        }
         try (Scanner scanner = client.createScanner("counts", Authorizations.EMPTY)) {
+            scanner.forEach(entry -> assertFalse(entry.getKey().getRow().toString().startsWith("shard\0COMPARE\0")));
+        }
+        Map<String,Map<String,String>> rows = new TreeMap<>();
+        try (Scanner scanner = client.createScanner("counts", auths)) {
             scanner.forEach(entry -> {
                 Key key = entry.getKey();
                 String row = key.getRow().toString();
                 if (row.startsWith("shard\0COMPARE\0")) {
+                    assertEquals(expression, key.getColumnVisibility().toString());
                     rows.computeIfAbsent(row, ignored -> new TreeMap<>()).put(key.getColumnFamily() + "/" + key.getColumnQualifier(),
                                     entry.getValue().toString());
                 }

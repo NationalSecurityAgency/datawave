@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -21,7 +22,9 @@ import org.apache.accumulo.core.client.Scanner;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.security.Authorizations;
+import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.accumulo.core.security.TablePermission;
+import org.apache.accumulo.core.security.VisibilityEvaluator;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.DefaultParser;
 import org.apache.commons.cli.Option;
@@ -71,15 +74,18 @@ public class FieldIndexCountJob extends Configured implements Tool {
         options.addOption(Option.builder().longOpt("compare-age-off").numberOfArgs(3).build());
         options.addOption(Option.builder().longOpt("shard-date-range").numberOfArgs(2).build());
         options.addOption(Option.builder().longOpt("accumulo-fallback").build());
+        options.addOption(Option.builder().longOpt("visibility").hasArg().build());
         CommandLine cli;
+        ColumnVisibility visibility;
         String[] shardDates;
         try {
-            cli = new DefaultParser().parse(options, args);
+            cli = parseOptions(options, args);
+            visibility = new ColumnVisibility(cli.getOptionValue("visibility", ""));
             shardDates = cli.getOptionValues("shard-date-range");
             if (shardDates != null) {
                 validateShardDates(shardDates);
             }
-        } catch (ParseException e) {
+        } catch (ParseException | IllegalArgumentException e) {
             System.err.println(e.getMessage());
             return 2;
         }
@@ -92,7 +98,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
         }
         if (positional.size() != 4 || ((clientProperties == null || hasConnectionOptions) && !connection.hasRequiredOptions(cli))) {
             System.err.println("Usage: FieldIndexCountJob [Hadoop options] -i <instance> -zk <zookeepers> -u <user> -p <password|env:VAR> "
-                            + "<source table> <field> <counts table> <reducers> [--shard-date-range <yyyyMMdd> <yyyyMMdd>] "
+                            + "<source table> <field> <counts table> <reducers> [--visibility <expression>] [--shard-date-range <yyyyMMdd> <yyyyMMdd>] "
                             + "[--accumulo-fallback] [--compare-age-off <old.properties|off> <new.properties|off> <ISO instant>]");
             return 2;
         }
@@ -127,7 +133,11 @@ public class FieldIndexCountJob extends Configured implements Tool {
         }
         Properties properties = clientProperties(clientProperties, connection, cli);
         try (AccumuloClient client = Accumulo.newClient().from(properties).build()) {
-            if (published(client, counts, row)) {
+            Authorizations auths = client.securityOperations().getUserAuthorizations(client.whoami());
+            if (!new VisibilityEvaluator(auths).evaluate(visibility)) {
+                throw new IllegalArgumentException("The job account must be able to read the completion marker written with --visibility");
+            }
+            if (published(client, counts, row, auths)) {
                 log.info("Already published " + job.getJobName());
                 return 0;
             }
@@ -156,7 +166,7 @@ public class FieldIndexCountJob extends Configured implements Tool {
             job.setOutputValueClass(LongWritable.class);
             job.setOutputFormatClass(FieldIndexCountOutputFormat.class);
             job.getConfiguration().set(PREFIX + "field", field);
-            job.getConfiguration().set(PREFIX + "auths", client.securityOperations().getUserAuthorizations(client.whoami()).serialize());
+            job.getConfiguration().set(PREFIX + "auths", auths.serialize());
             Configuration conf = job.getConfiguration();
             String id = client.tableOperations().tableIdMap().get(source);
             if (id == null) {
@@ -171,8 +181,10 @@ public class FieldIndexCountJob extends Configured implements Tool {
             Map<String,String> effective = client.tableOperations().getConfiguration(source);
             TableScanIterators.configure(job, effective, conf.getLong(AgeOffComparison.AS_OF, started.toEpochMilli()));
             configureClient(job, properties);
-            Path bundle = FieldIndexCountOutputFormat.configure(job, counts, client.tableOperations().getConfiguration(counts), row, policies,
+            Path bundle = FieldIndexCountOutputFormat.configure(job, counts, client.tableOperations().getConfiguration(counts), row, visibility, policies,
                             started.toEpochMilli());
+            int maxMaps = conf.getInt(MRJobConfig.JOB_MAX_MAP, MRJobConfig.DEFAULT_JOB_MAX_MAP);
+            conf.unset(TabletInputFormat.PLANNED_SPLITS);
             if (!FieldIndexCountOutputFormat.reserve(job)) {
                 log.info("Already queued for bulk import at " + bundle);
                 return 0;
@@ -180,15 +192,13 @@ public class FieldIndexCountJob extends Configured implements Tool {
             log.info("Bulk import directory for " + job.getJobName() + ": " + bundle);
             try {
                 // Recheck under the reservation in case a previous import just finished.
-                if (published(client, counts, row)) {
+                if (published(client, counts, row, auths)) {
                     FieldIndexCountOutputFormat.discard(job);
                     return 0;
                 }
                 job.submit();
             } catch (Exception e) {
-                if (job.getJobID() == null) {
-                    FieldIndexCountOutputFormat.discard(job);
-                }
+                handleSubmissionFailure(job, bundle, maxMaps, e);
                 throw e;
             }
             if (job.waitForCompletion(true)) {
@@ -197,6 +207,33 @@ public class FieldIndexCountJob extends Configured implements Tool {
             FieldIndexCountOutputFormat.discard(job);
             return 1;
         }
+    }
+
+    static void handleSubmissionFailure(Job job, Path bundle, int maxMaps, Exception failure) {
+        int maps = job.getConfiguration().getInt(TabletInputFormat.PLANNED_SPLITS, -1);
+        // Hadoop calls our split planner and enforces the map limit before submitting to the cluster.
+        if (maps < 0 || (maxMaps >= 0 && maps > maxMaps)) {
+            try {
+                FieldIndexCountOutputFormat.discard(job);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+        } else {
+            log.warn("Submission outcome is unknown for " + job.getJobID() + ". Check the cluster before removing the reservation at " + bundle);
+        }
+    }
+
+    private static CommandLine parseOptions(Options options, String[] args) throws ParseException {
+        // Commons CLI 1.4 strips outer double quotes from separate option values. In Accumulo, "A&B" is one label.
+        List<String> arguments = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if (i + 1 < args.length && args[i + 1].startsWith("\"") && arg.startsWith("-") && options.getMatchingOptions(arg).equals(List.of("visibility"))) {
+                arg += "=" + args[++i];
+            }
+            arguments.add(arg);
+        }
+        return new DefaultParser().parse(options, arguments.toArray(String[]::new));
     }
 
     static void configureClient(Job job, Properties properties) throws IOException {
@@ -259,8 +296,8 @@ public class FieldIndexCountJob extends Configured implements Tool {
         NLineInputFormat.setNumLinesPerSplit(job, tablets);
     }
 
-    static boolean published(AccumuloClient client, String table, String row) {
-        try (Scanner scanner = ScannerBuilder.create(client).setTableName(table).setAuthorizations(Authorizations.EMPTY).build()) {
+    static boolean published(AccumuloClient client, String table, String row, Authorizations auths) {
+        try (Scanner scanner = ScannerBuilder.create(client).setTableName(table).setAuthorizations(auths).build()) {
             scanner.setRange(new Range(row));
             scanner.fetchColumn(new Text(STATUS), new Text(COMPLETE));
             return scanner.iterator().hasNext();
