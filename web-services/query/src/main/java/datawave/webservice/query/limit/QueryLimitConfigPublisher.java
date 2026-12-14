@@ -1,6 +1,6 @@
 package datawave.webservice.query.limit;
 
-import datawave.zookeeper.ZkPojoPublisherImpl;
+import datawave.core.common.zookeeper.ZkPojoPublisherImpl;
 
 /**
  * Extension of {@link ZkPojoPublisherImpl} that will provide updates of {@link QueryLimitConfiguration} instances.

@@ -13,9 +13,9 @@ public class LimitProvider {
     private final SystemLimitProvider systemLimitProvider;
 
     public LimitProvider(QueryLimitConfiguration config) {
-        Preconditions.checkNotNull(config, "config must not be null");
+        Preconditions.checkNotNull(config, "Query limit configuration cannot be null");
         Preconditions.checkArgument(config.getDefaultUserQueryLimit() > 0, "Default user query limit must be greater than 0");
-        Preconditions.checkArgument(config.getDefaultSystemQueryLimit() > 0, "Default system query limit must be greater than 0");
+        Preconditions.checkArgument(config.getInternalCacheMaxSize() > 0, "Internal max cache size must be greater than 0");
 
         this.queryLogicGroupLimitProvider = new QueryLogicGroupLimitProvider(config.getInternalCacheMaxSize(), config.getQueryLogicGroupConfigs());
         this.userLimitProvider = new UserLimitProvider(config.getDefaultUserQueryLimit(), config.getInternalCacheMaxSize(), config.getUserConfigs(),

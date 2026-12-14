@@ -1,4 +1,7 @@
-package datawave.zookeeper;
+package datawave.core.common.zookeeper;
+
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,6 +21,9 @@ import java.util.Objects;
 import java.util.StringJoiner;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -27,6 +33,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.recipes.cache.CuratorCache;
@@ -48,7 +55,6 @@ import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 
 import datawave.concurrent.ThreadUtils;
-import datawave.util.StringUtils;
 
 /**
  * A publisher that can be triggered to deserialize and publish updates of a configured class to listeners. The publisher leverages Zookeeper and is triggered
@@ -65,7 +71,7 @@ import datawave.util.StringUtils;
  * <li>A local file: {@code file://path/to/file} or {@code /path/to/file}.</li>
  * </ul>
  * If an instance of the class is successfully deserialized from the file, it will be validated against any configured object validators. Afterward it will be
- * provided to all listeners that have subscribed to the publisher via {@link ZkPojoPublisherImpl#addListener(Consumer)}. The status of any triggered attempt
+ * provided to all listeners that have subscribed to the publisher via {@link ZkPojoPublisherImpl#createListener(Consumer)}. The status of any triggered attempt
  * will be recorded under the node {@code /<namespace>/attempts/<serverIpAddress>/latest}. The data of the node will contain a {@link PublishAttempt} as JSON.
  * The data will always reflect the latest reload attempt.
  *
@@ -116,9 +122,10 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      */
     private static final DataFormatDetector formatDetector = new DataFormatDetector(jsonMapper.getFactory(), xmlMapper.getFactory(), yamlMapper.getFactory());
 
-    private ZkClientBuilder zkClientBuilder;
-
-    private String hdfsConfigUrls;
+    /**
+     * The publisher configuration.
+     */
+    private ZkPojoPublisherConfiguration config;
 
     /**
      * The POJO type.
@@ -128,7 +135,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
     /**
      * The finalized path for the node {@code <namespace>/attempts/<serverIpAddress>/latest}
      */
-    private String latestAttemptNode;
+    private String latestAttemptNodePath;
 
     /**
      * The hadoop configuration for reading files from HDFS.
@@ -138,7 +145,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
     /**
      * The listeners that should be supplied with new objects after successful reloads.
      */
-    private final List<Consumer<T>> listeners = new CopyOnWriteArrayList<>();
+    private final List<ZkPojoListener> listeners = new CopyOnWriteArrayList<>();
 
     /**
      * The client.
@@ -169,7 +176,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      * The lock that must be obtained by {@link #setup()} or {@link #shutdown()}, or by any task calling {@link #reloadAndPublish(Trigger)} in order to perform
      * a reload.
      */
-    private final Lock publisherLock = new ReentrantLock();
+    private final Lock lock = new ReentrantLock();
 
     /**
      * Whether this {@link ZkPojoPublisherImpl} has been initialized via {@link #setup()}. This will be set to false by {@link #shutdown()}.
@@ -180,124 +187,206 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      * An executor that runs 1 task, and keeps at most 1 in the queue. If a 3rd task arrives, the one in the queue is discarded for the new one. If a bunch of
      * reloads occur, we are only interested in supplying listeners with the latest reload attempt.
      */
-    private ThreadPoolExecutor executor;
+    private ThreadPoolExecutor publishExecutor;
+
+    /**
+     * An executor that will periodically remove listeners from {@link #listeners} that are closed.
+     */
+    private ScheduledExecutorService listenerCleanupExecutor;
 
     public ZkPojoPublisherImpl(Class<T> pojoClass) {
+        checkNotNull(pojoClass, "pojo class must not be null");
         this.pojoClass = pojoClass;
     }
 
-    /**
-     * Set the Zookeeper client builder
-     *
-     * @param zkClientBuilder
-     *            the builder
-     */
-    public void setZkClientBuilder(ZkClientBuilder zkClientBuilder) {
-        this.zkClientBuilder = zkClientBuilder;
+    public void setConfiguration(ZkPojoPublisherConfiguration config) {
+        this.config = config;
     }
 
     /**
-     * Set the hadoop configuration file paths
-     *
-     * @param hdfsConfigUrls
-     *            the paths
-     */
-    public void setHdfsConfigUrls(String hdfsConfigUrls) {
-        this.hdfsConfigUrls = hdfsConfigUrls;
-    }
-
-    /**
-     * Initialize this {@link ZkPojoPublisherImpl}, starting up the Zookeeper client and caches as needed.
+     * Initialize this {@link ZkPojoPublisherImpl}, starting up internal resources.
      */
     public void setup() {
-        if (log.isDebugEnabled()) {
-            log.debug("Setting up with zkClientBuilder={}, hdfsConfigUrls={}, pojoClass={}", zkClientBuilder, hdfsConfigUrls, pojoClass);
-        }
-        publisherLock.lock();
+        lock.lock();
         try {
+            log.debug("Setting up with pojoClass={}, configuration={}", pojoClass, config);
             // Avoid potentially starting the client and caches multiple times if they are already started.
             if (!ready.get()) {
-                if (this.executor == null) {
-                    // Create an executor that runs 1 task, and keeps at most 1 in the queue. If a 3rd task arrives, the one in the queue is discarded for the
-                    // new
-                    // one.
-                    // If a bunch of reloads occur, we are only interested in supplying listeners with the latest reload attempt.
-                    // @formatter:off
-                    this.executor = new ThreadPoolExecutor(
-                            1, // Use a core pool size of 1.
-                            1, // The maximum pool size is 1.
-                            0L, TimeUnit.MILLISECONDS, // Keep alive time of 1 ms for idle threads.
-                            new ArrayBlockingQueue<>(1), // Only allow 1 task to be queued at a time.
-                            new ThreadPoolExecutor.DiscardOldestPolicy()); // If a new task is submitted, discard any task present in the queue.
-                    // @formatter:on
-                }
+                validateConfig();
+                initPojoPublishExecutor();
+                initHadoopConfig();
+                initZkClient();
+                initZkCaches();
+                initLatestAttemptNodePath();
+                initListenerCleanupExecutor();
+                this.ready.set(true);
+            }
+        } catch (Exception e) {
+            log.error("Failed to set up publisher", e);
+            shutdown();
+            throw new RuntimeException("Failed to set up publisher", e);
+        } finally {
+            lock.unlock();
+        }
+    }
 
-                // Load the hadoop configurations.
-                if (hadoopConfig == null) {
-                    try {
-                        // Load any provided hadoop configurations.
-                        this.hadoopConfig = new Configuration();
-                        if (hdfsConfigUrls != null && !hdfsConfigUrls.isBlank()) {
-                            for (String url : StringUtils.split(hdfsConfigUrls, ",")) {
-                                hadoopConfig.addResource(new URL(url));
-                            }
-                        }
-                    } catch (Exception e) {
-                        throw new RuntimeException("Failed to load hadoop configuration from URLs " + hdfsConfigUrls, e);
+    private void validateConfig() {
+        lock.lock();
+        try {
+            checkNotNull(this.config, "Pojo publisher configuration cannot be null");
+            checkArgument(!StringUtils.isBlank(this.config.getNamespace()), "Pojo publisher namespace cannot be null or blank");
+            checkNotNull(this.config.getZkClientBuilder(), "Zookeeper client builder cannot be null");
+            checkArgument(this.config.getZkClientConnectTimeout() > 0, "Zookeeper client connect timeout must be greater than 0");
+            checkNotNull(this.config.getZkClientConnectTimeoutUnit(), "Zookeeper client connect timeout unit cannot be null");
+            checkArgument(this.config.getZkCacheInitializationTimeout() > 0, "Zookeeper cache initialization timeout must be greater than 0");
+            checkNotNull(this.config.getZkCacheInitializationTimeoutUnit(), "Zookeeper cache initialization timeout unit cannot be null");
+            checkArgument(this.config.getListenerCleanupInterval() > 0, "Listener cleanup interval must be greater than 0");
+            checkNotNull(this.config.getListenerCleanupIntervalUnit(), "Listener cleanup interval unit cannot be null");
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Initialize the executor that handles publishing POJO updates.
+     */
+    private void initPojoPublishExecutor() {
+        lock.lock();
+        try {
+            if (this.publishExecutor == null) {
+                log.debug("Creating pojo publish executor");
+                // Create an executor that runs 1 task, and keeps at most 1 in the queue. If a 3rd task arrives, the one in the queue is discarded for the
+                // new one. If a bunch of reloads occur, we are only interested in supplying listeners with the latest reload attempt.
+                // @formatter:off
+                this.publishExecutor = new ThreadPoolExecutor(
+                                1, // Use a core pool size of 1.
+                                1, // The maximum pool size is 1.
+                                0L, TimeUnit.MILLISECONDS, // Keep alive time of 1 ms for idle threads.
+                                new ArrayBlockingQueue<>(1), // Only allow 1 task to be queued at a time.
+                                new ThreadPoolExecutor.DiscardOldestPolicy()); // If a new task is submitted, discard any task present in the queue.
+                // @formatter:on
+            } else {
+                log.debug("Pojo publish executor already exists, skipping initialization");
+            }
+        } catch (Exception e) {
+            log.error("Failed to initialize pojo publish executor", e);
+            closePublishExecutor();
+            throw new RuntimeException("Failed to initialize pojo publish executor", e);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Initialize the Hadoop configuration.
+     */
+    private void initHadoopConfig() {
+        lock.lock();
+        try {
+            if (hadoopConfig == null) {
+                final String hdfsConfigUrls = config.getHdfsConfigUrls();
+                if (hdfsConfigUrls != null && !hdfsConfigUrls.isBlank()) {
+                    log.debug("Loading hadoop configurations from URLs {}", hdfsConfigUrls);
+                    this.hadoopConfig = new Configuration();
+                    for (String url : datawave.util.StringUtils.split(hdfsConfigUrls, ",")) {
+                        hadoopConfig.addResource(new URL(url));
                     }
+                } else {
+                    log.debug("No hadoop configuration URLs provided, skipping initialization");
                 }
+            } else {
+                log.debug("Hadoop configuration already exists, skipping initialization");
+            }
+        } catch (Exception e) {
+            log.error("Failed to load hadoop configurations from URLs {}", config.getHdfsConfigUrls(), e);
+            throw new RuntimeException("Failed to load hadoop configurations from URLS " + config.getHdfsConfigUrls(), e);
+        } finally {
+            lock.unlock();
+        }
+    }
 
-                // Create the Zookeeper client.
-                if (this.zkClient == null) {
-                    try {
-                        this.zkClient = zkClientBuilder.buildAndStart(3, TimeUnit.MINUTES);
-                    } catch (Exception e) {
-                        throw new RuntimeException("Failed to create Zookeeper client", e);
-                    }
+    /**
+     * Initialize the Zookeeper client.
+     */
+    private void initZkClient() {
+        lock.lock();
+        try {
+            if (this.zkClient == null) {
+                log.debug("Creating Zookeeper client with namespace {} and client connect timeout of {} {} using client builder {}", this.config.getNamespace(),
+                                this.config.getZkClientConnectTimeout(), this.config.getZkClientConnectTimeoutUnit(), this.config.getZkClientBuilder());
+
+                // @formatter:off
+                this.zkClient = this.config.getZkClientBuilder()
+                                .duplicate()
+                                .setNamespace(this.config.getNamespace())
+                                .buildAndStart(this.config.getZkClientConnectTimeout(), this.config.getZkClientConnectTimeoutUnit());
+                // @formatter:on
+            } else {
+                log.debug("Zookeeper client already exists, skipping initialization");
+            }
+        } catch (Exception e) {
+            log.error("Failed to initialize Zookeeper client", e);
+            // If an error occurred, ensure the Zookeeper client is closed to avoid leaking the connection.
+            closeZkClient();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Initialize the Zookeeper caches.
+     */
+    private void initZkCaches() {
+        lock.lock();
+        try {
+            log.debug("Initializing Zookeeper caches");
+
+            // Create the path cache.
+            if (this.pathCache == null) {
+                log.debug("Creating Zookeeper cache to watch the {} node", NODE_PATH);
+                try {
+                    this.pathCache = createCache(NODE_PATH, zkClient, () -> createPathCacheListener(pathCacheInitialized));
+                    this.pathCache.start();
+                } catch (Exception e) {
+                    log.error("Error occurred when creating the Zookeeper cache to watch the {} node", NODE_PATH, e);
+                    throw new RuntimeException("Failed to create Zookeeper cache to watch the " + NODE_PATH + " node", e);
                 }
+            } else {
+                log.debug("Zookeeper cache for the {} node already exists, skipping initialization", NODE_PATH);
+            }
 
-                // Create the path cache.
-                if (this.pathCache == null) {
-                    try {
-                        this.pathCache = createCache(NODE_PATH, zkClient, () -> createPathCacheListener(pathCacheInitialized));
-                        this.pathCache.start();
-                    } catch (Exception e) {
-                        throw new RuntimeException("Failed to create path cache", e);
-                    }
-                }
-
-                // Create the trigger cache.
+            // Create the trigger cache.
+            if (this.triggerCache == null) {
+                log.debug("Creating Zookeeper cache to watch the {} node", NODE_TRIGGER);
                 try {
                     this.triggerCache = createCache(NODE_TRIGGER, zkClient, () -> createTriggerCacheListener(triggerCacheInitialized));
                     this.triggerCache.start();
                 } catch (Exception e) {
-                    throw new RuntimeException("Failed to create trigger cache", e);
+                    log.error("Error occurred when creating the Zookeeper cache to watch the {} node", NODE_TRIGGER, e);
+                    throw new RuntimeException("Failed to create the Zookeeper cache to watch the " + NODE_TRIGGER + " node", e);
                 }
-
-                // Ensure the caches are initialized before marking the publisher as ready.
-                boolean cachesInitialized = ThreadUtils.blockUntil(5L, TimeUnit.SECONDS, 500L, TimeUnit.MILLISECONDS,
-                                () -> pathCacheInitialized.get() && triggerCacheInitialized.get());
-                if (!cachesInitialized) {
-                    throw new IllegalStateException("Failed to initialize path and trigger caches within 5 seconds");
-                }
-
-                // Configure the base path for the latest attempt node.
-                if (latestAttemptNode == null) {
-                    try {
-                        String serverIpAddress = InetAddress.getLocalHost().getHostAddress();
-                        latestAttemptNode = NODE_ATTEMPTS + "/" + serverIpAddress + NODE_LATEST;
-                    } catch (Exception e) {
-                        throw new RuntimeException("Failed to determine path for latest node", e);
-                    }
-                }
-
-                this.ready.set(true);
+            } else {
+                log.debug("Zookeeper cache for the {} node already exists, skipping initialization", NODE_TRIGGER);
             }
-        } catch (Exception e) {
-            log.error("Failed to set up Zookeeper publisher", e);
-            shutdown();
+
+            // Ensure the caches are initialized before marking the publisher as ready.
+            boolean cachesInitialized;
+            try {
+                cachesInitialized = ThreadUtils.blockUntil(this.config.getZkCacheInitializationTimeout(), this.config.getZkCacheInitializationTimeoutUnit(),
+                                500L, TimeUnit.MILLISECONDS, () -> pathCacheInitialized.get() && triggerCacheInitialized.get());
+            } catch (Exception e) {
+                log.error("Error occurred while waiting for Zookeeper caches to initialize", e);
+                throw new RuntimeException("Error occurred while waiting for Zookeeper caches to initialize", e);
+            }
+
+            if (!cachesInitialized) {
+                log.error("Failed to initialize Zookeeper caches within {} {}", this.config.getZkCacheInitializationTimeout(),
+                                this.config.getZkCacheInitializationTimeoutUnit());
+                throw new IllegalStateException("Failed to initialize path and trigger caches within " + this.config.getZkCacheInitializationTimeout() + " "
+                                + this.config.getZkCacheInitializationTimeoutUnit());
+            }
         } finally {
-            publisherLock.unlock();
+            lock.unlock();
         }
     }
 
@@ -342,14 +431,14 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                             byte[] data = node.getData();
                             // Only trigger a reload attempt if the data is not empty.
                             if (data != null && data.length > 0) {
-                                executor.execute(()-> reloadAndPublish(Trigger.PATH_NODE_CREATED));
+                                publishExecutor.execute(()-> reloadAndPublish(Trigger.PATH_NODE_CREATED));
                             }
                         })
                         .forChanges((oldNode, newNode) -> {
                             byte[] newData = newNode.getData();
                             // Only trigger a reload attempt if the data is not empty.
                             if(newData != null && newData.length > 0) {
-                                executor.execute(()-> reloadAndPublish(Trigger.PATH_NODE_MODIFIED));
+                                publishExecutor.execute(()-> reloadAndPublish(Trigger.PATH_NODE_MODIFIED));
                             }
 
                         }).build();
@@ -368,11 +457,185 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
         return CuratorCacheListener.builder()
                         .afterInitialized() // Ignore any events that occurred before the cache was initialized.
                         .forInitialized(() -> initFlag.set(true)) // Indicate when the cache is initialized.
-                        .forCreates((node) -> executor.execute(()-> reloadAndPublish(Trigger.TRIGGER_NODE_CREATED)))
-                        .forChanges((oldNode, newNode) -> executor.execute(() -> reloadAndPublish(Trigger.TRIGGER_NODE_MODIFIED)))
-                        .forDeletes((node) -> executor.execute(() -> reloadAndPublish(Trigger.TRIGGER_NODE_DELETED)))
+                        .forCreates((node) -> publishExecutor.execute(()-> reloadAndPublish(Trigger.TRIGGER_NODE_CREATED)))
+                        .forChanges((oldNode, newNode) -> publishExecutor.execute(() -> reloadAndPublish(Trigger.TRIGGER_NODE_MODIFIED)))
+                        .forDeletes((node) -> publishExecutor.execute(() -> reloadAndPublish(Trigger.TRIGGER_NODE_DELETED)))
                         .build();
         // @formatter:on
+    }
+
+    /**
+     * Initialize the executor that handles cleaning up closed listeners.
+     */
+    private void initListenerCleanupExecutor() {
+        lock.lock();
+        try {
+            if (listenerCleanupExecutor == null) {
+                try {
+                    log.debug("Creating listener cleanup executor that will remove closed listeners every {} {}", this.config.getListenerCleanupInterval(),
+                                    this.config.getListenerCleanupIntervalUnit());
+                    listenerCleanupExecutor = Executors.newSingleThreadScheduledExecutor();
+                    listenerCleanupExecutor.scheduleAtFixedRate(() -> listeners.removeIf(ZkPojoListener::isClosed), this.config.getListenerCleanupInterval(),
+                                    this.config.getListenerCleanupInterval(), this.config.getListenerCleanupIntervalUnit());
+
+                } catch (Exception e) {
+                    log.error("Failed to initialize listener cleanup executor", e);
+                    closeListenerCleanupExecutor();
+                    throw new RuntimeException("Failed to initialize listener cleanup executor", e);
+                }
+            } else {
+                log.debug("Listener cleanup executor already created, skipping initialization");
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Initialize the base path for the latest attempt node.
+     */
+    private void initLatestAttemptNodePath() {
+        lock.lock();
+        try {
+            if (latestAttemptNodePath == null) {
+                try {
+                    String serverIpAddress = InetAddress.getLocalHost().getHostAddress();
+                    latestAttemptNodePath = NODE_ATTEMPTS + "/" + serverIpAddress + NODE_LATEST;
+                } catch (Exception e) {
+                    throw new RuntimeException("Failed to determine node path to store latest attempt for current server", e);
+                }
+            }
+            log.debug("POJO publish attempts for current server will be stored under {}", latestAttemptNodePath);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Clean up resources used by this {@link ZkPojoPublisherImpl}. Performs the following tasks:
+     * <ul>
+     * <li>Close the curator caches for the nodes {@value #NODE_PATH} and @value #NODE_TRIGGER}.</li>
+     * <li>Closes the Zookeeper client.</li>
+     * <li>Shut down the executor service that executes reload tasks.</li>
+     * <li>Clear the listener list.</li>
+     * </ul>
+     */
+    public void shutdown() {
+        log.debug("Shutting down");
+        lock.lock();
+        try {
+            this.ready.set(false);
+            closeZkCaches();
+            closePublishExecutor();
+            closeZkClient();
+            closeListenerCleanupExecutor();
+
+            try {
+                this.listeners.clear();
+            } catch (Exception e) {
+                log.warn("Failed to clear listeners", e);
+            }
+
+            this.hadoopConfig = null;
+            this.latestAttemptNodePath = null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Close the Zookeeper caches.
+     */
+    private void closeZkCaches() {
+        lock.lock();
+        try {
+            log.debug("Closing Zookeeper cache for node {}", NODE_PATH);
+            this.pathCacheInitialized.set(false);
+            close(this.pathCache);
+            this.pathCache = null;
+
+            log.debug("Closing Zookeeper cache for node {}", NODE_TRIGGER);
+            this.triggerCacheInitialized.set(false);
+            close(this.triggerCache);
+            this.triggerCache = null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Close the given Zookeeper cache.
+     */
+    private void close(CuratorCache cache) {
+        if (cache != null) {
+            try {
+                cache.close();
+            } catch (Exception e) {
+                log.error("Error closing Zookeeper cache", e);
+            }
+        }
+    }
+
+    /**
+     * Close the POJO publish executor.
+     */
+    private void closePublishExecutor() {
+        lock.lock();
+        try {
+            log.debug("Shutting down publish executor");
+            shutdown(this.publishExecutor);
+            this.publishExecutor = null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Close the Zookeeper client.
+     */
+    private void closeZkClient() {
+        lock.lock();
+        try {
+            log.debug("Closing Zookeeper client");
+            if (this.zkClient != null) {
+                try {
+                    this.zkClient.close();
+                } catch (Exception e) {
+                    log.error("Error closing Zookeeper client", e);
+                } finally {
+                    this.zkClient = null;
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Close the listener cleanup executor.
+     */
+    private void closeListenerCleanupExecutor() {
+        lock.lock();
+        try {
+            log.debug("Shutting down listener cleanup executor");
+            shutdown(this.listenerCleanupExecutor);
+            this.listenerCleanupExecutor = null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Shutdown the given executor service.
+     */
+    private void shutdown(ExecutorService executor) {
+        if (executor != null) {
+            try {
+                ThreadUtils.shutdownAndWait(executor, 1, TimeUnit.MINUTES);
+            } catch (Exception e) {
+                log.error("Executor did not terminate within 1 minute");
+            }
+        }
     }
 
     /**
@@ -382,12 +645,10 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      *            the triggering cause
      */
     private void reloadAndPublish(Trigger trigger) {
-        if (log.isDebugEnabled()) {
-            log.debug("Reload triggered by {}", trigger);
-        }
+        log.debug("Reload triggered by {}", trigger);
 
         // Obtain the reload lock.
-        publisherLock.lock();
+        lock.lock();
         try {
             Instant attemptTime = Instant.now();
             // Attempt to load a new POJO instance.
@@ -398,9 +659,9 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                 if (!listeners.isEmpty()) {
                     List<Error> listenerErrors = new ArrayList<>();
                     log.debug("Supplying pojo update to listeners");
-                    for (Consumer<T> listener : listeners) {
+                    for (ZkPojoListener listener : listeners) {
                         try {
-                            listener.accept(result.getPojo());
+                            listener.publish(result.getPojo());
                         } catch (Throwable t) {
                             // If an exception is thrown by a listener, log it and record it in the status.
                             log.error("Exception thrown by listener {} when provided updated instance of {}", listener.getClass().getName(),
@@ -417,10 +678,8 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                 }
             }
 
-            if (log.isDebugEnabled()) {
-                log.debug("Update of {} completed with attemptTime={}, trigger={}, status={}, errors={}", pojoClass.getName(), attemptTime, trigger,
-                                result.getStatus(), result.getErrors());
-            }
+            log.debug("Update of {} completed with attemptTime={}, trigger={}, status={}, errors={}", pojoClass.getName(), attemptTime, trigger,
+                            result.getStatus(), result.getErrors());
 
             // Update the attempt nodes for the latest attempt.
             updateAttemptNode(attemptTime, trigger, result.getStatus(), result.getErrors());
@@ -428,7 +687,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
             log.error("Failed to load instance of {} after reload triggered by {}", pojoClass.getName(), trigger, e);
             throw new RuntimeException("Failed to load instance of " + pojoClass.getName() + " after reload triggered by " + trigger, e);
         } finally {
-            publisherLock.unlock();
+            lock.unlock();
         }
     }
 
@@ -448,11 +707,11 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
         PublishAttempt attempt = new PublishAttempt(time.toEpochMilli(), trigger, status, errors);
         try {
             byte[] data = jsonMapper.writeValueAsBytes(attempt);
-            Stat stat = zkClient.checkExists().forPath(latestAttemptNode);
+            Stat stat = zkClient.checkExists().forPath(latestAttemptNodePath);
             if (stat != null) {
-                zkClient.setData().forPath(latestAttemptNode, data);
+                zkClient.setData().forPath(latestAttemptNodePath, data);
             } else {
-                zkClient.create().creatingParentsIfNeeded().forPath(latestAttemptNode, data);
+                zkClient.create().creatingParentsIfNeeded().forPath(latestAttemptNodePath, data);
             }
         } catch (Exception e) {
             log.error("Failed to record attempt {} to Zookeeper", attempt, e);
@@ -468,18 +727,14 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      * @return the result
      */
     private PojoResult<T> getPojoFromZk() {
-        if (log.isDebugEnabled()) {
-            log.debug("Attempting to load new instance of {} from filepath in {}", pojoClass.getName(), NODE_PATH);
-        }
+        log.debug("Attempting to load new instance of {} from filepath in {}", pojoClass.getName(), NODE_PATH);
 
         Instant attemptTime = Instant.now();
         try {
             // Verify that the path node exists.
             Stat stat = zkClient.checkExists().forPath(NODE_PATH);
             if (stat == null) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Node {} does not exist, skipping reload", NODE_PATH);
-                }
+                log.debug("Node {} does not exist, skipping reload", NODE_PATH);
                 return PojoResult.error(attemptTime, "Node does not exist: " + NODE_PATH);
             }
 
@@ -488,17 +743,13 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
 
             // Verify we have a non-blank path.
             if (pathBytes == null) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Node {} does not have any data, skipping reload", NODE_PATH);
-                }
+                log.debug("Node {} does not have any data, skipping reload", NODE_PATH);
                 return PojoResult.error(attemptTime, "File path not set in data for node " + NODE_PATH);
             }
 
             String path = new String(pathBytes, StandardCharsets.UTF_8);
             if (path.isBlank()) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Node {}} does not have a non-blank filepath, skipping reload", NODE_PATH);
-                }
+                log.debug("Node {}} does not have a non-blank filepath, skipping reload", NODE_PATH);
                 return PojoResult.error(attemptTime, "Blank filepath set in data for node " + NODE_PATH);
             }
 
@@ -531,9 +782,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                 }
             } else {
                 // If we do not have a match for a supported mapper, return an error.
-                if (log.isDebugEnabled()) {
-                    log.debug("File {} could not be detected as XML, JSON, or YAML, skipping reload", path);
-                }
+                log.debug("File {} could not be detected as XML, JSON, or YAML, skipping reload", path);
                 return PojoResult.error(attemptTime, "File " + path + " must be XML, JSON, or YAML");
             }
 
@@ -586,9 +835,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      *             if an {@link InputStream} cannot be created
      */
     private byte[] getContentFromURL(String path) throws IOException {
-        if (log.isDebugEnabled()) {
-            log.debug("Attempting to read file from URL: {}", path);
-        }
+        log.debug("Attempting to read file from URL: {}", path);
         URL url = new URL(path);
         try (InputStream is = url.openStream()) {
             return IOUtils.toByteArray(is);
@@ -605,9 +852,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      *             if an {@link InputStream} cannot be created
      */
     private byte[] getContentFromHdfs(String path) throws IOException {
-        if (log.isDebugEnabled()) {
-            log.debug("Attempting to read file from HDFS: {}", path);
-        }
+        log.debug("Attempting to read file from HDFS: {}", path);
         FileSystem fileSystem = FileSystem.get(hadoopConfig);
         try (InputStream is = fileSystem.open(new org.apache.hadoop.fs.Path(path))) {
             return IOUtils.toByteArray(is);
@@ -624,99 +869,22 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      *             if an {@link InputStream} cannot be created
      */
     private byte[] getContentFromLocalFs(String path) throws IOException {
-        if (log.isDebugEnabled()) {
-            log.debug("Attempting to read file from local filesystem: {}", path);
-        }
+        log.debug("Attempting to read file from local filesystem: {}", path);
         try (InputStream is = Files.newInputStream(Path.of(path), StandardOpenOption.READ)) {
             return IOUtils.toByteArray(is);
         }
     }
 
-    /**
-     * Add a {@link Consumer} that, when a new POJO is loaded a path specified in Zookeeper, will be provided that configuration.
-     *
-     * @param listener
-     *            the listener to add
-     */
     @Override
-    public void addListener(Consumer<T> listener) {
+    public CloseableListener createListener(Consumer<T> consumer) {
+        ZkPojoListener listener = new ZkPojoListener(consumer);
         this.listeners.add(listener);
+        return listener;
     }
 
-    /**
-     * Remove the given listener by identity.
-     *
-     * @param listener
-     *            the listener to remove
-     */
     @Override
-    public void removeListener(Consumer<T> listener) {
+    public void removeListener(CloseableListener listener) {
         this.listeners.removeIf((element) -> element == listener);
-    }
-
-    /**
-     * Clean up resources used by this {@link ZkPojoPublisherImpl}. Performs the following tasks:
-     * <ul>
-     * <li>Close the curator caches for the nodes {@value #NODE_PATH} and @value #NODE_TRIGGER}.</li>
-     * <li>Closes the Zookeeper client.</li>
-     * <li>Shut down the executor service that executes reload tasks.</li>
-     * <li>Clear the listener list.</li>
-     * </ul>
-     */
-    public void shutdown() {
-        log.debug("Shutting down");
-        publisherLock.lock();
-        try {
-            this.ready.set(false);
-            try {
-                pathCacheInitialized.set(false);
-                pathCache.close();
-            } catch (Exception e) {
-                log.warn("Failed to close path cache", e);
-            } finally {
-                pathCache = null;
-            }
-
-            try {
-                triggerCacheInitialized.set(false);
-                triggerCache.close();
-            } catch (Exception e) {
-                log.warn("Failed to close trigger cache", e);
-            } finally {
-                triggerCache = null;
-            }
-
-            try {
-                executor.shutdown();
-                boolean terminated = executor.awaitTermination(1, TimeUnit.MINUTES);
-                if (!terminated) {
-                    log.warn("Closed executor, but not all threads completed within 1 minute");
-                }
-            } catch (Exception e) {
-                log.warn("Failed to close executor", e);
-            } finally {
-                executor = null;
-            }
-
-            try {
-                zkClient.close();
-            } catch (Exception e) {
-                log.warn("Failed to close Zookeeper client", e);
-            } finally {
-                zkClient = null;
-            }
-
-            try {
-                listeners.clear();
-            } catch (Exception e) {
-                log.warn("Failed to clear listeners", e);
-            }
-
-            hadoopConfig = null;
-            latestAttemptNode = null;
-        } finally {
-            publisherLock.unlock();
-        }
     }
 
     public enum Trigger {
@@ -754,7 +922,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
         LOAD_ERROR,
 
         /**
-         * Indicates an pojo update was successfully loaded from Zookeeper, but one or more listeners threw an error when provided the updated pojo.
+         * Indicates a pojo update was successfully loaded from Zookeeper, but one or more listeners threw an error when provided the updated pojo.
          */
         LISTENER_ERROR
     }
@@ -952,4 +1120,33 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
         }
     }
 
+    /**
+     * A {@link CloseableListener} implementation that will pass along POJO updates to the internal consumer unless it is closed. Once closed, the listener will
+     * be eligible for eviction by {@link #listenerCleanupExecutor}.
+     */
+    private class ZkPojoListener implements CloseableListener {
+
+        private final AtomicBoolean closed = new AtomicBoolean(Boolean.FALSE);
+        private final Consumer<T> consumer;
+
+        ZkPojoListener(Consumer<T> consumer) {
+            this.consumer = consumer;
+        }
+
+        void publish(T update) {
+            if (!isClosed()) {
+                consumer.accept(update);
+            }
+        }
+
+        @Override
+        public boolean isClosed() {
+            return closed.get();
+        }
+
+        @Override
+        public void close() {
+            this.closed.set(Boolean.TRUE);
+        }
+    }
 }

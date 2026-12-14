@@ -45,6 +45,7 @@ import com.google.common.util.concurrent.Striped;
 
 import datawave.configuration.RefreshLifecycle;
 import datawave.configuration.spring.SpringBean;
+import datawave.core.common.zookeeper.CloseableListener;
 
 /**
  * The implementation of {@link QueryLimiter}.
@@ -82,6 +83,11 @@ public class QueryLimiterImpl implements QueryLimiter {
         FAILED,
 
         /**
+         * The query limiter is refreshing internal configurations due to a triggered Spring CDI refresh.
+         */
+        UPDATING,
+
+        /**
          * The query limiter is in a closed state. {@link #close()} was called.
          */
         CLOSED
@@ -112,10 +118,12 @@ public class QueryLimiterImpl implements QueryLimiter {
     private QueryLimiterImplConfiguration config;
 
     @Inject
+    @SuppressWarnings("CdiInjectionPointsInspection")
     private ApplicationContext applicationContext;
 
     @SpringBean(name = "queryLimitConfigPublisher")
     @Inject
+    @SuppressWarnings("CdiInjectionPointsInspection")
     private QueryLimitConfigPublisher queryLimitConfigPublisher;
 
     /**
@@ -136,7 +144,7 @@ public class QueryLimiterImpl implements QueryLimiter {
     /**
      * The listener for updates to the query limits.
      */
-    private Consumer<QueryLimitConfiguration> limitUpdateListener;
+    private CloseableListener limitUpdateListener;
 
     /**
      * Set the configuration for this {@link QueryLimiterImpl}. The configuration within will not be applied until {@link #setup()} is called.
@@ -171,9 +179,7 @@ public class QueryLimiterImpl implements QueryLimiter {
     public void setup() {
         lock.writeLock().lock();
         try {
-            if (log.isDebugEnabled()) {
-                log.debug("Setting up limiter");
-            }
+            log.debug("Setting up limiter");
 
             // Attempt to activate the limiter.
             activate();
@@ -192,10 +198,21 @@ public class QueryLimiterImpl implements QueryLimiter {
     public void onRefresh(@Observes RefreshLifecycle lifecycle) {
         if (lifecycle == RefreshLifecycle.COMPLETE) {
             lock.writeLock().lock();
+            log.debug("Spring CDI refresh triggered");
             try {
                 if (getState() != State.CLOSED) {
+                    log.debug("Refreshing configuration and query limit config publisher, Zookeeper-dependent resources will not be affected");
+                    // Put the limiter in an UPDATING state.
+                    setState(State.UPDATING);
+                    // Close the limit update listener so that we recreate it after activating the listener.
+                    closeLimitUpdateListener();
+                    // Update the beans.
                     setConfiguration(applicationContext.getBean("queryLimiterConfig", QueryLimiterImplConfiguration.class));
+                    this.queryLimitConfigPublisher = applicationContext.getBean("queryLimitConfigPublisher", QueryLimitConfigPublisher.class);
+                    // Reactivate the limiter to recreate the limit provider and limit config update listener.
                     activate();
+                } else {
+                    log.debug("Limiter is in a closed state, nothing to do");
                 }
             } finally {
                 lock.writeLock().unlock();
@@ -209,23 +226,23 @@ public class QueryLimiterImpl implements QueryLimiter {
     private void activate() {
         lock.writeLock().lock();
         try {
-            if (log.isDebugEnabled()) {
-                log.debug("Activating limiter with configuration {}", this.config);
-            }
+            log.debug("Activating limiter with configuration {}", this.config);
 
             checkNotNull(this.config, "Limiter configuration cannot be null");
             checkNotNull(this.config.getMode(), "Limiter mode cannot be null");
 
             // Do nothing if the query limiter mode is DISABLED. All methods will effectively become no-ops.
             if (config.getMode() == QueryLimiterMode.DISABLED) {
+                log.debug("Limiter mode is {}, deactivating limiter", config.getMode());
                 deactivate(State.READY);
                 closeZookeeperResources();
             } else {
+                log.debug("Limiter mode is {}, activating limiter", config.getMode());
                 // Otherwise, initialize the underlying resources.
+                listenForLimitUpdates();
                 initLimitProvider();
                 initZkClient();
                 initHeartbeatCache();
-                listenForLimitUpdates();
                 initActiveQueryTracker();
             }
 
@@ -238,6 +255,7 @@ public class QueryLimiterImpl implements QueryLimiter {
             // cache via methods in this limiter that are guarded by a read lock. The write lock for this activate method will block those methods, so it is
             // safe to use the heartbeat cache's current status to determine whether to close Zookeeper-dependent resources.
             if (this.heartbeatCache == null || this.heartbeatCache.isEmpty()) {
+                log.debug("No heartbeats are currently tracked, closing Zookeeper resources");
                 closeZookeeperResources();
             }
             throw new RuntimeException("Failed to activate limiter", e);
@@ -247,15 +265,87 @@ public class QueryLimiterImpl implements QueryLimiter {
     }
 
     /**
+     * Listen for updates to the {@link QueryLimitConfiguration} from {@link #queryLimitConfigPublisher}.
+     */
+    private void listenForLimitUpdates() {
+        lock.writeLock().lock();
+        try {
+            // Do not recreate the listener if it already exists. This only needs to be recreated when a new publisher is injected via a CDI refresh.
+            if (this.limitUpdateListener == null) {
+                if (this.queryLimitConfigPublisher != null) {
+                    log.debug("Creating listener for query limit configuration updates");
+                    Consumer<QueryLimitConfiguration> updateConsumer = createLimitUpdateConsumer();
+                    this.limitUpdateListener = this.queryLimitConfigPublisher.createListener(updateConsumer);
+                } else {
+                    log.debug("Query limit configuration publisher is null, unable to listen for query limit configuration updates");
+                }
+            } else {
+                log.debug("Already listening for query limit configuration updates, skipping initialization");
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Create a {@link Consumer} that will accept a new {@link QueryLimitConfiguration} and apply the updated limits to this limiter.
+     *
+     * @return the new consumer
+     */
+    private Consumer<QueryLimitConfiguration> createLimitUpdateConsumer() {
+        return newConfig -> {
+            lock.writeLock().lock();
+            try {
+                log.debug("Received query limit configuration update from publisher: {}", newConfig);
+
+                if (newConfig == null) {
+                    log.warn("New query limit configuration is null, cannot apply query limit update");
+                    // Do not apply an update to a limiter that is not ready.
+                } else if (getState() != State.READY) {
+                    log.warn("Query limiter has state {}, cannot apply query limit update to limiter that is not in state {}", getState(), State.READY);
+                    // Do not apply an update to a limiter that is disabled.
+                } else if (this.config.getMode() == QueryLimiterMode.DISABLED) {
+                    log.warn("Query limiter mode is {}, cannot apply query limit update", QueryLimiterMode.DISABLED);
+                } else {
+                    try {
+                        // If the new limits are identical to the old limits, there's nothing to do.
+                        if (newConfig.equals(config.getLimitConfiguration())) {
+                            log.warn("New query limit configuration is identical to old configuration, nothing to do");
+                            return;
+                        }
+                        // Verify we can create a limit provider from the given configuration. The constructor will throw an exception if it is invalid.
+                        new LimitProvider(newConfig);
+                    } catch (Exception e) {
+                        log.warn("Cannot apply update for an invalid query limit configuration", e);
+                        return;
+                    }
+                    try {
+                        log.debug("Applying query limit update and re-activating");
+                        // Put the limiter in an UPDATING state.
+                        setState(State.UPDATING);
+                        // At this point we know we were given a valid query limit configuration. Update the query limiter config.
+                        this.config.setLimitConfiguration(newConfig);
+                        // Re-activate the query limiter to reinitialize the limit provider from the new limit config. If activation failed before due to an
+                        // invalid query limit config, this will ensure resources like the zookeeper client and heartbeat cache are initialized.
+                        activate();
+                    } catch (Exception e) {
+                        // If an error occurs, it will be for a reason other than the new query limit configuration, e.g. an invalid Zookeeper client config.
+                        log.error("Failed to re-activate query limiter after query limit config update", e);
+                    }
+                }
+            } finally {
+                lock.writeLock().unlock();
+            }
+        };
+    }
+
+    /**
      * Initialize the limit provider.
      */
     private void initLimitProvider() {
         lock.writeLock().lock();
         try {
-            if (log.isDebugEnabled()) {
-                log.debug("Creating limit providers from query limit configuration {}", this.config.getLimitConfiguration());
-            }
-
+            log.debug("Creating limit providers from query limit configuration {}", this.config.getLimitConfiguration());
             this.limitProvider = new LimitProvider(this.config.getLimitConfiguration());
         } catch (Exception e) {
             log.error("Failed to initialize limit provider", e);
@@ -273,18 +363,20 @@ public class QueryLimiterImpl implements QueryLimiter {
         try {
             // Initialize the Zookeeper client only if it hasn't been initialized yet.
             if (this.zkClient == null) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Creating Zookeeper client with namespace {} and client connect time out of {} {} using client builder {}",
-                                    QueryLimiterUtils.ZOOKEEPER_NAMESPACE, this.config.getZkClientConnectTimeout(), this.config.getZkClientConnectTimeoutUnit(),
-                                    this.config.getZkClientBuilder());
-                }
+                log.debug("Creating Zookeeper client with namespace {} and client connect timeout of {} {} using client builder {}",
+                                QueryLimiterUtils.ZOOKEEPER_NAMESPACE, this.config.getZkClientConnectTimeout(), this.config.getZkClientConnectTimeoutUnit(),
+                                this.config.getZkClientBuilder());
 
                 checkNotNull(this.config.getZkClientBuilder(), "Zookeeper client builder cannot be null");
                 checkArgument(this.config.getZkClientConnectTimeout() > 0, "Zookeeper client connect timeout must be greater than 0");
                 checkNotNull(this.config.getZkClientConnectTimeoutUnit(), "Zookeeper client connect timeout unit cannot be null");
 
-                this.zkClient = this.config.getZkClientBuilder().duplicate().setNamespace(QueryLimiterUtils.ZOOKEEPER_NAMESPACE)
+                // @formatter:off
+                this.zkClient = this.config.getZkClientBuilder()
+                                .duplicate()
+                                .setNamespace(QueryLimiterUtils.ZOOKEEPER_NAMESPACE)
                                 .buildAndStart(this.config.getZkClientConnectTimeout(), this.config.getZkClientConnectTimeoutUnit());
+                // @formatter:on
             } else {
                 log.debug("Zookeeper client already exists, skipping initialization");
             }
@@ -306,10 +398,8 @@ public class QueryLimiterImpl implements QueryLimiter {
         try {
             // Initialize the heart beat cache only if it hasn't been initialized yet.
             if (heartbeatCache == null) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Creating heartbeat cache with periodic cleanup of stopped heartbeats every {} {}", config.getHeartbeatCleanupInterval(),
-                                    config.getHeartbeatCleanupIntervalUnit());
-                }
+                log.debug("Creating heartbeat cache with periodic cleanup of stopped heartbeats every {} {}", config.getHeartbeatCleanupInterval(),
+                                config.getHeartbeatCleanupIntervalUnit());
                 this.heartbeatCache = new QueryHeartbeatCache(this.config.getHeartbeatCleanupInterval(), this.config.getHeartbeatCleanupIntervalUnit());
             } else {
                 log.debug("Heartbeat cache already exists, skipping initialization");
@@ -323,77 +413,12 @@ public class QueryLimiterImpl implements QueryLimiter {
     }
 
     /**
-     * Listen for updates to the {@link QueryLimitConfiguration} from {@link #queryLimitConfigPublisher}.
-     */
-    private void listenForLimitUpdates() {
-        lock.writeLock().lock();
-        try {
-            if (this.queryLimitConfigPublisher != null) {
-                if (this.limitUpdateListener == null) {
-                    log.debug("Creating listener for query limit configuration updates");
-                    this.limitUpdateListener = createLimitUpdateListener();
-                    this.queryLimitConfigPublisher.addListener(this.limitUpdateListener);
-                } else {
-                    log.debug("Already listening for query limit configuration updates");
-                }
-            } else {
-                log.debug("Query limit configuration publisher is null, cannot listen for query limit configuration updates");
-            }
-        } finally {
-            lock.writeLock().unlock();
-        }
-    }
-
-    /**
-     * Create a {@link Consumer} that will accept a new {@link QueryLimitConfiguration}
-     *
-     * @return the new consumer
-     */
-    private Consumer<QueryLimitConfiguration> createLimitUpdateListener() {
-        return newConfig -> {
-            lock.writeLock().lock();
-            try {
-                if (log.isDebugEnabled()) {
-                    log.debug("Received query limit configuration update from publisher: {}", newConfig);
-                }
-
-                if (config == null) {
-                    log.warn("Query limiter configuration is null, cannot apply query limit update.");
-                } else if (config.getMode() == QueryLimiterMode.DISABLED) {
-                    log.warn("Query limiter is disabled, cannot apply query limit update");
-                } else {
-                    try {
-                        // Verify we can create a limit provider from the given configuration. The constructor will throw an exception if it is invalid.
-                        new LimitProvider(newConfig);
-                    } catch (Exception e) {
-                        log.warn("Cannot apply query limit update from invalid query limit configuration", e);
-                        return;
-                    }
-                    try {
-                        log.debug("Applying query limit update and re-activating");
-                        // At this point we know we were given a valid query limit configuration. Update the query limiter config.
-                        this.config.setLimitConfiguration(newConfig);
-                        // Re-activate the query limiter to reinitialize the limit provider from the new limit config. If activation failed before due to an
-                        // invalid query limit config, this will ensure resources like the zookeeper client and heartbeat cache are initialized.
-                        activate();
-                    } catch (Exception e) {
-                        // If an error occurs, it should be for a reason other than the new query limit configuration, e.g. an invalid Zookeeper client config.
-                        log.error("Failed to re-activate query limiter after query limit config update", e);
-                    }
-                }
-            } finally {
-                lock.writeLock().unlock();
-            }
-        };
-    }
-
-    /**
-     * Initialize the active query tracker. This should only be done once in a {@link QueryLimiterImpl}'s lifetime.
+     * Initialize the active query tracker. This should only be done in conjunction with initializing the Zookeeper client.
      */
     private void initActiveQueryTracker() {
         lock.writeLock().lock();
         try {
-            if (activeQueryTracker == null || heartbeatCache != null && heartbeatCache.getQueryIds().isEmpty()) {
+            if (activeQueryTracker == null) {
                 log.debug("Creating active query tracker");
                 this.activeQueryTracker = new ActiveQueryTracker(this.zkClient, config.getNodeCreationTimeout(), config.getNodeCreationTimeoutUnit());
             } else {
@@ -415,7 +440,7 @@ public class QueryLimiterImpl implements QueryLimiter {
         try {
             log.debug("Deactivating limiter.");
             setState(newState);
-
+            // Nullify the limit provider.
             this.limitProvider = null;
         } catch (Exception e) {
             log.error("Error when deactivating limiter", e);
@@ -435,9 +460,39 @@ public class QueryLimiterImpl implements QueryLimiter {
         try {
             log.debug("Shutting down limiter");
             deactivate(State.CLOSED);
+            closeLimitUpdateListener();
             closeZookeeperResources();
         } finally {
             lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Close the listener for updates to the query limit configuration, and remove it from the query limit config publisher.
+     */
+    private void closeLimitUpdateListener() {
+        // Clean up the limit update listener.
+        log.debug("Closing limit update listener.");
+        if (this.limitUpdateListener != null) {
+            try {
+                log.info("Calling close on update listener");
+                this.limitUpdateListener.close();
+            } catch (Exception e) {
+                log.warn("Error when closing limit config update listener");
+            }
+            if (this.queryLimitConfigPublisher != null) {
+                try {
+                    this.queryLimitConfigPublisher.removeListener(this.limitUpdateListener);
+                } catch (Exception e) {
+                    log.warn("Error when removing listener from limit config update publisher");
+                }
+            } else {
+                // If for some very weird reason, the query limit config publisher is null, calling close() on the listener should still eventually result in
+                // the publisher evicting it internally if it is still around. A closed listener will ignore all future updates.
+                log.warn("Limit config update publisher was null, unable to manually remove listener from it. The publisher will eventually clean up the "
+                                + "closed listener.");
+            }
+            this.limitUpdateListener = null;
         }
     }
 
@@ -448,6 +503,8 @@ public class QueryLimiterImpl implements QueryLimiter {
     private void closeZookeeperResources() {
         lock.writeLock().lock();
         try {
+            log.debug("Closing Zookeeper-dependent resources");
+
             // Shut down the heartbeat cache, and stop all heartbeats. This needs to be done before closing the Zookeeper client.
             log.debug("Closing heartbeat cache");
             if (this.heartbeatCache != null) {
@@ -520,9 +577,7 @@ public class QueryLimiterImpl implements QueryLimiter {
 
         lock.readLock().lock();
         try {
-            if (log.isTraceEnabled()) {
-                log.trace("Checking limits - userDn: {}, system: {}, queryLogic: {}", userDn, system, queryLogic);
-            }
+            log.trace("Checking limits - userDn: {}, system: {}, queryLogic: {}", userDn, system, queryLogic);
 
             // Verify the limiter is ready for use.
             requireReadyState();
@@ -579,9 +634,7 @@ public class QueryLimiterImpl implements QueryLimiter {
 
         lock.readLock().lock();
         try {
-            if (log.isTraceEnabled()) {
-                log.trace("Marking query active: queryId={}, userDn={}, system={}, queryLogic={}", queryId, userDn, system, queryLogic);
-            }
+            log.trace("Marking query active: queryId={}, userDn={}, system={}, queryLogic={}", queryId, userDn, system, queryLogic);
 
             // Verify the limiter is ready for use.
             requireReadyState();
@@ -605,9 +658,7 @@ public class QueryLimiterImpl implements QueryLimiter {
                 // heartbeat.
                 heartbeatCache.put(heartbeat);
             } else {
-                if (log.isTraceEnabled()) {
-                    log.trace("Query tracking is not enabled for mode {}, query {} will not be marked active", mode, queryId);
-                }
+                log.trace("Query tracking is not enabled for mode {}, query {} will not be marked active", mode, queryId);
             }
         } catch (Exception e) {
             log.error("Error while marking query {} active", queryId, e);
@@ -664,17 +715,13 @@ public class QueryLimiterImpl implements QueryLimiter {
         Set<String> normalizedQueryIds = queryIds.stream().map(QueryLimiterUtils::normalizeQueryId).collect(Collectors.toSet());
         lock.readLock().lock();
         try {
-            if (log.isTraceEnabled()) {
-                log.trace("Stop counting queries towards limits: {}", normalizedQueryIds);
-            }
+            log.trace("Stop counting queries towards limits: {}", normalizedQueryIds);
             // Verify the limiter is ready for use.
             requireReadyState();
             if (config.getMode() != QueryLimiterMode.DISABLED) {
                 heartbeatCache.stopAndRemove(normalizedQueryIds);
             } else {
-                if (log.isTraceEnabled()) {
-                    log.trace("Query limiter is {}, nothing to do", QueryLimiterMode.DISABLED);
-                }
+                log.trace("Query limiter is {}, nothing to do", QueryLimiterMode.DISABLED);
             }
         } catch (Exception e) {
             log.error("Error while marking queries inactive: {}", normalizedQueryIds, e);
@@ -699,17 +746,13 @@ public class QueryLimiterImpl implements QueryLimiter {
         queryId = normalizeQueryId(queryId);
         lock.readLock().lock();
         try {
-            if (log.isTraceEnabled()) {
-                log.trace("Stop counting query {} towards limits", queryId);
-            }
+            log.trace("Stop counting query {} towards limits", queryId);
             // Verify the limiter is ready for use.
             requireReadyState();
             if (config.getMode() != QueryLimiterMode.DISABLED) {
                 heartbeatCache.stopAndRemove(queryId);
             } else {
-                if (log.isTraceEnabled()) {
-                    log.trace("Query limiter is {}, nothing to do", QueryLimiterMode.DISABLED);
-                }
+                log.trace("Query limiter is {}, nothing to do", QueryLimiterMode.DISABLED);
             }
         } catch (Exception e) {
             log.error("Error while marking query {} inactive", queryId);
@@ -743,9 +786,7 @@ public class QueryLimiterImpl implements QueryLimiter {
         lock.writeLock().lock();
         try {
             State oldState = this.state.getAndSet(newState);
-            if (log.isDebugEnabled()) {
-                log.debug("Transitioned from state {} to state {}", oldState, newState);
-            }
+            log.debug("Transitioned from state {} to state {}", oldState, newState);
         } finally {
             lock.writeLock().unlock();
         }

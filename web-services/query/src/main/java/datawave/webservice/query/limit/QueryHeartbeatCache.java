@@ -42,9 +42,7 @@ public class QueryHeartbeatCache {
 
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
         try {
-            if (log.isDebugEnabled()) {
-                log.debug("Initializing with periodic cleanup of stopped heartbeats every {} {}", cleanupInterval, cleanupUnit);
-            }
+            log.debug("Initializing with periodic cleanup of stopped heartbeats every {} {}", cleanupInterval, cleanupUnit);
             executor.scheduleAtFixedRate(this::removeAllStoppedHeartbeats, cleanupInterval, cleanupInterval, cleanupUnit);
             this.executor = executor;
         } catch (Exception e) {
@@ -73,9 +71,7 @@ public class QueryHeartbeatCache {
         }
         // Invalidate them.
         this.cache.invalidateAll(queryIds);
-        if (log.isTraceEnabled()) {
-            log.trace("Removed stopped heartbeats {}", queryIds);
-        }
+        log.trace("Removed stopped heartbeats {}", queryIds);
     }
 
     /**
@@ -91,9 +87,7 @@ public class QueryHeartbeatCache {
      */
     public void put(QueryHeartbeat heartbeat) {
         Preconditions.checkNotNull(heartbeat, "heartbeat must not be null");
-        if (log.isTraceEnabled()) {
-            log.trace("Adding heartbeat {}", heartbeat);
-        }
+        log.trace("Adding heartbeat {}", heartbeat);
         // Add a listener to the heartbeat that will automatically trigger the heartbeat's eviction if it is ever stopped outside the cache's stop and
         // remove method.
         heartbeat.addListener(new HeartbeatStoppedListener(this));
@@ -143,9 +137,7 @@ public class QueryHeartbeatCache {
      *             if this {@link QueryHeartbeatCache} has been closed
      */
     public void stopAndRemove(Collection<String> queryIds) {
-        if (log.isTraceEnabled()) {
-            log.trace("Stopping heartbeats for {} queries", queryIds.size());
-        }
+        log.trace("Stopping heartbeats for {} queries", queryIds.size());
         if (!queryIds.isEmpty()) {
             ConcurrentMap<String,QueryHeartbeat> map = this.cache.asMap();
             for (String queryId : queryIds) {
@@ -169,9 +161,7 @@ public class QueryHeartbeatCache {
      *             if this {@link QueryHeartbeatCache} has been closed
      */
     public void stopAndRemove(String queryId) {
-        if (log.isTraceEnabled()) {
-            log.trace("Stopping and removing heartbeat for query {}", queryId);
-        }
+        log.trace("Stopping and removing heartbeat for query {}", queryId);
         QueryHeartbeat heartbeat = this.cache.asMap().remove(queryId);
         stopHeartbeat(heartbeat);
     }
@@ -199,9 +189,7 @@ public class QueryHeartbeatCache {
      *            whether all heartbeats currently in the cache should be stopped before the cache is cleared
      */
     public void close(boolean stopAllHeartbeats) {
-        if (log.isDebugEnabled()) {
-            log.debug("Closing. Heartbeats will {}be stopped.", (stopAllHeartbeats ? "" : "not "));
-        }
+        log.debug("Closing. Heartbeats will {}be stopped.", (stopAllHeartbeats ? "" : "not "));
         // Shut down the executor service.
         if (this.executor != null) {
             try {

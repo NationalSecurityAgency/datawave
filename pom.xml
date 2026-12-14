@@ -1865,6 +1865,23 @@
                             </configuration>
                         </execution>
                         <execution>
+                            <id>enforce-banned-direct-hamcrest-dependency</id>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>false</searchTransitive>
+                                        <excludes>
+                                            <exclude>org.hamcrest:*</exclude>
+                                        </excludes>
+                                        <message>Do not declare org.hamcrest directly (Hamcrest is only permitted transitively via Awaitility).</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                        <execution>
                             <id>enforce-banned-dependencies</id>
                             <goals>
                                 <goal>enforce</goal>
@@ -1887,7 +1904,6 @@
                                             <exclude>junit:junit</exclude>
                                             <exclude>org.junit.vintage:junit-vintage-engine</exclude>
                                             <exclude>org.easymock:*</exclude>
-                                            <exclude>org.hamcrest:*</exclude>
                                             <exclude>org.jboss.arquillian.junit:*</exclude>
                                         </excludes>
                                     </bannedDependencies>

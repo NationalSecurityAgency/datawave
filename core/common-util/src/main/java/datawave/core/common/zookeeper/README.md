@@ -1,7 +1,7 @@
 # ZkPojoPublisher
 
 The interface [ZkPojoPublisher](ZkPojoPublisher.java) and its corresponding implementation [ZkPojoPublisherImpl](ZkPojoPublisherImpl.java) provides the ability to trigger and publish updates of a configured class instance to any subscribers using Zookeeper to listen for updates and triggering events. A publisher instance can be configured with the following:
-* `zkClienttBuilder`: An instance of [ZkClientBuilder](ZkClientBuilder.java).
+* `zkClienttBuilder`: An instance of [ZkClientBuilder](../../../../../../../../../web-services/query/src/main/java/datawave/zookeeper/ZkClientBuilder.java).
 * `hdfsConfigUrls`: A comma-delimited list of hadoop configuration files.
 * `pojoClass`: The class of the object type the publisher will deserialize and publish.
 
@@ -56,15 +56,15 @@ An example of JSON where one or more listeners threw an error after being suppli
     "status":"LISTENER_ERROR",
     // and any relevant stacktraces. 
         "errors" : [ {
-        "message" : "Exception thrown by listener datawave.zookeeper.ZkPojoPublisherImplTest$$Lambda$670/0x00000008403b5c40",
+        "message" : "Exception thrown by listener datawave.core.common.zookeeper.ZkPojoPublisherImplTest$$Lambda$670/0x00000008403b5c40",
         // Truncated here for the example, but the full stacktrace would be included in production.
         "stacktrace" : "java.lang.NullPointerException: Something bad happened!\n\tat ...."
     }, {
-        "message" : "Exception thrown by listener datawave.zookeeper.ZkPojoPublisherImplTest$$Lambda$671/0x00000008403b5040",
+        "message" : "Exception thrown by listener datawave.core.common.zookeeper.ZkPojoPublisherImplTest$$Lambda$671/0x00000008403b5040",
         // Truncated here for the example, but the full stacktrace would be included in production.
         "stacktrace" : "java.lang.IllegalArgumentException: I don't like this configuration.\n\tat ...."
     }, {
-        "message" : "Exception thrown by listener datawave.zookeeper.ZkPojoPublisherImplTest$$Lambda$672/0x00000008403b5440",
+        "message" : "Exception thrown by listener datawave.core.common.zookeeper.ZkPojoPublisherImplTest$$Lambda$672/0x00000008403b5440",
         // Truncated here for the example, but the full stacktrace would be included in production.
         "stacktrace" : "java.lang.UnsupportedOperationException: Why do I even exist?\n\tat ...."
     } ]  

@@ -72,7 +72,7 @@ When using regex patterns in the configurations above, there is the possibility 
 
 ## Dynamic Configuration Updates
 
-The `QueryLimitConfiguration` for the `QueryLimiter` may be updated dynamically through Zookeeper. When the `QueryLimiter` is configured with a [ZkObjectPublisher](../../../zookeeper/ZkObjectPublisher.java), it will subscribe to updates from that publisher. When the publisher receives a triggering event, it will attempt to load a new `QueryLimitConfiguration` from the configured file. See the [ZkObjectPublisher README](../../../zookeeper/README.md) for more details. 
+The `QueryLimitConfiguration` for the `QueryLimiter` may be updated dynamically through Zookeeper. When the `QueryLimiter` is configured with a [ZkObjectPublisher](../../../zookeeper/ZkObjectPublisher.java), it will subscribe to updates from that publisher. When the publisher receives a triggering event, it will attempt to load a new `QueryLimitConfiguration` from the configured file. See the [ZkObjectPublisher README](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/README.md) for more details. 
 
 ## Implementation
 

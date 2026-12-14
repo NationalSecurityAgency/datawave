@@ -5,14 +5,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.ctc.wstx.stax.WstxInputFactory;
 import com.ctc.wstx.stax.WstxOutputFactory;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
@@ -22,7 +27,7 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 /**
  * Tests to verify that there are no issues serializing/deserializing a {@link QueryLimitConfiguration} using jackson.
  */
-class QueryLimitConfigurationTest {
+class QueryLimitConfigurationSerializationTest {
 
     // @formatter:off
     private static final String CONFIG_AS_JSON =
@@ -233,33 +238,25 @@ class QueryLimitConfigurationTest {
         xmlMapper.enable(ToXmlGenerator.Feature.WRITE_XML_DECLARATION);
     }
 
-    @Test
-    void testJsonSerialization() throws JsonProcessingException {
-        assertEquals(CONFIG_AS_JSON, jsonMapper.writeValueAsString(config));
+    static Stream<Arguments> args() {
+        // @formatter:off
+        return Stream.of(
+                        Arguments.of("JSON", CONFIG_AS_JSON, jsonMapper),
+                        Arguments.of("YAML", CONFIG_AS_YAML, yamlMapper),
+                        Arguments.of("XML", CONFIG_AS_XML, xmlMapper));
     }
 
-    @Test
-    void testJsonDeserialization() throws JsonProcessingException {
-        assertEquals(config, jsonMapper.readValue(CONFIG_AS_JSON, QueryLimitConfiguration.class));
+    @DisplayName("Serialization is supported for")
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("args")
+    void testSerialization(String format, String expectedSerialization, ObjectMapper mapper) throws JsonProcessingException {
+        assertEquals(expectedSerialization, mapper.writeValueAsString(config));
     }
 
-    @Test
-    void testXmlSerialization() throws JsonProcessingException {
-        assertEquals(CONFIG_AS_XML, xmlMapper.writeValueAsString(config));
-    }
-
-    @Test
-    void testXmlDeserialization() throws JsonProcessingException {
-        assertEquals(config, xmlMapper.readValue(CONFIG_AS_XML, QueryLimitConfiguration.class));
-    }
-
-    @Test
-    void testYamlSerialization() throws JsonProcessingException {
-        assertEquals(CONFIG_AS_YAML, yamlMapper.writeValueAsString(config));
-    }
-
-    @Test
-    void testYamlDeserialization() throws JsonProcessingException {
-        assertEquals(config, yamlMapper.readValue(CONFIG_AS_YAML, QueryLimitConfiguration.class));
+    @DisplayName("Deserialization is supported for")
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("args")
+    void testDeserialization(String format, String source, ObjectMapper mapper) throws JsonProcessingException {
+        assertEquals(config, mapper.readValue(source, QueryLimitConfiguration.class));
     }
 }

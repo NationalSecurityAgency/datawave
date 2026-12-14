@@ -138,14 +138,29 @@
         <property name="defaultUserQueryLimit" value="100"/>
     </bean>
 
-    <!-- Configuration for the QueryLimitConfigurationPublisher
-    - zkClientBuilder: The Zookeeper client builder to use. The namespace be unique to this publisher.
-    - hdfsConfigUrls: A comma-delimited list of HDFS configuration files, e.g.
-        file:///opt/datawave/hadoop-warehouse/conf/core-site.xml,file:///opt/datawave/hadoop-warehouse/conf/hdfs-site.xml
--->
-    <bean id="queryLimitConfigPublisher" class="datawave.webservice.query.limit.QueryLimitConfigPublisher" init-method="setup" destroy-method="shutdown">
+    <!-- Configuration for the QueryLimitConfigPublisher.
+        - namespace: The Zookeeper namespace that nodes will be created under. (REQUIRED)
+        - zkClientBuilder: The Zookeeper client builder to use. The namespace be unique to this publisher.
+        - hdfsConfigUrls: A comma-delimited list of HDFS configuration files, e.g.
+            file:///opt/datawave/hadoop-warehouse/conf/core-site.xml,file:///opt/datawave/hadoop-warehouse/conf/hdfs-site.xml
+        - zkClientConnectTimeout: The timeout for waiting for the Zookeeper client to connect to Zookeeper once started.
+            Defaults to 3.
+        - zkClientConnectTimeoutUnit: The time unit for zkClientConnectTimeout. Defaults to MINUTES.
+        - zkCacheInitializationTimeout: The timeout for waiting for the Zookeeper caches to initialize. Defaults to 30.
+        - zkCacheInitializationTimeoutUnit: The time unit for zkCacheInitializationTimeout. Defaults to SECONDS.
+        - listenerCleanupInterval: The interval at which closed listeners will be periodically evicted from the publisher. Defaults to 10.
+        - listenerCleanupIntervalUnit: The time unit for listenerCleanupInterval. Defaults to MINUTES.
+    -->
+    <bean id="queryLimitConfigPublisherConfig" class="datawave.core.common.zookeeper.ZkPojoPublisherConfiguration">
         <property name="zkClientBuilder" ref="defaultZkClientBuilder"/>
         <property name="hdfsConfigUrls" value="${hdfs.site.config.urls}"/>
+    </bean>
+
+    <!-- Setup for a QueryLimitConfigPublisher.
+        - configuration: The configuration.
+    -->
+    <bean id="queryLimitConfigPublisher" class="datawave.webservice.query.limit.QueryLimitConfigPublisher" init-method="setup" destroy-method="shutdown">
+        <property name="configuration" ref="queryLimitConfigPublisherConfig"/>
     </bean>
 
     <!-- Sample configuration for a QueryLimiterImpl.

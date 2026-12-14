@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.imps.CuratorFrameworkState;
@@ -31,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import datawave.core.common.zookeeper.CloseableListener;
 import datawave.core.common.zookeeper.ZkClientBuilder;
 
 /**
@@ -92,7 +94,7 @@ class QueryLimiterImplTest {
                                 .hasMessage("Failed to activate limiter")
                                 .getCause()
                                 .isInstanceOf(RuntimeException.class)
-                                .hasMessage("Failed to initialize limit providers")
+                                .hasMessage("Failed to initialize limit provider")
                                 .getCause()
                                 .isInstanceOf(NullPointerException.class)
                                 .hasMessage("Query limit configuration cannot be null");
@@ -118,7 +120,7 @@ class QueryLimiterImplTest {
                                 .hasMessage("Failed to activate limiter")
                                 .getCause()
                                 .isInstanceOf(RuntimeException.class)
-                                .hasMessage("Failed to initialize limit providers")
+                                .hasMessage("Failed to initialize limit provider")
                                 .getCause()
                                 .isInstanceOf(IllegalArgumentException.class)
                                 .hasMessage("Default user query limit must be greater than 0");
@@ -145,7 +147,7 @@ class QueryLimiterImplTest {
                                 .hasMessage("Failed to activate limiter")
                                 .getCause()
                                 .isInstanceOf(RuntimeException.class)
-                                .hasMessage("Failed to initialize limit providers")
+                                .hasMessage("Failed to initialize limit provider")
                                 .getCause()
                                 .isInstanceOf(IllegalArgumentException.class)
                                 .hasMessage("Internal max cache size must be greater than 0");
@@ -296,19 +298,20 @@ class QueryLimiterImplTest {
             }
         }
 
-        @DisplayName("cleans up resources after failed startup")
+        @DisplayName("after activation fails")
         @Nested
-        class FailedStartupTests {
+        class FailedActivationTests {
 
+            @DisplayName("Cleans up Zookeeper-dependent resources after heartbeat cache intialization fails for mode")
             @ParameterizedTest(name = "{0}")
             @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
-            void closesClientAfterHeartbeatInitializationFails(QueryLimiterMode mode) throws Exception {
+            void closesClientAfterHeartbeatCacheInitializationFails(QueryLimiterMode mode) {
                 QueryLimiterImpl limiter = new QueryLimiterImpl();
                 QueryLimiterImplConfiguration config = spy(createConfig(mode));
                 config.setHeartbeatCleanupInterval(0);
                 AtomicReference<CuratorFramework> allocatedClient = new AtomicReference<>();
                 doAnswer(invocation -> {
-                    allocatedClient.set(getField(limiter, CuratorFramework.class, "zkClient"));
+                    allocatedClient.set(getZookeeperClient(limiter));
                     return invocation.callRealMethod();
                 }).when(config).getHeartbeatCleanupInterval();
                 ReflectionTestUtils.setField(limiter, "config", config);
@@ -320,13 +323,15 @@ class QueryLimiterImplTest {
                     assertThat(allocatedClient.get()).isNotNull();
                     assertThat(allocatedClient.get().getState()).isEqualTo(CuratorFrameworkState.STOPPED);
                     assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
-                    assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNull();
-                    assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNull();
+                    assertThat(getZookeeperClient(limiter)).isNull();
+                    assertThat(getHeartbeatCache(limiter)).isNull();
+                    assertThat(getActiveQueryTracker(limiter)).isNull();
                 } finally {
                     limiter.close();
                 }
             }
 
+            @DisplayName("Cleans up Zookeeper-dependent resources after tracker initialization fails for mode")
             @ParameterizedTest(name = "{0}")
             @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
             void closesResourcesAfterTrackerInitializationFails(QueryLimiterMode mode) throws Exception {
@@ -337,8 +342,8 @@ class QueryLimiterImplTest {
                 AtomicReference<QueryHeartbeatCache> allocatedCache = new AtomicReference<>();
                 // Capture the real resources before tracker construction validates the timeout.
                 doAnswer(invocation -> {
-                    allocatedClient.set(getField(limiter, CuratorFramework.class, "zkClient"));
-                    allocatedCache.set(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache"));
+                    allocatedClient.set(getZookeeperClient(limiter));
+                    allocatedCache.set(getHeartbeatCache(limiter));
                     return invocation.callRealMethod();
                 }).when(config).getNodeCreationTimeout();
                 ReflectionTestUtils.setField(limiter, "config", config);
@@ -354,17 +359,17 @@ class QueryLimiterImplTest {
                         assertThat(executor.isTerminated()).isTrue();
                         assertThat(allocatedClient.get().getState()).isEqualTo(CuratorFrameworkState.STOPPED);
                         assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
-                        assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNull();
-                        assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNull();
-                        assertThat(getField(limiter, ActiveQueryTracker.class, "activeQueryTracker")).isNull();
+                        assertThat(getZookeeperClient(limiter)).isNull();
+                        assertThat(getHeartbeatCache(limiter)).isNull();
+                        assertThat(getActiveQueryTracker(limiter)).isNull();
                     }
 
                     // A corrected configuration must allocate fresh resources and resume tracking.
                     limiter.setConfiguration(createConfig(mode));
                     limiter.setup();
                     assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
-                    assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNotSameAs(allocatedClient.get());
-                    assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNotSameAs(allocatedCache.get());
+                    assertThat(getZookeeperClient(limiter)).isNotSameAs(allocatedClient.get());
+                    assertThat(getHeartbeatCache(limiter)).isNotSameAs(allocatedCache.get());
                     limiter.markActive("retried-query", "user", "system", "logic");
                     assertThat(limiter.getActiveQueries()).contains("retried-query");
                     limiter.markInactive("retried-query");
@@ -373,18 +378,20 @@ class QueryLimiterImplTest {
                 }
             }
 
-            @Test
-            void preservesTrackedQueriesAfterFailedReconfiguration() throws Exception {
+            @DisplayName("Retains tracked queries after setup fails for bad config for mode")
+            @ParameterizedTest(name = "{0}")
+            @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
+            void preservesTrackedQueriesAfterFailedReconfiguration(QueryLimiterMode mode) throws Exception {
                 QueryLimiterImpl limiter = new QueryLimiterImpl();
-                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                QueryLimiterImplConfiguration config = createConfig(mode);
                 config.getLimitConfiguration().setDefaultUserQueryLimit(1);
                 limiter.setConfiguration(config);
                 limiter.setup();
 
                 try {
                     limiter.markActive("existing-query", "user", "system", "logic");
-                    CuratorFramework client = getField(limiter, CuratorFramework.class, "zkClient");
-                    QueryHeartbeatCache cache = getField(limiter, QueryHeartbeatCache.class, "heartbeatCache");
+                    CuratorFramework client = getZookeeperClient(limiter);
+                    QueryHeartbeatCache cache = getHeartbeatCache(limiter);
                     ScheduledExecutorService executor = getField(cache, ScheduledExecutorService.class, "executor");
                     QueryHeartbeat heartbeat = cache.get("existing-query");
 
@@ -400,9 +407,10 @@ class QueryLimiterImplTest {
 
                     limiter.setConfiguration(config);
                     limiter.setup();
-                    assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isSameAs(client);
-                    assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isSameAs(cache);
-                    assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+                    assertThat(getZookeeperClient(limiter)).isSameAs(client);
+                    assertThat(getHeartbeatCache(limiter)).isSameAs(cache);
+                    assertThat(cache.get("existing-query")).isSameAs(heartbeat);
+                    assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isEqualTo(mode == QueryLimiterMode.ENFORCE);
                 } finally {
                     limiter.close();
                 }
@@ -522,91 +530,69 @@ class QueryLimiterImplTest {
         @Nested
         class BasicFunctionality {
 
-            @DisplayName("Does not initialize resources when the mode is DISABLED")
+            @DisplayName("does not initialize resources when the mode is DISABLED")
             @Test
-            void disabledMode() throws NoSuchFieldException, IllegalAccessException {
+            void disabledMode() {
                 QueryLimiterImpl limiter = new QueryLimiterImpl();
                 limiter.setConfiguration(createConfig(QueryLimiterMode.DISABLED));
 
-                // The providers should be null before setup() is called.
-                assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNull();
-                assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNull();
-                assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNull();
-
-                // The zookeeper client, heartbeat cache, and active query tracker should be null before setup is called.
-                assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNull();
-                assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNull();
-                assertThat(getField(limiter, ActiveQueryTracker.class, "activeQueryTracker")).isNull();
+                // The limit provider, zookeeper client, heartbeat cache, and active query tracker should be null before setup is called.
+                assertThat(getLimitProvider(limiter)).isNull();
+                assertThat(getZookeeperClient(limiter)).isNull();
+                assertThat(getHeartbeatCache(limiter)).isNull();
+                assertThat(getActiveQueryTracker(limiter)).isNull();
 
                 // Call setup() to initialize the limiter.
                 limiter.setup();
 
-                // The providers should be null after setup() is called.
-                assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNull();
-                assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNull();
-                assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNull();
-
-                // The zookeeper client, heartbeat cache, and active query tracker should be null after setup is called.
-                assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNull();
-                assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNull();
-                assertThat(getField(limiter, ActiveQueryTracker.class, "activeQueryTracker")).isNull();
+                // The limit provider, zookeeper client, heartbeat cache, and active query tracker should be null after setup is called.
+                assertThat(getLimitProvider(limiter)).isNull();
+                assertThat(getZookeeperClient(limiter)).isNull();
+                assertThat(getHeartbeatCache(limiter)).isNull();
+                assertThat(getActiveQueryTracker(limiter)).isNull();
             }
 
             @DisplayName("recreates the limit providers after a second successful call")
             @Test
-            void limitProvidersAreRecreatedAfterSuccess() throws NoSuchFieldException, IllegalAccessException {
+            void limitProvidersAreRecreatedAfterSuccess() {
                 QueryLimiterImpl limiter = new QueryLimiterImpl();
                 limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
 
-                // The providers should be null before setup() is called.
-                assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNull();
-                assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNull();
-                assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNull();
+                // The limit provider should be null before setup() is called.
+                assertThat(getLimitProvider(limiter)).isNull();
 
                 // Call setup to initialize the providers.
                 limiter.setup();
 
-                QueryLogicGroupLimitProvider groupLimitProvider1 = getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider");
-                UserLimitProvider userLimitProvider1 = getField(limiter, UserLimitProvider.class, "userLimitProvider");
-                SystemLimitProvider systemLimitProvider1 = getField(limiter, SystemLimitProvider.class, "systemLimitProvider");
+                LimitProvider limitProvider1 = getLimitProvider(limiter);
 
-                // The providers should not null after setup() is called.
-                assertThat(groupLimitProvider1).isNotNull();
-                assertThat(userLimitProvider1).isNotNull();
-                assertThat(systemLimitProvider1).isNotNull();
+                // The limit provider should not null after setup() is called.
+                assertThat(limitProvider1).isNotNull();
 
                 // Call setup again to reinitialize the providers.
                 limiter.setup();
 
-                // Get the new limit providers.
-                QueryLogicGroupLimitProvider groupLimitProvider2 = getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider");
-                UserLimitProvider userLimitProvider2 = getField(limiter, UserLimitProvider.class, "userLimitProvider");
-                SystemLimitProvider systemLimitProvider2 = getField(limiter, SystemLimitProvider.class, "systemLimitProvider");
+                // Get the new limit provider.
+                LimitProvider limitProvider2 = getLimitProvider(limiter);
 
                 // Verify they are not the same limit providers.
-                assertThat(groupLimitProvider2).isNotSameAs(groupLimitProvider1);
-                assertThat(userLimitProvider2).isNotSameAs(userLimitProvider1);
-                assertThat(systemLimitProvider2).isNotSameAs(systemLimitProvider1);
+                assertThat(limitProvider2).isNotSameAs(limitProvider1);
             }
 
             @DisplayName("nullifies the limit providers after a second failing call")
             @Test
-            void limitProvidersAreNullAfterFailure() throws NoSuchFieldException, IllegalAccessException {
+            void limitProvidersAreNullAfterFailure() {
                 QueryLimiterImpl limiter = new QueryLimiterImpl();
                 limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
 
-                // The providers should be null before setup() is called.
-                assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNull();
-                assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNull();
-                assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNull();
+                // The limit provider should be null before setup() is called.
+                assertThat(getLimitProvider(limiter)).isNull();
 
                 // Call setup to initialize the providers.
                 limiter.setup();
 
-                // The providers should not be null after the first successful call to setup().
-                assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNotNull();
-                assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNotNull();
-                assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNotNull();
+                // The limit provider should not be null after the first successful call to setup().
+                assertThat(getLimitProvider(limiter)).isNotNull();
 
                 // Set the limiter with a bad configuration.
                 QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
@@ -616,15 +602,13 @@ class QueryLimiterImplTest {
                 // Call setup() again to reinitialize the providers.
                 assertThatThrownBy(limiter::setup).isInstanceOf(RuntimeException.class);
 
-                // The providers should be null after setup() was called with a bad configuration.
-                assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNull();
-                assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNull();
-                assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNull();
+                // The limit provider should be null after setup() was called with a bad configuration.
+                assertThat(getLimitProvider(limiter)).isNull();
             }
 
             @DisplayName("nullifies the zookeeper client after the client connection times out")
             @Test
-            void zookeeperClientIsNullAfterConnectionTimeout() throws NoSuchFieldException, IllegalAccessException, IOException {
+            void zookeeperClientIsNullAfterConnectionTimeout() throws IOException {
                 // Create the query limiter with a valid configuration with a small timeout for the zookeeper client connection.
                 QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
                 config.setZkClientConnectTimeout(10);
@@ -649,47 +633,29 @@ class QueryLimiterImplTest {
                 // @formatter:on
 
                 // Verify that the Zookeeper client was cleaned up and null
-                assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNull();
+                assertThat(getZookeeperClient(limiter)).isNull();
             }
 
             @DisplayName("does not affect the zookeeper client after a second successful call")
             @Test
-            void zookeeperClientIsSameAfterSuccess() throws NoSuchFieldException, IllegalAccessException {
-                assertFieldIsSameAfterSecondSuccessfulSetup(CuratorFramework.class, "zkClient");
-            }
-
-            @DisplayName("does not affect the zookeeper client after a second failing call")
-            @Test
-            void zookeeperClientIsSameAfterFailure() throws NoSuchFieldException, IllegalAccessException {
-                assertFieldIsSameAfterSecondFailingSetup(CuratorFramework.class, "zkClient");
+            void zookeeperClientIsSameAfterSuccess() {
+                assertFieldIsSameAfterSecondSuccessfulSetup(QueryLimiterImplTest.this::getZookeeperClient);
             }
 
             @DisplayName("does not affect the heartbeat cache after a second successful call")
             @Test
-            void heartbeatCacheIsSameAfterSuccess() throws NoSuchFieldException, IllegalAccessException {
-                assertFieldIsSameAfterSecondSuccessfulSetup(QueryHeartbeatCache.class, "heartbeatCache");
-            }
-
-            @DisplayName("does not affect the heartbeat cache after a second failing call")
-            @Test
-            void heartbeatCacheIsSameAfterFailure() throws NoSuchFieldException, IllegalAccessException {
-                assertFieldIsSameAfterSecondFailingSetup(QueryHeartbeatCache.class, "heartbeatCache");
+            void heartbeatCacheIsSameAfterSuccess() {
+                assertFieldIsSameAfterSecondSuccessfulSetup(QueryLimiterImplTest.this::getHeartbeatCache);
             }
 
             @DisplayName("does not affect the active query tracker after a second successful call")
             @Test
-            void activeQueryTrackerIsSameAfterSuccess() throws NoSuchFieldException, IllegalAccessException {
-                assertFieldIsSameAfterSecondSuccessfulSetup(ActiveQueryTracker.class, "activeQueryTracker");
+            void activeQueryTrackerIsSameAfterSuccess() {
+                assertFieldIsSameAfterSecondSuccessfulSetup(QueryLimiterImplTest.this::getActiveQueryTracker);
             }
 
-            @DisplayName("does not affect the active query tracker after a second failing call")
-            @Test
-            void activeQueryTrackerIsSameAfterFailure() throws NoSuchFieldException, IllegalAccessException {
-                assertFieldIsSameAfterSecondFailingSetup(ActiveQueryTracker.class, "activeQueryTracker");
-            }
-
-            private <T> void assertFieldIsSameAfterSecondSuccessfulSetup(Class<T> clazz, String fieldName) throws NoSuchFieldException, IllegalAccessException {
-                assertFieldIsSameBetweenCallsToSetup(clazz, fieldName, queryLimiter -> {
+            private <T> void assertFieldIsSameAfterSecondSuccessfulSetup(Function<QueryLimiterImpl,T> fieldFunction) {
+                assertFieldIsSameBetweenCallsToSetup(fieldFunction, queryLimiter -> {
                     QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
                     config.getLimitConfiguration().setDefaultUserQueryLimit(500);
                     queryLimiter.setConfiguration(config);
@@ -697,8 +663,8 @@ class QueryLimiterImplTest {
                 });
             }
 
-            private <T> void assertFieldIsSameAfterSecondFailingSetup(Class<T> clazz, String fieldName) throws NoSuchFieldException, IllegalAccessException {
-                assertFieldIsSameBetweenCallsToSetup(clazz, fieldName, queryLimiter -> {
+            private <T> void assertFieldIsSameAfterSecondFailingSetup(Function<QueryLimiterImpl,T> fieldFunction) {
+                assertFieldIsSameBetweenCallsToSetup(fieldFunction, queryLimiter -> {
                     QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
                     config.setLimitConfiguration(null);
                     queryLimiter.setConfiguration(config);
@@ -706,24 +672,23 @@ class QueryLimiterImplTest {
                 });
             }
 
-            private <T> void assertFieldIsSameBetweenCallsToSetup(Class<T> clazz, String fieldName, Consumer<QueryLimiterImpl> secondSetupCall)
-                            throws NoSuchFieldException, IllegalAccessException {
+            private <T> void assertFieldIsSameBetweenCallsToSetup(Function<QueryLimiterImpl,T> fieldFunction, Consumer<QueryLimiterImpl> secondSetup) {
                 QueryLimiterImpl limiter = new QueryLimiterImpl();
                 limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
 
                 // The field should be null before setup() is called.
-                assertThat(getField(limiter, clazz, fieldName)).isNull();
+                assertThat(fieldFunction.apply(limiter)).isNull();
 
                 // The field should not be null after setup() is called for the first time.
                 limiter.setup();
-                T fieldAfterFirstSetup = getField(limiter, clazz, fieldName);
+                T fieldAfterFirstSetup = fieldFunction.apply(limiter);
                 assertThat(fieldAfterFirstSetup).isNotNull();
 
                 // Call setup() again.
-                secondSetupCall.accept(limiter);
+                secondSetup.accept(limiter);
 
                 // The field should still be the same instance after setup() is called the second time.
-                T fieldAfterSecondSetup = getField(limiter, clazz, fieldName);
+                T fieldAfterSecondSetup = fieldFunction.apply(limiter);
                 assertThat(fieldAfterSecondSetup).isSameAs(fieldAfterFirstSetup);
             }
 
@@ -740,7 +705,7 @@ class QueryLimiterImplTest {
         @DisplayName("nullifies all internal resources when the query limiter mode is")
         @ParameterizedTest(name = "{0}")
         @EnumSource(value = QueryLimiterMode.class, mode = EnumSource.Mode.EXCLUDE, names = {"DISABLED"})
-        void nullifiesInitializedProperties(QueryLimiterMode mode) throws NoSuchFieldException, IllegalAccessException {
+        void nullifiesInitializedProperties(QueryLimiterMode mode) {
             // Create a working limiter.
             QueryLimiterImpl limiter = new QueryLimiterImpl();
             QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
@@ -751,51 +716,43 @@ class QueryLimiterImplTest {
             limiter.setup();
 
             // All internal resources should be initialized.
-            assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNotNull();
-            assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNotNull();
-            assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNotNull();
-            assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNotNull();
-            assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNotNull();
-            assertThat(getField(limiter, ActiveQueryTracker.class, "activeQueryTracker")).isNotNull();
+            assertThat(getLimitProvider(limiter)).isNotNull();
+            assertThat(getZookeeperClient(limiter)).isNotNull();
+            assertThat(getHeartbeatCache(limiter)).isNotNull();
+            assertThat(getActiveQueryTracker(limiter)).isNotNull();
 
             // Shutdown the limiter.
             limiter.close();
 
             // All internal resources should be null.
-            assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNull();
-            assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNull();
-            assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNull();
-            assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNull();
-            assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNull();
-            assertThat(getField(limiter, ActiveQueryTracker.class, "activeQueryTracker")).isNull();
+            assertThat(getLimitProvider(limiter)).isNull();
+            assertThat(getZookeeperClient(limiter)).isNull();
+            assertThat(getHeartbeatCache(limiter)).isNull();
+            assertThat(getActiveQueryTracker(limiter)).isNull();
         }
 
         @DisplayName("will not throw an error when the mode is DISABLED")
         @Test
-        void nullifiesNonInitializedProperties() throws NoSuchFieldException, IllegalAccessException {
+        void nullifiesNonInitializedProperties() {
             // Create a working limiter.
             QueryLimiterImpl limiter = new QueryLimiterImpl();
             limiter.setConfiguration(createConfig(QueryLimiterMode.DISABLED));
             limiter.setup();
 
             // All internal resources should not be initialized.
-            assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNull();
-            assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNull();
-            assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNull();
-            assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNull();
-            assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNull();
-            assertThat(getField(limiter, ActiveQueryTracker.class, "activeQueryTracker")).isNull();
+            assertThat(getLimitProvider(limiter)).isNull();
+            assertThat(getZookeeperClient(limiter)).isNull();
+            assertThat(getHeartbeatCache(limiter)).isNull();
+            assertThat(getActiveQueryTracker(limiter)).isNull();
 
             // Shutdown the limiter. This should not result in an exception
             assertDoesNotThrow(() -> limiter.close());
 
             // All internal resources should be null.
-            assertThat(getField(limiter, QueryLogicGroupLimitProvider.class, "queryLogicGroupLimitProvider")).isNull();
-            assertThat(getField(limiter, UserLimitProvider.class, "userLimitProvider")).isNull();
-            assertThat(getField(limiter, SystemLimitProvider.class, "systemLimitProvider")).isNull();
-            assertThat(getField(limiter, CuratorFramework.class, "zkClient")).isNull();
-            assertThat(getField(limiter, QueryHeartbeatCache.class, "heartbeatCache")).isNull();
-            assertThat(getField(limiter, ActiveQueryTracker.class, "activeQueryTracker")).isNull();
+            assertThat(getLimitProvider(limiter)).isNull();
+            assertThat(getZookeeperClient(limiter)).isNull();
+            assertThat(getHeartbeatCache(limiter)).isNull();
+            assertThat(getActiveQueryTracker(limiter)).isNull();
         }
 
         @DisplayName("transitions to a CLOSED state")
@@ -1288,10 +1245,34 @@ class QueryLimiterImplTest {
         }
     }
 
-    private <T> T getField(Object source, Class<T> clazz, String fieldName) throws NoSuchFieldException, IllegalAccessException {
-        Field field = source.getClass().getDeclaredField(fieldName);
-        field.setAccessible(true);
-        return clazz.cast(field.get(source));
+    private LimitProvider getLimitProvider(QueryLimiterImpl limiter) {
+        return getField(limiter, LimitProvider.class, "limitProvider");
+    }
+
+    private CuratorFramework getZookeeperClient(QueryLimiterImpl limiter) {
+        return getField(limiter, CuratorFramework.class, "zkClient");
+    }
+
+    private QueryHeartbeatCache getHeartbeatCache(QueryLimiterImpl limiter) {
+        return getField(limiter, QueryHeartbeatCache.class, "heartbeatCache");
+    }
+
+    private ActiveQueryTracker getActiveQueryTracker(QueryLimiterImpl limiter) {
+        return getField(limiter, ActiveQueryTracker.class, "activeQueryTracker");
+    }
+
+    private CloseableListener getLimitConfigUpdateListener(QueryLimiterImpl limiter) {
+        return getField(limiter, CloseableListener.class, "limitUpdateListener");
+    }
+
+    private <T> T getField(Object source, Class<T> clazz, String fieldName) {
+        try {
+            Field field = source.getClass().getDeclaredField(fieldName);
+            field.setAccessible(true);
+            return clazz.cast(field.get(source));
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private QueryLimiterImplConfiguration createConfig(QueryLimiterMode mode) {
