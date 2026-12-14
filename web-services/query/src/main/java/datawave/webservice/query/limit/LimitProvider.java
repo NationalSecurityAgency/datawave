@@ -6,7 +6,7 @@ import java.util.Set;
 
 import com.google.common.base.Preconditions;
 
-public class LimitProvider {
+class LimitProvider {
 
     private final QueryLogicGroupLimitProvider queryLogicGroupLimitProvider;
     private final UserLimitProvider userLimitProvider;

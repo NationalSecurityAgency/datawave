@@ -22,7 +22,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 /**
  * This class is responsible for identifying and providing limits that should be enforced for systems.
  */
-public class SystemLimitProvider {
+class SystemLimitProvider {
 
     private static final Logger log = LoggerFactory.getLogger(SystemLimitProvider.class);
 

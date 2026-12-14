@@ -141,7 +141,7 @@ public class WiredQueryExecutorBeanTest {
             queryLimiterInstance.destroy(queryLimiter);
         }
     }
-    
+
     /**
      * Verify that {@link #ctx} was successfully created and contains relevant beans.
      */

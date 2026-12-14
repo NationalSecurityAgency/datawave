@@ -15,7 +15,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
  * Maintains a set of query logic group limit overrides, as well as a small internal cache to improve efficiency when fetching query logic groups that match
  * against a particular query logic.
  */
-public class GroupLimitCache {
+class GroupLimitCache {
 
     // The set of group limit overrides, sorted in best-match order.
     private SortedSet<QueryLogicGroupLimit> groupLimits;

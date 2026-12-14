@@ -1,6 +1,6 @@
 package datawave.webservice.query.limit;
 
-public class ConfigurationUpdateException extends QueryLimitException {
+class ConfigurationUpdateException extends QueryLimitException {
 
     public ConfigurationUpdateException() {
         super();

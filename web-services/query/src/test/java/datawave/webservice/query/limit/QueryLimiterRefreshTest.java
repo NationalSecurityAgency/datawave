@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Stream;
 
@@ -416,6 +417,28 @@ class QueryLimiterRefreshTest {
         assertThat(publisherClient(replacement)).isNull();
     }
 
+    @DisplayName("Shuts down the limit configuration publisher before replacing it when the namespace is unchanged")
+    @Test
+    void replacesPublisherWithSameNamespace() throws Exception {
+        start(QueryLimiterMode.ENFORCE, 1, 10);
+        ZkPojoPublisherImpl<QueryLimitConfiguration> publisher = publisher();
+        CloseableListener listener = listener();
+        assertThat(lockHeld(publisher)).isTrue();
+
+        // A refresh that changes the publisher configuration, but not its namespace, replaces the publisher. The new publisher can only acquire the namespace
+        // lock because the old publisher was shut down first.
+        writeConfiguration(QueryLimiterMode.ENFORCE, 1, 10, DEFAULT_PUBLISHER_NAMESPACE, "<property name='zkCacheInitializationTimeout' value='20'/>");
+        configuration.refreshInternal();
+
+        assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+        assertThat(publisher()).isNotNull().isNotSameAs(publisher);
+        assertThat(publisher().getConfiguration().getNamespace()).isEqualTo(DEFAULT_PUBLISHER_NAMESPACE);
+        assertThat(lockHeld(publisher())).isTrue();
+        assertThat(listener()).isNotNull().isNotSameAs(listener);
+        assertThat(listener.isClosed()).isTrue();
+        assertThat(publisherClient(publisher)).isNull();
+    }
+
     @DisplayName("Refresh does not reactivate limiter after limiter is closed")
     @Test
     void ignoresRefreshInitiationAndDoesNotReactivateAfterClose() throws Exception {
@@ -488,6 +511,14 @@ class QueryLimiterRefreshTest {
     }
 
     private void writeConfiguration(QueryLimiterMode mode, int userLimit, int systemLimit, String publisherNamespace) throws Exception {
+        writeConfiguration(mode, userLimit, systemLimit, publisherNamespace, "");
+    }
+
+    /**
+     * Write the limiter's Spring configuration, adding the given XML properties to the publisher configuration bean.
+     */
+    private void writeConfiguration(QueryLimiterMode mode, int userLimit, int systemLimit, String publisherNamespace, String publisherProperties)
+                    throws Exception {
         // @formatter:off
         String xml = "<beans xmlns='http://www.springframework.org/schema/beans' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' "
                         + "xsi:schemaLocation='http://www.springframework.org/schema/beans https://www.springframework.org/schema/beans/spring-beans.xsd'>"
@@ -507,6 +538,7 @@ class QueryLimiterRefreshTest {
                         + "<bean id='queryLimitConfigPublisherConfig' class='datawave.core.common.zookeeper.ZkPojoPublisherConfiguration'>"
                         + "<property name='zkClientBuilder' ref='builder'/>"
                         + "<property name='namespace' value='" + publisherNamespace + "'/>"
+                        + publisherProperties
                         + "</bean>"
                         + "</beans>";
         // @formatter:on
@@ -531,7 +563,8 @@ class QueryLimiterRefreshTest {
 
     @SuppressWarnings("unchecked")
     private ZkPojoPublisherImpl<QueryLimitConfiguration> publisher() {
-        return (ZkPojoPublisherImpl<QueryLimitConfiguration>) ReflectionTestUtils.getField(limiter, "limitConfigPublisher");
+        return (ZkPojoPublisherImpl<QueryLimitConfiguration>) ReflectionTestUtils.getField(ReflectionTestUtils.getField(limiter, "limitConfigPublisherManager"),
+                        "publisher");
     }
 
     /**
@@ -541,7 +574,14 @@ class QueryLimiterRefreshTest {
         return (CuratorFramework) ReflectionTestUtils.getField(publisher, "zkClient");
     }
 
+    /**
+     * Return whether the given publisher holds the Zookeeper lock on its namespace.
+     */
+    private boolean lockHeld(ZkPojoPublisherImpl<QueryLimitConfiguration> publisher) {
+        return ((AtomicBoolean) ReflectionTestUtils.getField(publisher, "lockHeld")).get();
+    }
+
     private CloseableListener listener() {
-        return (CloseableListener) ReflectionTestUtils.getField(limiter, "limitUpdateListener");
+        return (CloseableListener) ReflectionTestUtils.getField(ReflectionTestUtils.getField(limiter, "limitConfigPublisherManager"), "listener");
     }
 }

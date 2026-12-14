@@ -42,14 +42,15 @@ public class ZkPojoPublisherConfiguration {
     private TimeUnit zkCacheInitializationTimeoutUnit = TimeUnit.SECONDS;
 
     /**
-     * The interval at which the internal list set will be periodically be cleaned up of closed listeners.
+     * How long to wait for the namespace lock held by another publisher with the same server IP address to be released during setup. This should exceed the
+     * Zookeeper session timeout, so that a lock left behind by a publisher that stopped without closing its Zookeeper client expires within the wait.
      */
-    private long listenerCleanupInterval = 10L;
+    private long namespaceLockTimeout = 90L;
 
     /**
-     * The time unit for {@link #listenerCleanupInterval}.
+     * The time unit for {@link #namespaceLockTimeout}.
      */
-    private TimeUnit listenerCleanupIntervalUnit = TimeUnit.MINUTES;
+    private TimeUnit namespaceLockTimeoutUnit = TimeUnit.SECONDS;
 
     /**
      * Default constructor.
@@ -70,8 +71,8 @@ public class ZkPojoPublisherConfiguration {
         this.zkClientConnectTimeoutUnit = other.zkClientConnectTimeoutUnit;
         this.zkCacheInitializationTimeout = other.zkCacheInitializationTimeout;
         this.zkCacheInitializationTimeoutUnit = other.zkCacheInitializationTimeoutUnit;
-        this.listenerCleanupInterval = other.listenerCleanupInterval;
-        this.listenerCleanupIntervalUnit = other.listenerCleanupIntervalUnit;
+        this.namespaceLockTimeout = other.namespaceLockTimeout;
+        this.namespaceLockTimeoutUnit = other.namespaceLockTimeoutUnit;
     }
 
     public String getNamespace() {
@@ -130,20 +131,20 @@ public class ZkPojoPublisherConfiguration {
         this.zkCacheInitializationTimeoutUnit = zkCacheInitializationTimeoutUnit;
     }
 
-    public long getListenerCleanupInterval() {
-        return listenerCleanupInterval;
+    public long getNamespaceLockTimeout() {
+        return namespaceLockTimeout;
     }
 
-    public void setListenerCleanupInterval(long listenerCleanupInterval) {
-        this.listenerCleanupInterval = listenerCleanupInterval;
+    public void setNamespaceLockTimeout(long namespaceLockTimeout) {
+        this.namespaceLockTimeout = namespaceLockTimeout;
     }
 
-    public TimeUnit getListenerCleanupIntervalUnit() {
-        return listenerCleanupIntervalUnit;
+    public TimeUnit getNamespaceLockTimeoutUnit() {
+        return namespaceLockTimeoutUnit;
     }
 
-    public void setListenerCleanupIntervalUnit(TimeUnit listenerCleanupIntervalUnit) {
-        this.listenerCleanupIntervalUnit = listenerCleanupIntervalUnit;
+    public void setNamespaceLockTimeoutUnit(TimeUnit namespaceLockTimeoutUnit) {
+        this.namespaceLockTimeoutUnit = namespaceLockTimeoutUnit;
     }
 
     @Override
@@ -153,17 +154,16 @@ public class ZkPojoPublisherConfiguration {
         }
         ZkPojoPublisherConfiguration that = (ZkPojoPublisherConfiguration) o;
         return zkClientConnectTimeout == that.zkClientConnectTimeout && zkCacheInitializationTimeout == that.zkCacheInitializationTimeout
-                        && listenerCleanupInterval == that.listenerCleanupInterval && Objects.equals(namespace, that.namespace)
-                        && Objects.equals(zkClientBuilder, that.zkClientBuilder) && Objects.equals(hdfsConfigUrls, that.hdfsConfigUrls)
-                        && zkClientConnectTimeoutUnit == that.zkClientConnectTimeoutUnit
-                        && zkCacheInitializationTimeoutUnit == that.zkCacheInitializationTimeoutUnit
-                        && listenerCleanupIntervalUnit == that.listenerCleanupIntervalUnit;
+                        && Objects.equals(namespace, that.namespace) && Objects.equals(zkClientBuilder, that.zkClientBuilder)
+                        && Objects.equals(hdfsConfigUrls, that.hdfsConfigUrls) && zkClientConnectTimeoutUnit == that.zkClientConnectTimeoutUnit
+                        && zkCacheInitializationTimeoutUnit == that.zkCacheInitializationTimeoutUnit && namespaceLockTimeout == that.namespaceLockTimeout
+                        && namespaceLockTimeoutUnit == that.namespaceLockTimeoutUnit;
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(namespace, zkClientBuilder, hdfsConfigUrls, zkClientConnectTimeout, zkClientConnectTimeoutUnit, zkCacheInitializationTimeout,
-                        zkCacheInitializationTimeoutUnit, listenerCleanupInterval, listenerCleanupIntervalUnit);
+                        zkCacheInitializationTimeoutUnit, namespaceLockTimeout, namespaceLockTimeoutUnit);
     }
 
     @Override
@@ -172,7 +172,7 @@ public class ZkPojoPublisherConfiguration {
                         .add("zkClientBuilder=" + zkClientBuilder).add("hdfsConfigUrls='" + hdfsConfigUrls + "'")
                         .add("zkClientConnectTimeout=" + zkClientConnectTimeout).add("zkClientConnectTimeoutUnit=" + zkClientConnectTimeoutUnit)
                         .add("zkCacheInitializationTimeout=" + zkCacheInitializationTimeout)
-                        .add("zkCacheInitializationTimeoutUnit=" + zkCacheInitializationTimeoutUnit).add("listenerCleanupInterval=" + listenerCleanupInterval)
-                        .add("listenerCleanupIntervalUnit=" + listenerCleanupIntervalUnit).toString();
+                        .add("zkCacheInitializationTimeoutUnit=" + zkCacheInitializationTimeoutUnit).add("namespaceLockTimeout=" + namespaceLockTimeout)
+                        .add("namespaceLockTimeoutUnit=" + namespaceLockTimeoutUnit).toString();
     }
 }

@@ -20,7 +20,7 @@ import com.google.common.base.Preconditions;
 /**
  * This class provides methods for leveraging Zookeeper to track queries and their active status.
  */
-public class ActiveQueryTracker {
+class ActiveQueryTracker {
 
     private static final Logger log = LoggerFactory.getLogger(ActiveQueryTracker.class);
 

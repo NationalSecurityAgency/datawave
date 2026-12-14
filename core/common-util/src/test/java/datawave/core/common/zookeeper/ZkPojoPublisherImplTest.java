@@ -1,13 +1,13 @@
 package datawave.core.common.zookeeper;
 
-import static datawave.core.common.zookeeper.ZkPojoPublisherImpl.Status.LISTENER_ERROR;
-import static datawave.core.common.zookeeper.ZkPojoPublisherImpl.Status.LOAD_ERROR;
-import static datawave.core.common.zookeeper.ZkPojoPublisherImpl.Status.SUCCESS;
-import static datawave.core.common.zookeeper.ZkPojoPublisherImpl.Trigger.PATH_NODE_CREATED;
-import static datawave.core.common.zookeeper.ZkPojoPublisherImpl.Trigger.PATH_NODE_MODIFIED;
-import static datawave.core.common.zookeeper.ZkPojoPublisherImpl.Trigger.TRIGGER_NODE_CREATED;
-import static datawave.core.common.zookeeper.ZkPojoPublisherImpl.Trigger.TRIGGER_NODE_DELETED;
-import static datawave.core.common.zookeeper.ZkPojoPublisherImpl.Trigger.TRIGGER_NODE_MODIFIED;
+import static datawave.core.common.zookeeper.PublishCause.PATH_NODE_CREATED;
+import static datawave.core.common.zookeeper.PublishCause.PATH_NODE_MODIFIED;
+import static datawave.core.common.zookeeper.PublishCause.TRIGGER_NODE_CREATED;
+import static datawave.core.common.zookeeper.PublishCause.TRIGGER_NODE_DELETED;
+import static datawave.core.common.zookeeper.PublishCause.TRIGGER_NODE_MODIFIED;
+import static datawave.core.common.zookeeper.PublishStatus.LISTENER_ERROR;
+import static datawave.core.common.zookeeper.PublishStatus.LOAD_ERROR;
+import static datawave.core.common.zookeeper.PublishStatus.SUCCESS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -21,52 +21,50 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
-import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
 import java.net.ServerSocket;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
-import org.apache.commons.io.FileUtils;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.framework.imps.CuratorFrameworkState;
 import org.apache.curator.retry.RetryNTimes;
 import org.apache.curator.test.TestingServer;
-import org.apache.hadoop.conf.Configuration;
-import org.apache.hadoop.hdfs.MiniDFSCluster;
 import org.apache.zookeeper.CreateMode;
+import org.apache.zookeeper.Watcher;
+import org.apache.zookeeper.ZooDefs;
+import org.apache.zookeeper.ZooKeeper;
 import org.apache.zookeeper.data.Stat;
 import org.awaitility.Awaitility;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.sun.net.httpserver.HttpServer;
 
 public class ZkPojoPublisherImplTest {
 
@@ -76,7 +74,6 @@ public class ZkPojoPublisherImplTest {
 
     private static String validJsonFile;
     private static String validXmlFile;
-    private static String validYamlFile;
     private static String nonPojoFile;
     private static String unsupportedFormatFile;
 
@@ -84,24 +81,24 @@ public class ZkPojoPublisherImplTest {
     private final List<TestPojo> pojos = new ArrayList<>();
     private TestingServer server;
     private CuratorFramework client;
-    private HttpServer httpServer;
 
     private static String latestAttemptNode;
+    private static String lockNode;
 
     private Instant testStartTime;
-    private ZkPojoPublisherImpl.Status expectedStatus;
-    private ZkPojoPublisherImpl.Trigger expectedTrigger;
+    private PublishStatus expectedStatus;
+    private PublishCause expectedPublishCause;
     private final List<ErrorAssertion> errorAssertions = new ArrayList<>();
 
     @BeforeAll
     static void beforeAll() throws Exception {
         String serverIpAddress = InetAddress.getLocalHost().getHostAddress();
         latestAttemptNode = "/attempts/" + serverIpAddress + "/latest";
+        lockNode = "/attempts/" + serverIpAddress + "/lock";
         ClassLoader classLoader = ZkPojoPublisherImplTest.class.getClassLoader();
 
         validJsonFile = getAbsolutePath(classLoader, "zkPojoPublisher/valid.json");
         validXmlFile = getAbsolutePath(classLoader, "zkPojoPublisher/valid.xml");
-        validYamlFile = getAbsolutePath(classLoader, "zkPojoPublisher/valid.yaml");
         nonPojoFile = getAbsolutePath(classLoader, "zkPojoPublisher/non_test_pojo.json");
         unsupportedFormatFile = getAbsolutePath(classLoader, "zkPojoPublisher/unsupported_format.toml");
     }
@@ -147,7 +144,7 @@ public class ZkPojoPublisherImplTest {
     @AfterEach
     void tearDown() throws IOException {
         expectedStatus = null;
-        expectedTrigger = null;
+        expectedPublishCause = null;
         errorAssertions.clear();
         if (publisher != null) {
             publisher.shutdown();
@@ -157,10 +154,6 @@ public class ZkPojoPublisherImplTest {
         }
         if (server != null) {
             server.close();
-        }
-        if (httpServer != null) {
-            httpServer.stop(0);
-            httpServer = null;
         }
     }
 
@@ -277,32 +270,62 @@ public class ZkPojoPublisherImplTest {
                                 .hasMessage("Zookeeper cache initialization timeout unit cannot be null");
             }
 
-            @DisplayName("the listener cleanup interval is not greater than 0")
+            @DisplayName("the namespace lock timeout is not greater than 0")
             @Test
-            void invalidListenerCleanupInterval() {
+            void invalidNamespaceLockTimeout() {
                 ZkPojoPublisherConfiguration config = new ZkPojoPublisherConfiguration();
                 config.setNamespace(NAMESPACE);
                 config.setZkClientBuilder(new ZkClientBuilder().setNamespace("OTHER").setConnectString(server.getConnectString()));
-                config.setListenerCleanupInterval(0);
+                config.setNamespaceLockTimeout(0);
 
                 ZkPojoPublisherImpl<TestPojo> publisher = new ZkPojoPublisherImpl<>(TestPojo.class);
                 publisher.setConfiguration(config);
                 assertThatThrownBy(publisher::setup).hasMessage("Failed to set up publisher").getCause().isInstanceOf(IllegalArgumentException.class)
-                                .hasMessage("Listener cleanup interval must be greater than 0");
+                                .hasMessage("Namespace lock timeout must be greater than 0");
             }
 
-            @DisplayName("the listener cleanup interval unit is null")
+            @DisplayName("the namespace lock timeout unit is null")
             @Test
-            void nullListenerCleanupIntervalUnit() {
+            void nullNamespaceLockTimeoutUnit() {
                 ZkPojoPublisherConfiguration config = new ZkPojoPublisherConfiguration();
                 config.setNamespace(NAMESPACE);
                 config.setZkClientBuilder(new ZkClientBuilder().setNamespace("OTHER").setConnectString(server.getConnectString()));
-                config.setListenerCleanupIntervalUnit(null);
+                config.setNamespaceLockTimeoutUnit(null);
 
                 ZkPojoPublisherImpl<TestPojo> publisher = new ZkPojoPublisherImpl<>(TestPojo.class);
                 publisher.setConfiguration(config);
                 assertThatThrownBy(publisher::setup).hasMessage("Failed to set up publisher").getCause().isInstanceOf(NullPointerException.class)
-                                .hasMessage("Listener cleanup interval unit cannot be null");
+                                .hasMessage("Namespace lock timeout unit cannot be null");
+            }
+
+            @DisplayName("the namespace lock timeout is equal to the Zookeeper session timeout")
+            @Test
+            void namespaceLockTimeoutEqualToSessionTimeout() {
+                ZkPojoPublisherConfiguration config = new ZkPojoPublisherConfiguration();
+                config.setNamespace(NAMESPACE);
+                config.setZkClientBuilder(new ZkClientBuilder().setNamespace("OTHER").setConnectString(server.getConnectString()).setSessionTimeoutMs(30000));
+                config.setNamespaceLockTimeout(30);
+                config.setNamespaceLockTimeoutUnit(TimeUnit.SECONDS);
+
+                ZkPojoPublisherImpl<TestPojo> publisher = new ZkPojoPublisherImpl<>(TestPojo.class);
+                publisher.setConfiguration(config);
+                assertThatThrownBy(publisher::setup).hasMessage("Failed to set up publisher").getCause().isInstanceOf(IllegalArgumentException.class)
+                                .hasMessage("Namespace lock timeout must be greater than the Zookeeper session timeout of 30000 ms");
+            }
+
+            @DisplayName("the namespace lock timeout is less than the Zookeeper session timeout")
+            @Test
+            void namespaceLockTimeoutLessThanSessionTimeout() {
+                ZkPojoPublisherConfiguration config = new ZkPojoPublisherConfiguration();
+                config.setNamespace(NAMESPACE);
+                config.setZkClientBuilder(new ZkClientBuilder().setNamespace("OTHER").setConnectString(server.getConnectString()));
+                config.setNamespaceLockTimeout(59);
+                config.setNamespaceLockTimeoutUnit(TimeUnit.SECONDS);
+
+                ZkPojoPublisherImpl<TestPojo> publisher = new ZkPojoPublisherImpl<>(TestPojo.class);
+                publisher.setConfiguration(config);
+                assertThatThrownBy(publisher::setup).hasMessage("Failed to set up publisher").getCause().isInstanceOf(IllegalArgumentException.class)
+                                .hasMessage("Namespace lock timeout must be greater than the Zookeeper session timeout of 60000 ms");
             }
 
             @DisplayName("the Hadoop configuration URLs are malformed")
@@ -337,8 +360,8 @@ public class ZkPojoPublisherImplTest {
 
             @DisplayName("the Zookeeper caches do not initialize within the timeout")
             @Test
-            void cacheInitializationTimeout() {
-                // Use a client builder that stops the Zookeeper server after the publisher's client connects, preventing the caches from initializing.
+            void cacheInitializationTimeout() throws Exception {
+                // Use a client builder that captures the publisher's client, so that we can verify it is closed.
                 AtomicReference<CuratorFramework> publisherClient = new AtomicReference<>();
                 ZkClientBuilder clientBuilder = new ZkClientBuilder() {
                     @Override
@@ -350,33 +373,27 @@ public class ZkPojoPublisherImplTest {
                     public CuratorFramework buildAndStart(int maxWaitTime, TimeUnit timeUnit) throws Exception {
                         CuratorFramework client = super.buildAndStart(maxWaitTime, timeUnit);
                         publisherClient.set(client);
-                        server.stop();
                         return client;
                     }
                 };
-                // Use a short connection timeout and no retries. Otherwise, starting and closing the caches will block for minutes while Curator retries the
-                // lost connection.
-                // @formatter:off
-                clientBuilder.setNamespace(NAMESPACE)
-                                .setConnectString(server.getConnectString())
-                                .setConnectionTimeoutMs(1000)
-                                .setRetryPolicyBuilder(new RetryNTimesBuilder().setMaxRetries(0).setSleepBetweenRetriesMs(100));
-                // @formatter:on
+                clientBuilder.setNamespace(NAMESPACE).setConnectString(server.getConnectString());
 
+                // Use a timeout too short for the caches to receive their initial data from Zookeeper.
                 ZkPojoPublisherConfiguration config = new ZkPojoPublisherConfiguration();
                 config.setNamespace(NAMESPACE);
                 config.setZkClientBuilder(clientBuilder);
                 config.setZkCacheInitializationTimeout(1L);
-                config.setZkCacheInitializationTimeoutUnit(TimeUnit.SECONDS);
+                config.setZkCacheInitializationTimeoutUnit(TimeUnit.NANOSECONDS);
 
                 ZkPojoPublisherImpl<TestPojo> publisher = new ZkPojoPublisherImpl<>(TestPojo.class);
                 publisher.setConfiguration(config);
                 assertThatThrownBy(publisher::setup).hasMessage("Failed to set up publisher").getCause().isInstanceOf(IllegalStateException.class)
-                                .hasMessage("Failed to initialize path and trigger caches within 1 SECONDS");
+                                .hasMessage("Failed to initialize path and trigger caches within 1 NANOSECONDS");
 
-                // Verify that the publisher's Zookeeper client was closed rather than leaked.
+                // Verify that the publisher's Zookeeper client was closed rather than leaked, releasing the namespace lock.
                 assertThat(publisherClient.get()).isNotNull();
                 assertEquals(CuratorFrameworkState.STOPPED, publisherClient.get().getState());
+                assertNodeDoesNotExist(lockNode);
             }
         }
 
@@ -506,6 +523,179 @@ public class ZkPojoPublisherImplTest {
         }
     }
 
+    @DisplayName("The namespace lock")
+    @Nested
+    class NamespaceLockTests {
+
+        @DisplayName("is held by the publisher's session after setup()")
+        @Test
+        void acquiredOnSetup() throws Exception {
+            createPublisher();
+
+            assertTrue(publisher.isLockHeld());
+            assertLockOwnedBy(getZkClient(publisher));
+        }
+
+        @DisplayName("is released by shutdown()")
+        @Test
+        void releasedOnShutdown() throws Exception {
+            createPublisher();
+
+            publisher.shutdown();
+
+            assertFalse(publisher.isLockHeld());
+            assertNodeDoesNotExist(lockNode);
+        }
+
+        @DisplayName("causes setup() to fail if held by another publisher with the same namespace when the timeout is exceeded")
+        @Test
+        void setupFailsWhenHeldByOtherPublisher() throws Exception {
+            createPublisher();
+
+            ZkPojoPublisherImpl<TestPojo> other = newPublisher(NAMESPACE, 500, TimeUnit.MILLISECONDS);
+            assertThatThrownBy(other::setup).hasMessage("Failed to set up publisher").getCause().isInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining("Namespace " + NAMESPACE + " is in use by another publisher for this server");
+
+            // Verify the first publisher still holds the lock.
+            assertTrue(publisher.isLockHeld());
+            assertLockOwnedBy(getZkClient(publisher));
+        }
+
+        @DisplayName("causes setup() to wait until the lock is released by another session")
+        @Test
+        void setupWaitsForRelease() throws Exception {
+            // Hold the lock in another session, e.g. one left behind by a publisher that stopped without closing its client.
+            CuratorFramework holder = newClient();
+            try {
+                holder.create().creatingParentContainersIfNeeded().withMode(CreateMode.EPHEMERAL).forPath(lockNode);
+
+                CompletableFuture<Void> setup = CompletableFuture.runAsync(this::createPublisherWithLongTimeout);
+                Thread.sleep(500);
+                assertFalse(setup.isDone());
+
+                // Ending the holder's session deletes the lock node, allowing setup to proceed.
+                holder.close();
+                setup.get(10, TimeUnit.SECONDS);
+            } finally {
+                holder.close();
+            }
+
+            assertTrue(publisher.isLockHeld());
+            assertLockOwnedBy(getZkClient(publisher));
+        }
+
+        private void createPublisherWithLongTimeout() {
+            createPublisher(config -> {
+                config.getZkClientBuilder().setSessionTimeoutMs(5000);
+                config.setNamespaceLockTimeout(10);
+            });
+        }
+
+        @DisplayName("does not block publishers with a different namespace")
+        @Test
+        void differentNamespaceNotBlocked() throws Exception {
+            createPublisher();
+
+            ZkPojoPublisherImpl<TestPojo> other = newPublisher(NAMESPACE + "Other", 500, TimeUnit.MILLISECONDS);
+            try {
+                assertThatCode(other::setup).doesNotThrowAnyException();
+                assertTrue(other.isLockHeld());
+                assertTrue(publisher.isLockHeld());
+            } finally {
+                other.shutdown();
+            }
+        }
+
+        @DisplayName("is re-acquired after the publisher's session expires")
+        @Test
+        void reacquiredAfterSessionExpires() throws Exception {
+            createPublisher();
+            CuratorFramework publisherClient = getZkClient(publisher);
+            ZooKeeper publisherZk = publisherClient.getZookeeperClient().getZooKeeper();
+            long originalSessionId = publisherZk.getSessionId();
+
+            // Expire the publisher's session on the server by connecting another handle for the same session, and closing it.
+            CountDownLatch connected = new CountDownLatch(1);
+            ZooKeeper sessionKiller = new ZooKeeper(server.getConnectString(), 10000, event -> {
+                if (event.getState() == Watcher.Event.KeeperState.SyncConnected) {
+                    connected.countDown();
+                }
+            }, originalSessionId, publisherZk.getSessionPasswd());
+            assertTrue(connected.await(10, TimeUnit.SECONDS));
+            sessionKiller.close();
+
+            // Wait for the publisher to reconnect with a new session and re-acquire the lock.
+            Awaitility.await().atMost(10, TimeUnit.SECONDS).until(() -> {
+                Stat stat = client.checkExists().forPath(lockNode);
+                return publisher.isLockHeld() && stat != null && stat.getEphemeralOwner() != originalSessionId;
+            });
+            assertLockOwnedBy(publisherClient);
+
+            // Verify reloads still work.
+            createOrUpdateNode("/path", validJsonFile);
+            waitForConfigurationToBeSupplied();
+        }
+
+        @DisplayName("causes reloads to be skipped while held by another session, and is re-acquired by a reload once released")
+        @Test
+        void reloadsSkippedWhileHeldByOtherSession() throws Exception {
+            createPublisher();
+            createOrUpdateNode("/path", validJsonFile);
+            waitForConfigurationToBeSupplied();
+            client.delete().forPath(latestAttemptNode);
+            pojos.clear();
+
+            // Simulate another session taking the lock after the publisher's session was lost.
+            client.delete().forPath(lockNode);
+            client.create().withMode(CreateMode.EPHEMERAL).forPath(lockNode);
+            getLockHeld(publisher).set(false);
+
+            publisher.reloadAndPublish(TRIGGER_NODE_MODIFIED);
+
+            assertThat(pojos).isEmpty();
+            assertNodeDoesNotExist(latestAttemptNode);
+            assertFalse(publisher.isLockHeld());
+
+            // Release the other session's lock, and verify the next reload re-acquires it.
+            client.delete().forPath(lockNode);
+
+            publisher.reloadAndPublish(TRIGGER_NODE_MODIFIED);
+
+            assertThat(pojos).hasSize(1);
+            assertTrue(publisher.isLockHeld());
+            assertLockOwnedBy(getZkClient(publisher));
+            expectCause(TRIGGER_NODE_MODIFIED);
+            expectStatus(SUCCESS);
+            assertLatestAttempt();
+        }
+
+        private ZkPojoPublisherImpl<TestPojo> newPublisher(String namespace, long lockTimeout, TimeUnit lockTimeoutUnit) {
+            ZkPojoPublisherConfiguration config = new ZkPojoPublisherConfiguration();
+            config.setNamespace(namespace);
+            // Use a session timeout shorter than the lock timeout, as required by the publisher.
+            config.setZkClientBuilder(new ZkClientBuilder().setConnectString(server.getConnectString()).setSessionTimeoutMs(100));
+            config.setNamespaceLockTimeout(lockTimeout);
+            config.setNamespaceLockTimeoutUnit(lockTimeoutUnit);
+            ZkPojoPublisherImpl<TestPojo> newPublisher = new ZkPojoPublisherImpl<>(TestPojo.class);
+            newPublisher.setConfiguration(config);
+            return newPublisher;
+        }
+
+        private CuratorFramework newClient() throws InterruptedException {
+            CuratorFramework newClient = CuratorFrameworkFactory.builder().namespace(NAMESPACE).connectString(server.getConnectString())
+                            .retryPolicy(new RetryNTimes(10, 1000)).build();
+            newClient.start();
+            newClient.blockUntilConnected(10, TimeUnit.SECONDS);
+            return newClient;
+        }
+
+        private void assertLockOwnedBy(CuratorFramework owner) throws Exception {
+            Stat stat = client.checkExists().forPath(lockNode);
+            assertThat(stat).isNotNull();
+            assertEquals(owner.getZookeeperClient().getZooKeeper().getSessionId(), stat.getEphemeralOwner());
+        }
+    }
+
     @DisplayName("Method shutdown()")
     @Nested
     class ShutdownTests {
@@ -588,10 +778,6 @@ public class ZkPojoPublisherImplTest {
         }
     }
 
-    static Stream<Arguments> validFiles() {
-        return Stream.of(Arguments.of(validJsonFile, "JSON"), Arguments.of(validXmlFile, "XML"), Arguments.of(validYamlFile, "YAML"));
-    }
-
     @DisplayName("A pojo update")
     @Nested
     class PublishTests {
@@ -599,69 +785,6 @@ public class ZkPojoPublisherImplTest {
         @DisplayName("is published when")
         @Nested
         class HappyPaths {
-
-            @DisplayName("loaded from a valid")
-            @ParameterizedTest(name = "{1} file")
-            @MethodSource("datawave.core.common.zookeeper.ZkPojoPublisherImplTest#validFiles")
-            void validFileFormats(String filepath, String format) throws Exception {
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", filepath);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher();
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Wait for the pojo to be loaded.
-                waitForConfigurationToBeSupplied();
-
-                // Verify that a single pojo was supplied to the listener.
-                assertEquals(1, pojos.size());
-
-                // Wait for the attempt time node to be created. This is the last attempt node that is created/updated after a reload and is our indicator that
-                // we can
-                // verify the attempt nodes.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(SUCCESS);
-
-                assertLatestAttempt();
-            }
-
-            @DisplayName("the file has the prefix file://")
-            @Test
-            void fileHasFilePrefix() throws Exception {
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", "file://" + validJsonFile);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher();
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Wait for the pojo to be loaded.
-                waitForConfigurationToBeSupplied();
-
-                // Verify that a single pojo was supplied to the listener.
-                assertEquals(1, pojos.size());
-
-                // Wait for the attempt time node to be created. This is the last attempt node that is created/updated after a reload and is our indicator that
-                // we can
-                // verify the attempt nodes.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(SUCCESS);
-
-                assertLatestAttempt();
-            }
 
             @DisplayName("the filepath has leading and trailing whitespace")
             @Test
@@ -681,101 +804,6 @@ public class ZkPojoPublisherImplTest {
 
                 // Verify that a single pojo was supplied to the listener.
                 assertEquals(1, pojos.size());
-
-                // Wait for the attempt time node to be created. This is updated after all listeners have been supplied the pojo.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(SUCCESS);
-
-                assertLatestAttempt();
-            }
-
-            @DisplayName("the file has the uppercase prefix FILE://")
-            @Test
-            void fileHasUppercaseFilePrefix() throws Exception {
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", "FILE://" + validJsonFile);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher();
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Wait for the pojo to be loaded.
-                waitForConfigurationToBeSupplied();
-
-                // Verify that a single pojo was supplied to the listener.
-                assertEquals(1, pojos.size());
-
-                // Wait for the attempt time node to be created. This is updated after all listeners have been supplied the pojo.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(SUCCESS);
-
-                assertLatestAttempt();
-            }
-
-            @DisplayName("the file is loaded from a URL with the uppercase prefix HTTP://")
-            @Test
-            void fileFromUppercaseUrl() throws Exception {
-                // Serve the valid JSON file over HTTP, and use an uppercase scheme.
-                String url = startHttpServer().replaceFirst("^http://", "HTTP://") + "/valid.json";
-
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", url);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher();
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Wait for the pojo to be loaded.
-                waitForConfigurationToBeSupplied();
-
-                // Verify that a single pojo was supplied to the listener.
-                assertEquals(1, pojos.size());
-
-                // Wait for the attempt time node to be created. This is updated after all listeners have been supplied the pojo.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(SUCCESS);
-
-                assertLatestAttempt();
-            }
-
-            @DisplayName("the file is loaded from a URL")
-            @Test
-            void fileFromUrl() throws Exception {
-                // Serve the valid JSON file over HTTP.
-                String url = startHttpServer() + "/valid.json";
-
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", url);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher();
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Wait for the pojo to be loaded.
-                waitForConfigurationToBeSupplied();
-
-                // Verify that a single pojo was supplied to the listener with the contents of the served file.
-                assertEquals(1, pojos.size());
-                assertEquals("Test", pojos.get(0).getName());
-                assertEquals(10, pojos.get(0).getNum());
 
                 // Wait for the attempt time node to be created. This is updated after all listeners have been supplied the pojo.
                 waitForLatestAttemptNodeToBeCreated();
@@ -1125,39 +1153,6 @@ public class ZkPojoPublisherImplTest {
                     assertLatestAttempt();
                 }
 
-                @DisplayName("has a URL that points to a file that does not exist")
-                @Test
-                void testNonExistentUrl() throws Exception {
-                    // Start an HTTP server that will respond with 404 for the requested file.
-                    String url = startHttpServer() + "/i/do/not/exist.json";
-
-                    // Set up the /path node beforehand.
-                    createOrUpdateNode("/path", url);
-                    createOrUpdateNode("/trigger", "changeme");
-
-                    // Create the publisher and start listening for trigger events.
-                    createPublisher();
-
-                    // Trigger a reload.
-                    createOrUpdateNode("/trigger", "");
-
-                    // Verify a pojo is never supplied to the listener.
-                    waitToCheckConfigurationIsNotSupplied();
-
-                    // Wait for the attempt time node to be created.
-                    waitForLatestAttemptNodeToBeCreated();
-
-                    // Verify that a pojo was not supplied to the listener.
-                    assertTrue(pojos.isEmpty());
-
-                    // Verify the latest attempt node was updated correctly.
-                    expectCause(TRIGGER_NODE_MODIFIED);
-                    expectStatus(LOAD_ERROR);
-                    expectError("File not found: " + url, "java.io.FileNotFoundException: " + url);
-
-                    assertLatestAttempt();
-                }
-
                 @DisplayName("has a filepath that points to a file that does not exist")
                 @Test
                 void testNonExistentFile() throws Exception {
@@ -1267,8 +1262,7 @@ public class ZkPojoPublisherImplTest {
                     createOrUpdateNode("/path", validJsonFile);
                     createOrUpdateNode("/trigger", "changeme");
 
-                    // Create the publisher and start listening for trigger events. The default cleanup interval is long enough that the closed listener will
-                    // not be removed during the test, ensuring we verify that the closed listener itself ignores the update.
+                    // Create the publisher and start listening for trigger events.
                     createPublisher();
 
                     // Create and close a listener.
@@ -1286,8 +1280,8 @@ public class ZkPojoPublisherImplTest {
                     // Wait for the attempt time node to be created. This is updated after all listeners have been supplied the pojo.
                     waitForLatestAttemptNodeToBeCreated();
 
-                    // Verify that the closed listener is still registered, but was not supplied the pojo.
-                    assertThat(publisher.getListeners()).contains(closedListener);
+                    // Verify that the closed listener was removed and was not supplied the pojo.
+                    assertThat(publisher.getListeners()).doesNotContain(closedListener);
                     assertThat(closedListenerPojos).isEmpty();
 
                     // Verify the latest attempt node was updated correctly.
@@ -1296,234 +1290,6 @@ public class ZkPojoPublisherImplTest {
 
                     assertLatestAttempt();
                 }
-
-                @DisplayName("has been removed")
-                @Test
-                void removedListener() throws Exception {
-                    // Set up the /path node beforehand.
-                    createOrUpdateNode("/path", validJsonFile);
-                    createOrUpdateNode("/trigger", "changeme");
-
-                    // Create the publisher and start listening for trigger events.
-                    createPublisher();
-
-                    // Create a listener and remove it from the publisher.
-                    List<TestPojo> removedListenerPojos = new CopyOnWriteArrayList<>();
-                    CloseableListener removedListener = publisher.createListener(removedListenerPojos::add);
-                    publisher.removeListener(removedListener);
-
-                    // Trigger a reload.
-                    createOrUpdateNode("/trigger", "");
-
-                    // Wait for the pojo to be supplied to the open listener registered by createPublisher().
-                    waitForConfigurationToBeSupplied();
-                    assertEquals(1, pojos.size());
-
-                    // Wait for the attempt time node to be created. This is updated after all listeners have been supplied the pojo.
-                    waitForLatestAttemptNodeToBeCreated();
-
-                    // Verify that the removed listener was not supplied the pojo.
-                    assertThat(removedListenerPojos).isEmpty();
-
-                    // Verify the latest attempt node was updated correctly.
-                    expectCause(TRIGGER_NODE_MODIFIED);
-                    expectStatus(SUCCESS);
-
-                    assertLatestAttempt();
-                }
-            }
-        }
-
-        @DisplayName("loaded from HDFS")
-        @Nested
-        @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-        class HdfsTests {
-
-            private static final String HDFS_VALID_JSON_FILE = "/zkPojoPublisher/valid.json";
-
-            private java.nio.file.Path tempDir;
-            private MiniDFSCluster hdfsCluster;
-            private String hdfsUri;
-            private String hdfsConfigUrl;
-
-            @BeforeAll
-            void startHdfs() throws Exception {
-                tempDir = Files.createTempDirectory("ZkPojoPublisherImplTest-hdfs");
-                Configuration conf = new Configuration();
-                conf.set(MiniDFSCluster.HDFS_MINIDFS_BASEDIR, tempDir.resolve("hdfs").toString());
-                hdfsCluster = new MiniDFSCluster.Builder(conf).numDataNodes(1).build();
-                hdfsCluster.waitActive();
-                hdfsUri = hdfsCluster.getURI().toString();
-
-                // Copy the valid JSON file into HDFS.
-                hdfsCluster.getFileSystem().copyFromLocalFile(new org.apache.hadoop.fs.Path(validJsonFile),
-                                new org.apache.hadoop.fs.Path(HDFS_VALID_JSON_FILE));
-
-                // Write the cluster's configuration to a file that the publisher can load via hdfsConfigUrls.
-                java.nio.file.Path configFile = tempDir.resolve("hdfs-site.xml");
-                try (OutputStream out = Files.newOutputStream(configFile)) {
-                    hdfsCluster.getConfiguration(0).writeXml(out);
-                }
-                hdfsConfigUrl = configFile.toUri().toURL().toString();
-            }
-
-            @AfterAll
-            void stopHdfs() throws IOException {
-                if (hdfsCluster != null) {
-                    hdfsCluster.shutdown();
-                }
-                if (tempDir != null) {
-                    FileUtils.deleteDirectory(tempDir.toFile());
-                }
-            }
-
-            @DisplayName("is published when the file exists")
-            @Test
-            void existingFile() throws Exception {
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", hdfsUri + HDFS_VALID_JSON_FILE);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher(config -> config.setHdfsConfigUrls(hdfsConfigUrl));
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Wait for the pojo to be loaded.
-                waitForConfigurationToBeSupplied();
-
-                // Verify that a single pojo was supplied to the listener with the contents of the file.
-                assertEquals(1, pojos.size());
-                assertEquals("Test", pojos.get(0).getName());
-                assertEquals(10, pojos.get(0).getNum());
-
-                // Wait for the attempt time node to be created. This is updated after all listeners have been supplied the pojo.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(SUCCESS);
-
-                assertLatestAttempt();
-            }
-
-            @DisplayName("is published when the file has the uppercase prefix HDFS://")
-            @Test
-            void uppercaseScheme() throws Exception {
-                // Set up the /path node beforehand with an uppercase scheme.
-                createOrUpdateNode("/path", hdfsUri.replaceFirst("^hdfs://", "HDFS://") + HDFS_VALID_JSON_FILE);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher(config -> config.setHdfsConfigUrls(hdfsConfigUrl));
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Wait for the pojo to be loaded.
-                waitForConfigurationToBeSupplied();
-
-                // Verify that a single pojo was supplied to the listener.
-                assertEquals(1, pojos.size());
-
-                // Wait for the attempt time node to be created. This is updated after all listeners have been supplied the pojo.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(SUCCESS);
-
-                assertLatestAttempt();
-            }
-
-            @DisplayName("is not published when the Hadoop configuration URLs are not configured")
-            @Test
-            void noHdfsConfigUrls() throws Exception {
-                String path = hdfsUri + HDFS_VALID_JSON_FILE;
-
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", path);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher without any Hadoop configuration URLs.
-                createPublisher();
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Verify a pojo is never supplied to the listener.
-                waitToCheckConfigurationIsNotSupplied();
-
-                // Wait for the attempt time node to be created.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(LOAD_ERROR);
-                expectError("Failed to read contents from file " + path + ": HDFS file paths require hdfsConfigUrls to be configured",
-                                "java.io.IOException: HDFS file paths require hdfsConfigUrls to be configured");
-
-                assertLatestAttempt();
-            }
-
-            @DisplayName("is not published when the file does not exist")
-            @Test
-            void nonExistentFile() throws Exception {
-                String path = hdfsUri + "/i/do/not/exist.json";
-
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", path);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher(config -> config.setHdfsConfigUrls(hdfsConfigUrl));
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Verify a pojo is never supplied to the listener.
-                waitToCheckConfigurationIsNotSupplied();
-
-                // Wait for the attempt time node to be created.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(LOAD_ERROR);
-                expectError("File not found: " + path, "java.io.FileNotFoundException: File does not exist: /i/do/not/exist.json");
-
-                assertLatestAttempt();
-            }
-
-            @DisplayName("is not published when the file's host is not the configured file system's host")
-            @Test
-            void hostFromUriIsUsed() throws Exception {
-                // The file exists on the configured file system, but the URI names a different host. The host must not be dropped from the URI.
-                String path = "hdfs://no-such-host.invalid:8020" + HDFS_VALID_JSON_FILE;
-
-                // Set up the /path node beforehand.
-                createOrUpdateNode("/path", path);
-                createOrUpdateNode("/trigger", "changeme");
-
-                // Create the publisher and start listening for trigger events.
-                createPublisher(config -> config.setHdfsConfigUrls(hdfsConfigUrl));
-
-                // Trigger a reload.
-                createOrUpdateNode("/trigger", "");
-
-                // Verify a pojo is never supplied to the listener.
-                waitToCheckConfigurationIsNotSupplied();
-
-                // Wait for the attempt time node to be created.
-                waitForLatestAttemptNodeToBeCreated();
-
-                // Verify the latest attempt node was updated correctly.
-                expectCause(TRIGGER_NODE_MODIFIED);
-                expectStatus(LOAD_ERROR);
-                expectError("Failed to read contents from file " + path, "no-such-host.invalid");
-
-                assertLatestAttempt();
             }
         }
 
@@ -1575,8 +1341,8 @@ public class ZkPojoPublisherImplTest {
             createOrUpdateNode("/path", validJsonFile);
             createOrUpdateNode("/trigger", "changeme");
 
-            // Create /attempts as an ephemeral node. Ephemeral nodes cannot have children, so the publisher will fail to create the latest attempt node.
-            client.create().withMode(CreateMode.EPHEMERAL).forPath("/attempts");
+            // Create the latest attempt node as read-only, so the publisher will fail to update it.
+            client.create().creatingParentsIfNeeded().withACL(ZooDefs.Ids.READ_ACL_UNSAFE).forPath(latestAttemptNode);
 
             // Create the publisher and start listening for trigger events.
             createPublisher();
@@ -1591,11 +1357,12 @@ public class ZkPojoPublisherImplTest {
             waitForConfigurationToBeSupplied();
             assertEquals(1, pojos.size());
 
-            // Verify the latest attempt node is never created.
-            Awaitility.await().during(1, TimeUnit.SECONDS).atMost(2, TimeUnit.SECONDS).until(() -> client.checkExists().forPath(latestAttemptNode) == null);
+            // Verify the latest attempt node is never updated.
+            Awaitility.await().during(1, TimeUnit.SECONDS).atMost(2, TimeUnit.SECONDS)
+                            .until(() -> client.checkExists().forPath(latestAttemptNode).getVersion() == 0);
 
-            // Remove the ephemeral node so that the next attempt can be recorded, and trigger another reload.
-            client.delete().forPath("/attempts");
+            // Remove the read-only node so that the next attempt can be recorded, and trigger another reload.
+            client.delete().forPath(latestAttemptNode);
             createOrUpdateNode("/trigger", "again");
 
             // Verify the publisher handled the new trigger after the previous reload failed.
@@ -1658,92 +1425,37 @@ public class ZkPojoPublisherImplTest {
         }
     }
 
-    @DisplayName("The listener cleanup executor")
+    @DisplayName("Method CloseableListener.close()")
     @Nested
-    class ListenerCleanupTests {
+    class CloseListenerTests {
 
-        @DisplayName("removes a closed listener after the cleanup interval")
+        @DisplayName("removes only the closed listener")
         @Test
-        void removesClosedListener() {
-            // Create the publisher with a short cleanup interval.
-            createPublisher(config -> {
-                config.setListenerCleanupInterval(100L);
-                config.setListenerCleanupIntervalUnit(TimeUnit.MILLISECONDS);
-            });
+        void removesOnlyClosedListener() {
+            createPublisher();
 
-            // Create a listener and verify it was registered.
-            CloseableListener listener = publisher.createListener(pojos::add);
-            assertThat(publisher.getListeners()).contains(listener);
+            CloseableListener toClose = publisher.createListener(pojos::add);
+            CloseableListener toKeep = publisher.createListener(pojos::add);
+            assertThat(publisher.getListeners()).hasSize(3).contains(toClose, toKeep);
 
-            // Close the listener.
-            listener.close();
+            toClose.close();
 
-            // Verify the closed listener is eventually removed.
-            waitForListenerToBeRemoved(listener);
+            // Verify that the closed listener was removed and the others, including the one registered by createPublisher(), remain open.
+            assertTrue(toClose.isClosed());
+            assertThat(publisher.getListeners()).hasSize(2).contains(toKeep).doesNotContain(toClose).allMatch(listener -> !listener.isClosed());
         }
 
-        @DisplayName("does not remove open listeners")
+        @DisplayName("can be called more than once")
         @Test
-        void doesNotRemoveOpenListeners() {
-            // Create the publisher with a short cleanup interval.
-            createPublisher(config -> {
-                config.setListenerCleanupInterval(100L);
-                config.setListenerCleanupIntervalUnit(TimeUnit.MILLISECONDS);
-            });
+        void closeTwice() {
+            createPublisher();
 
-            // Create a mix of open and closed listeners.
-            CloseableListener open1 = publisher.createListener(pojos::add);
-            CloseableListener closed1 = publisher.createListener(pojos::add);
-            CloseableListener open2 = publisher.createListener(pojos::add);
-            CloseableListener closed2 = publisher.createListener(pojos::add);
-            closed1.close();
-            closed2.close();
-
-            // Wait for the closed listeners to be removed.
-            waitForListenerToBeRemoved(closed1);
-            waitForListenerToBeRemoved(closed2);
-
-            // Verify that the open listeners, including the one registered by createPublisher(), remain.
-            assertThat(publisher.getListeners()).hasSize(3).contains(open1, open2).allMatch(listener -> !listener.isClosed());
-        }
-
-        @DisplayName("does not remove a closed listener before the cleanup interval has elapsed")
-        @Test
-        void doesNotRemoveClosedListenerBeforeInterval() {
-            // Create the publisher with a cleanup interval that will not elapse during the test.
-            createPublisher(config -> {
-                config.setListenerCleanupInterval(1L);
-                config.setListenerCleanupIntervalUnit(TimeUnit.HOURS);
-            });
-
-            // Create and close a listener.
             CloseableListener listener = publisher.createListener(pojos::add);
             listener.close();
+            listener.close();
 
-            // Verify the closed listener remains registered for the duration of the wait.
-            Awaitility.await().during(1, TimeUnit.SECONDS).atMost(2, TimeUnit.SECONDS).until(() -> publisher.getListeners().contains(listener));
-        }
-
-        @DisplayName("removes listeners closed after a previous cleanup has run")
-        @Test
-        void removesListenersAcrossMultipleCleanups() {
-            // Create the publisher with a short cleanup interval.
-            createPublisher(config -> {
-                config.setListenerCleanupInterval(100L);
-                config.setListenerCleanupIntervalUnit(TimeUnit.MILLISECONDS);
-            });
-
-            CloseableListener first = publisher.createListener(pojos::add);
-            CloseableListener second = publisher.createListener(pojos::add);
-
-            // Close the first listener and wait for it to be removed.
-            first.close();
-            waitForListenerToBeRemoved(first);
-            assertThat(publisher.getListeners()).contains(second);
-
-            // Close the second listener and verify a later cleanup run removes it as well.
-            second.close();
-            waitForListenerToBeRemoved(second);
+            assertTrue(listener.isClosed());
+            assertThat(publisher.getListeners()).hasSize(1).doesNotContain(listener);
         }
     }
 
@@ -1863,8 +1575,8 @@ public class ZkPojoPublisherImplTest {
                         + "}";
         // @formatter:on
 
-        private final ZkPojoPublisherImpl.PublishAttempt attempt = new ZkPojoPublisherImpl.PublishAttempt(1786412869000L, PATH_NODE_MODIFIED, LOAD_ERROR,
-                        List.of(new ZkPojoPublisherImpl.Error("File not found: i/do/not/exist", "java.nio.file.NoSuchFileException: i/do/not/exist")));
+        private final PublishAttempt attempt = new PublishAttempt(1786412869000L, PATH_NODE_MODIFIED, LOAD_ERROR,
+                        List.of(new PublishError("File not found: i/do/not/exist", "java.nio.file.NoSuchFileException: i/do/not/exist")));
 
         @DisplayName("serializes to the documented JSON format")
         @Test
@@ -1876,17 +1588,16 @@ public class ZkPojoPublisherImplTest {
         @DisplayName("deserializes from the documented JSON format")
         @Test
         void deserialize() throws Exception {
-            assertEquals(attempt, jsonMapper.readValue(ATTEMPT_JSON, ZkPojoPublisherImpl.PublishAttempt.class));
+            assertEquals(attempt, jsonMapper.readValue(ATTEMPT_JSON, PublishAttempt.class));
         }
 
         @DisplayName("is unchanged after serializing and deserializing")
         @ParameterizedTest(name = "with status {2}")
         @MethodSource("datawave.core.common.zookeeper.ZkPojoPublisherImplTest#publishAttempts")
-        void roundTrip(long timestamp, ZkPojoPublisherImpl.Trigger trigger, ZkPojoPublisherImpl.Status status, List<ZkPojoPublisherImpl.Error> errors)
-                        throws Exception {
-            ZkPojoPublisherImpl.PublishAttempt original = new ZkPojoPublisherImpl.PublishAttempt(timestamp, trigger, status, errors);
+        void roundTrip(long timestamp, PublishCause publishCause, PublishStatus status, List<PublishError> errors) throws Exception {
+            PublishAttempt original = new PublishAttempt(timestamp, publishCause, status, errors);
             byte[] json = jsonMapper.writeValueAsBytes(original);
-            assertEquals(original, jsonMapper.readValue(json, ZkPojoPublisherImpl.PublishAttempt.class));
+            assertEquals(original, jsonMapper.readValue(json, PublishAttempt.class));
         }
     }
 
@@ -1894,58 +1605,11 @@ public class ZkPojoPublisherImplTest {
         // @formatter:off
         return Stream.of(
                         Arguments.of(1786412869000L, TRIGGER_NODE_CREATED, SUCCESS, List.of()),
-                        Arguments.of(1786412869001L, PATH_NODE_CREATED, LOAD_ERROR, List.of(ZkPojoPublisherImpl.Error.of("Node does not exist: /path"))),
+                        Arguments.of(1786412869001L, PATH_NODE_CREATED, LOAD_ERROR, List.of(PublishError.of("Node does not exist: /path"))),
                         Arguments.of(1786412869002L, TRIGGER_NODE_DELETED, LISTENER_ERROR, List.of(
-                                        ZkPojoPublisherImpl.Error.of("Exception thrown by listener A", new NullPointerException("Something bad happened!")),
-                                        ZkPojoPublisherImpl.Error.of("Exception thrown by listener B", new IllegalArgumentException("I don't like this pojo.")))));
+                                        PublishError.of("Exception thrown by listener A", new NullPointerException("Something bad happened!")),
+                                        PublishError.of("Exception thrown by listener B", new IllegalArgumentException("I don't like this pojo.")))));
         // @formatter:on
-    }
-
-    @DisplayName("Method removeListener()")
-    @Nested
-    class RemoveListenerTests {
-
-        @DisplayName("unregisters only the given listener")
-        @Test
-        void removesOnlyGivenListener() {
-            createPublisher();
-
-            CloseableListener toRemove = publisher.createListener(pojos::add);
-            CloseableListener toKeep = publisher.createListener(pojos::add);
-            assertThat(publisher.getListeners()).hasSize(3).contains(toRemove, toKeep);
-
-            publisher.removeListener(toRemove);
-
-            // Verify that the given listener was removed and the others, including the one registered by createPublisher(), remain.
-            assertThat(publisher.getListeners()).hasSize(2).contains(toKeep).doesNotContain(toRemove);
-        }
-
-        @DisplayName("does nothing when given a listener that is not registered")
-        @Test
-        void unregisteredListener() {
-            createPublisher();
-
-            CloseableListener listener = publisher.createListener(pojos::add);
-            publisher.removeListener(listener);
-            assertThat(publisher.getListeners()).hasSize(1);
-
-            // Remove the already-removed listener and a null listener.
-            publisher.removeListener(listener);
-            publisher.removeListener(null);
-
-            assertThat(publisher.getListeners()).hasSize(1);
-        }
-    }
-
-    /**
-     * Wait with a timeout until the given listener is no longer registered with the publisher.
-     */
-    private void waitForListenerToBeRemoved(CloseableListener listener) {
-        try {
-            Awaitility.await().atMost(5, TimeUnit.SECONDS).until(() -> !publisher.getListeners().contains(listener));
-        } catch (Exception e) {
-            fail("Timeout exceeded while waiting for closed listener to be removed: " + e.getMessage());
-        }
     }
 
     /**
@@ -1978,12 +1642,12 @@ public class ZkPojoPublisherImplTest {
         }
     }
 
-    private void expectStatus(ZkPojoPublisherImpl.Status status) {
+    private void expectStatus(PublishStatus status) {
         this.expectedStatus = status;
     }
 
-    private void expectCause(ZkPojoPublisherImpl.Trigger trigger) {
-        this.expectedTrigger = trigger;
+    private void expectCause(PublishCause publishCause) {
+        this.expectedPublishCause = publishCause;
     }
 
     private void expectError(String message) {
@@ -1995,25 +1659,25 @@ public class ZkPojoPublisherImplTest {
     }
 
     private void assertLatestAttempt() throws Exception {
-        ZkPojoPublisherImpl.PublishAttempt actual = getAttempt();
-        assertEquals(expectedTrigger, actual.getCause());
+        PublishAttempt actual = getAttempt();
+        assertEquals(expectedPublishCause, actual.getCause());
         assertEquals(expectedStatus, actual.getStatus());
         assertThat(testStartTime.toEpochMilli()).isLessThanOrEqualTo(actual.getTimestamp());
 
-        List<ZkPojoPublisherImpl.Error> actualErrors = actual.getErrors();
+        List<PublishError> actualErrors = actual.getErrors();
         assertThat(actualErrors).hasSize(errorAssertions.size());
         for (int i = 0; i < errorAssertions.size(); i++) {
             errorAssertions.get(i).assertMatches(actualErrors.get(i));
         }
     }
 
-    private ZkPojoPublisherImpl.PublishAttempt getAttempt() throws Exception {
+    private PublishAttempt getAttempt() throws Exception {
         Stat stat = client.checkExists().forPath(latestAttemptNode);
         if (stat == null) {
             fail("Expected node " + latestAttemptNode + " to exist");
         }
         byte[] data = client.getData().forPath(latestAttemptNode);
-        return jsonMapper.readValue(data, ZkPojoPublisherImpl.PublishAttempt.class);
+        return jsonMapper.readValue(data, PublishAttempt.class);
     }
 
     private void assertNodeDoesNotExist(String path) throws Exception {
@@ -2038,37 +1702,24 @@ public class ZkPojoPublisherImplTest {
     }
 
     /**
-     * Start an HTTP server on an unused port that serves {@code /valid.json} with the contents of {@link #validJsonFile} and responds with 404 for any other
-     * path.
-     *
-     * @return the base URL of the server, e.g. {@code http://localhost:12345}
-     */
-    private String startHttpServer() throws IOException {
-        byte[] validJson = Files.readAllBytes(Paths.get(validJsonFile));
-        httpServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-        httpServer.createContext("/", exchange -> {
-            try {
-                if (exchange.getRequestURI().getPath().equals("/valid.json")) {
-                    exchange.sendResponseHeaders(200, validJson.length);
-                    exchange.getResponseBody().write(validJson);
-                } else {
-                    exchange.sendResponseHeaders(404, -1);
-                }
-            } finally {
-                exchange.close();
-            }
-        });
-        httpServer.start();
-        return "http://localhost:" + httpServer.getAddress().getPort();
-    }
-
-    /**
      * Return a port that nothing is currently listening on.
      */
     private static int getUnusedPort() throws IOException {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
         }
+    }
+
+    private static CuratorFramework getZkClient(ZkPojoPublisherImpl<?> publisher) throws Exception {
+        Field field = ZkPojoPublisherImpl.class.getDeclaredField("zkClient");
+        field.setAccessible(true);
+        return (CuratorFramework) field.get(publisher);
+    }
+
+    private static AtomicBoolean getLockHeld(ZkPojoPublisherImpl<?> publisher) throws Exception {
+        Field field = ZkPojoPublisherImpl.class.getDeclaredField("lockHeld");
+        field.setAccessible(true);
+        return (AtomicBoolean) field.get(publisher);
     }
 
     private void createOrUpdateNode(String node, String dataStr) throws Exception {
@@ -2082,7 +1733,7 @@ public class ZkPojoPublisherImplTest {
     }
 
     /**
-     * Helper assertion class for asserting multiple aspects of a {@link ZkPojoPublisherImpl.Error}.
+     * Helper assertion class for asserting multiple aspects of a {@link PublishError}.
      */
     private static class ErrorAssertion {
         private final String message;
@@ -2097,7 +1748,7 @@ public class ZkPojoPublisherImplTest {
             this.stackTrace = stackTrace;
         }
 
-        private void assertMatches(ZkPojoPublisherImpl.Error error) {
+        private void assertMatches(PublishError error) {
             assertThat(error.getMessage()).contains(message);
             if (stackTrace != null) {
                 assertThat(error.getStacktrace()).contains(stackTrace);

@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -304,6 +305,19 @@ class QueryLimiterImplMockTest {
                 limiter.markActive("queryId", " CN=UserA ", "  ", " TLDQueryLogic ");
 
                 verify(activeQueryTracker).trackQuery(eq("queryId"), eq("cn=usera"), eq("EMPTY_SYSTEM_FROM"), eq("TLDQueryLogic"), anyBoolean());
+            }
+
+            @DisplayName("tells the tracker whether the system counts against user limits when")
+            @ParameterizedTest(name = "{0}")
+            @ValueSource(booleans = {true, false})
+            void passesWhetherSystemCountsAgainstUserLimit(boolean systemCountsAgainstUserLimit) throws Exception {
+                setLimiterState(QueryLimiterImpl.State.READY);
+                when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
+                when(limitProvider.systemCountsAgainstUserLimit("SYSTEM-01")).thenReturn(systemCountsAgainstUserLimit);
+
+                limiter.markActive("1234", "cn=userA", "SYSTEM-01", "EventQueryLogic");
+
+                verify(activeQueryTracker).trackQuery("1234", "cn=usera", "SYSTEM-01", "EventQueryLogic", systemCountsAgainstUserLimit);
             }
 
             @DisplayName("does not track the query when the query limiter mode is")

@@ -10,7 +10,7 @@ import datawave.query.parser.JavaRegexAnalyzer;
 /**
  * This class defines the behavior for a matcher that will determine if it matches against a string or any string elements of a collection.
  */
-public interface Matcher {
+interface Matcher {
 
     enum Type {
         // Do not reorder these. The ordinal value is important for use when sorting query limits by best match.

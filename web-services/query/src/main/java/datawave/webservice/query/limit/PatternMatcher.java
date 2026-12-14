@@ -14,7 +14,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
  * {@link Matcher} implementation that matches a string against a pattern that was determined to neither be an exact-matching pattern, nor a wildcard-only
  * pattern. The matching type for this {@link Matcher} will always be {@link Matcher.Type#PARTIAL}.
  */
-public class PatternMatcher implements Matcher {
+class PatternMatcher implements Matcher {
 
     private final Cache<String,Boolean> cache;
     private final Pattern pattern;
