@@ -18,7 +18,6 @@ package datawave.accumulo.inmemory;
 
 import java.util.concurrent.TimeUnit;
 
-import org.apache.accumulo.core.client.AccumuloSecurityException;
 import org.apache.accumulo.core.client.BatchDeleter;
 import org.apache.accumulo.core.client.BatchScanner;
 import org.apache.accumulo.core.client.BatchWriter;
@@ -38,11 +37,10 @@ import org.apache.accumulo.core.security.SystemPermission;
 
 public class InMemoryConnector {
 
-    String username;
+    final String username;
     private final InMemoryAccumulo acu;
 
-    InMemoryConnector(String username, InMemoryInstance instance) throws AccumuloSecurityException {
-
+    InMemoryConnector(String username, InMemoryInstance instance) {
         this.username = username;
         this.acu = instance.acu;
         if (!acu.users.containsKey(username)) {
@@ -116,8 +114,10 @@ public class InMemoryConnector {
         return new InMemoryNamespaceOperations(acu, username);
     }
 
+    /**
+     * Not supported by the in-memory implementation.
+     */
     public ConditionalWriter createConditionalWriter(String tableName, ConditionalWriterConfig config) throws TableNotFoundException {
-        // Intentionally unsupported - required for Connector interface but not used by DataWave
         throw new UnsupportedOperationException();
     }
 
