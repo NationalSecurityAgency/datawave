@@ -129,7 +129,7 @@ public class QueryExpirationBean {
                             if (idleTooLong) {
                                 queryMetric.setLifecycle(BaseQueryMetric.Lifecycle.TIMEOUT);
                             } else if (nextTooLong) {
-                                queryMetric.setLifecycle(BaseQueryMetric.Lifecycle.TIMEOUT);
+                                queryMetric.setLifecycle(BaseQueryMetric.Lifecycle.NEXTTIMEOUT);
                             }
                         }
                         settings.getUncaughtExceptionHandler().uncaughtException(Thread.currentThread(), new QueryException(DatawaveErrorCode.QUERY_TIMEOUT));
