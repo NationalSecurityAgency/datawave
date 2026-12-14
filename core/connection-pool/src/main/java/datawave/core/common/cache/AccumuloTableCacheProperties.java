@@ -16,6 +16,8 @@ public class AccumuloTableCacheProperties {
     private int maxRetries;
     private long tableCacheReloadTaskLease = TimeUnit.MINUTES.toMillis(10);
     private TimeUnit tableCacheReloadTaskLeaseTimeUnit = TimeUnit.MILLISECONDS;
+    private long tableCacheMaxLoadTime = TimeUnit.MINUTES.toMillis(60);
+    private TimeUnit tableCacheMaxLoadTimeTimeUnit = TimeUnit.MILLISECONDS;
 
     public String getZookeepers() {
         return zookeepers;
@@ -128,6 +130,39 @@ public class AccumuloTableCacheProperties {
         this.tableCacheReloadTaskLeaseTimeUnit = tableCacheReloadTaskLeaseTimeUnit;
     }
 
+    public long getTableCacheMaxLoadTime() {
+        return tableCacheMaxLoadTime;
+    }
+
+    public void setTableCacheMaxLoadTime(long tableCacheMaxLoadTime) {
+        this.tableCacheMaxLoadTime = tableCacheMaxLoadTime;
+    }
+
+    public AccumuloTableCacheProperties withTableCacheMaxLoadTime(long tableCacheMaxLoadTime) {
+        this.tableCacheMaxLoadTime = tableCacheMaxLoadTime;
+        return this;
+    }
+
+    /**
+     * @return the maximum time a table cache load may run before it is cancelled and resubmitted. A value &lt;= 0 disables the check.
+     */
+    public long getTableCacheMaxLoadTimeMillis() {
+        return tableCacheMaxLoadTimeTimeUnit.toMillis(tableCacheMaxLoadTime);
+    }
+
+    public TimeUnit getTableCacheMaxLoadTimeTimeUnit() {
+        return tableCacheMaxLoadTimeTimeUnit;
+    }
+
+    public void setTableCacheMaxLoadTimeTimeUnit(TimeUnit tableCacheMaxLoadTimeTimeUnit) {
+        this.tableCacheMaxLoadTimeTimeUnit = tableCacheMaxLoadTimeTimeUnit;
+    }
+
+    public AccumuloTableCacheProperties withTableCacheMaxLoadTimeTimeUnit(TimeUnit tableCacheMaxLoadTimeTimeUnit) {
+        this.tableCacheMaxLoadTimeTimeUnit = tableCacheMaxLoadTimeTimeUnit;
+        return this;
+    }
+
     @Override
     public String toString() {
         // @formatter:off
@@ -141,6 +176,8 @@ public class AccumuloTableCacheProperties {
             .append("maxRetries", maxRetries)
             .append("tableCacheReloadTaskLease", tableCacheReloadTaskLease)
             .append("tableCacheReloadTaskLeaseTimeUnit", tableCacheReloadTaskLeaseTimeUnit)
+            .append("tableCacheMaxLoadTime", tableCacheMaxLoadTime)
+            .append("tableCacheMaxLoadTimeTimeUnit", tableCacheMaxLoadTimeTimeUnit)
             .toString();
         // @formatter:on
     }
