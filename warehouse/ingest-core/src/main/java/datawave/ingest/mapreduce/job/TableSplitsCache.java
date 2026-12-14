@@ -198,7 +198,13 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
     @Override
     public void writeCacheFile(FileSystem fs, Path tmpSplitsFile) throws IOException {
         initAccumuloHelper();
-        Map<Integer,Integer> splitsPerTable = new HashMap<>();
+        Map<String,Integer> splitsPerTable = new HashMap<>();
+        Map<String,Integer> currentSplitsPerTable = null;
+
+        if (getFileStatus() != null) {
+            currentSplitsPerTable = getCurrentSplitsPerTable();
+        }
+
         Set<String> tableNames = getIngestTableNames();
 
         try {
@@ -218,7 +224,7 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
                 log.info("Retrieving splits for " + table);
                 Map<Text,String> splitLocations = getSplitsWithLocation(table);
                 List<Text> splits = new ArrayList<>(splitLocations.keySet());
-                splitsPerTable.put(tableCacheIds.get(table), splits.size());
+                splitsPerTable.put(table, splits.size());
 
                 log.info("Writing " + splits.size() + " splits.");
 
@@ -245,7 +251,7 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
                 }
 
             }
-            if (null != getFileStatus() && exceedsMaxSplitsDeviation(splitsPerTable)) {
+            if (currentSplitsPerTable != null && exceedsMaxSplitsDeviation(splitsPerTable, currentSplitsPerTable)) {
                 // if the file exists and the new file would exceed the deviation threshold, don't replace it
                 throw new IOException("Splits file will not be replaced");
             }
@@ -257,6 +263,8 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
     }
 
     public void writeHeaderLine(PrintStream out, Set<String> tableNames) {
+        tableCacheIds.clear();
+
         StringBuilder tableString = new StringBuilder();
         int i = 0;
         for (String table : tableNames) {
@@ -267,6 +275,7 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
             this.tableCacheIds.put(table, i);
             i++;
         }
+
         out.println(TABLE_ID_PREFIX + tableString);
     }
 
@@ -303,21 +312,27 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
 
     }
 
-    private boolean exceedsMaxSplitsDeviation(Map<Integer,Integer> tmpSplitsPerTable) {
-        Map<Integer,Integer> currentSplitsPerTable = getCurrentSplitsPerTable();
+    boolean exceedsMaxSplitsDeviation(Map<String,Integer> tmpSplitsPerTable, Map<String,Integer> currentSplitsPerTable) {
         if (!currentSplitsPerTable.isEmpty()) {
-            Set<Integer> currentTables = currentSplitsPerTable.keySet();
-            for (int tableName : currentTables) {
+            for (var entry : currentSplitsPerTable.entrySet()) {
+                String tableName = entry.getKey();
+                Integer newCount = tmpSplitsPerTable.get(tableName);
+
+                if (newCount == null) {
+                    // skip validating newly created tables
+                    continue;
+                }
+
                 log.info("Validating " + tableName);
                 try {
-                    if (tableExceedsMaxSplitDeviation(tmpSplitsPerTable.get(tableName), currentSplitsPerTable.get(tableName))) {
+                    if (tableExceedsMaxSplitDeviation(newCount, entry.getValue())) {
 
                         log.warn(tableName
                                         + " Splits have decreased by greater than MAX_SPLIT_DECREASE or MAX_SPLIT_PERCENTAGE_DECREASE. Splits file will not be replaced. To force replacement, delete the current file and run generateSplitsFile.sh");
                         return true;
                     }
                 } catch (Exception e) {
-                    throw new RuntimeException("Unable to validate tableId " + tableName);
+                    throw new RuntimeException("Unable to validate table " + tableName, e);
                 }
             }
         }
@@ -331,16 +346,20 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
         return currentCount * (1 - maxSplitPercentDecrease) > newCount && currentCount - newCount > maxSplitDecrease;
     }
 
-    private Map<Integer,Integer> getCurrentSplitsPerTable() {
-        Map<Integer,Integer> currentSplitsPerTable = new HashMap<>();
-        if (splitLocations.isEmpty())
+    Map<String,Integer> getCurrentSplitsPerTable() {
+        Map<String,Integer> currentSplitsPerTable = new HashMap<>();
+        if (splitLocations.isEmpty()) {
             try {
                 read();
             } catch (IOException ex) {
                 log.warn("Failed to read splits file", ex);
             }
-        for (int tableName : this.splitLocations.keySet()) {
-            currentSplitsPerTable.put(tableName, this.splitLocations.get(tableName).size());
+        }
+        for (var entry : tableCacheIds.entrySet()) {
+            Map<Text,String> tableSplits = splitLocations.get(entry.getValue());
+            if (tableSplits != null) {
+                currentSplitsPerTable.put(entry.getKey(), tableSplits.size());
+            }
         }
         return currentSplitsPerTable;
     }
@@ -431,6 +450,8 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
     }
 
     private void readHeaderLine(String line) throws IOException {
+        this.tableCacheIds.clear();
+
         if (!line.contains(TABLE_ID_PREFIX)) {
             throw new IOException("Splits file lacked header info");
         } else {
@@ -477,7 +498,6 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
     }
 
     /**
-     *
      * @param table
      *            name of the table
      * @return list of splits for the table
@@ -496,7 +516,6 @@ public class TableSplitsCache extends BaseHdfsFileCacheUtil {
     }
 
     /**
-     *
      * @param table
      *            name of the table
      * @param maxSplits
