@@ -13,6 +13,7 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.TaskInputOutputContext;
 
+import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
 
@@ -38,18 +39,17 @@ public class TableCachingContextWriter extends AbstractContextWriter<BulkIngestK
     public static final String FLUSHED_BUFFER_TOTAL = "TABLE_CACHE_FLUSHED_ENTRIES";
 
     // This is the cache configuration
-    private static final Map<Text,Integer> tableCacheConf = new HashMap<>();
+    private final Map<Text,Integer> tableCacheConf = new HashMap<>();
 
     // the tables to cache will be configured by setting a <tablename>.table.context.writer.cache property where the value is the max size of the cache in
     // entries
     public static final String TABLES_TO_CACHE_SUFFIX = ".table.context.writer.cache";
 
-    // This is the cache
-    private final Map<Text,Multimap<BulkIngestKey,Value>> aggregatedCache = new HashMap<>();
+    private final Map<Text,TableCache> aggregatedCache = new HashMap<>();
 
     // This is the combiner used to aggregate values
-    private CachingContextWriter combinerCache = new CachingContextWriter();
-    private BulkIngestKeyDedupeCombiner<BulkIngestKey,Value> combiner = new BulkIngestKeyDedupeCombiner<BulkIngestKey,Value>() {
+    private final CachingContextWriter combinerCache = new CachingContextWriter();
+    private final BulkIngestKeyDedupeCombiner<BulkIngestKey,Value> combiner = new BulkIngestKeyDedupeCombiner<BulkIngestKey,Value>() {
         @Override
         protected void setupContextWriter(Configuration conf) throws IOException {
             setContextWriter(combinerCache);
@@ -136,88 +136,114 @@ public class TableCachingContextWriter extends AbstractContextWriter<BulkIngestK
     }
 
     private void flushAll(TaskInputOutputContext<?,?,BulkIngestKey,Value> context) throws IOException, InterruptedException {
-        // pass all of the data through the delegate and clear the cache
-        for (Map.Entry<Text,Multimap<BulkIngestKey,Value>> entries : aggregatedCache.entrySet()) {
-            if (!entries.getValue().isEmpty()) {
-                getCounter(context, FLUSHED_BUFFER_TOTAL, entries.getKey().toString()).increment(entries.getValue().size());
-                getCounter(context, FLUSHED_BUFFER_COUNTER, entries.getKey().toString()).increment(1);
-                contextWriter.write(entries.getValue(), context);
-            }
+        for (Map.Entry<Text,TableCache> table : aggregatedCache.entrySet()) {
+            flushTable(table.getKey(), table.getValue(), context);
         }
         aggregatedCache.clear();
     }
 
+    private void flushTable(Text name, TableCache table, TaskInputOutputContext<?,?,BulkIngestKey,Value> context) throws IOException, InterruptedException {
+        if (table.size() > 0) {
+            getCounter(context, FLUSHED_BUFFER_TOTAL, name.toString()).increment(table.size());
+            getCounter(context, FLUSHED_BUFFER_COUNTER, name.toString()).increment(1);
+            contextWriter.write(table.output(), context);
+        }
+    }
+
     private void cache(BulkIngestKey key, Collection<Value> values, TaskInputOutputContext<?,?,BulkIngestKey,Value> context)
                     throws IOException, InterruptedException {
-        List<Value> valueList = new ArrayList<>();
-        valueList.addAll(values);
-
-        Multimap<BulkIngestKey,Value> entries = aggregatedCache.get(key.getTableName());
-        if (entries != null) {
-            valueList.addAll(entries.removeAll(key));
+        Text name = key.getTableName();
+        TableCache table = aggregatedCache.computeIfAbsent(name, ignored -> new TableCache());
+        Collection<Value> group = table.combine(key, values);
+        if (group.size() > 1) {
+            table.replace(key, reduceEntries(key, group, context));
         } else {
-            entries = HashMultimap.create();
-            aggregatedCache.put(key.getTableName(), entries);
+            table.entries.putAll(key, group);
         }
 
-        // reduce the entries as needed
-        if (valueList.size() > 1) {
-            entries.putAll(key, reduceValues(key, valueList, context));
-        } else {
-            entries.putAll(key, valueList);
-        }
-
-        // now flush this tables cache if needed
-        if (entries.size() >= tableCacheConf.get(key.getTableName())) {
-            // register that we overran the cache for this table
-            getCounter(context, FLUSHED_BUFFER_TOTAL, key.getTableName().toString()).increment(entries.size());
-            getCounter(context, FLUSHED_BUFFER_COUNTER, key.getTableName().toString()).increment(1);
-            contextWriter.write(entries, context);
-            aggregatedCache.remove(key.getTableName());
+        if (table.size() >= tableCacheConf.get(name)) {
+            flushTable(name, table, context);
+            aggregatedCache.remove(name);
         }
     }
 
     /**
-     * Reduce the list of values for a key.
-     *
-     * @param key
-     *            a key
-     * @param values
-     *            a set of values
-     * @param context
-     *            the context
-     * @return the reduced collection of values
-     * @throws IOException
-     *             if there is an issue with read or write
-     * @throws InterruptedException
-     *             if the thread is interrupted
+     * Group by the original key across commits. Timestamp deduplication can emit the same day key for several distinct millisecond groups. Retain the emitted
+     * entries for those groups until flush.
      */
-    private Collection<Value> reduceValues(BulkIngestKey key, Collection<Value> values, TaskInputOutputContext<?,?,BulkIngestKey,Value> context)
+    private static final class TableCache {
+        private final Multimap<BulkIngestKey,Value> entries = HashMultimap.create();
+        private final Multimap<BulkIngestKey,Map.Entry<BulkIngestKey,Value>> rewritten = ArrayListMultimap.create();
+
+        int size() {
+            return entries.size() + rewritten.size();
+        }
+
+        Collection<Value> combine(BulkIngestKey key, Collection<Value> incoming) {
+            Collection<Value> previous = entries.asMap().get(key);
+            if (previous != null) {
+                List<Value> group = new ArrayList<>(incoming.size() + previous.size());
+                group.addAll(incoming);
+                group.addAll(previous);
+                return group;
+            }
+            Collection<Map.Entry<BulkIngestKey,Value>> outputs = rewritten.asMap().get(key);
+            if (outputs == null) {
+                return incoming;
+            }
+            // Timestamp deduplication keeps the first value, including one already selected in a previous commit.
+            List<Value> group = new ArrayList<>(incoming.size() + outputs.size());
+            for (Map.Entry<BulkIngestKey,Value> entry : outputs) {
+                group.add(entry.getValue());
+            }
+            group.addAll(incoming);
+            return group;
+        }
+
+        void replace(BulkIngestKey input, Multimap<BulkIngestKey,Value> reduced) {
+            entries.keySet().remove(input);
+            rewritten.keySet().remove(input);
+            if (reduced.keySet().size() == 1 && reduced.containsKey(input)) {
+                entries.putAll(reduced);
+            } else {
+                rewritten.putAll(input, reduced.entries());
+            }
+        }
+
+        Multimap<BulkIngestKey,Value> output() {
+            if (rewritten.isEmpty()) {
+                return entries;
+            }
+            // Preserve both contributions even when distinct input groups emit identical key/value pairs.
+            Multimap<BulkIngestKey,Value> output = ArrayListMultimap.create(entries);
+            for (Map.Entry<BulkIngestKey,Value> entry : rewritten.values()) {
+                output.put(entry.getKey(), entry.getValue());
+            }
+            return output;
+        }
+    }
+
+    private Multimap<BulkIngestKey,Value> reduceEntries(BulkIngestKey key, Collection<Value> values, TaskInputOutputContext<?,?,BulkIngestKey,Value> context)
                     throws IOException, InterruptedException {
-        combiner.doReduce(key, values, context);
         try {
-            return combinerCache.getValues(key);
+            combiner.doReduce(key, values, context);
+            return combinerCache.getEntries();
         } finally {
-            combinerCache.clear();
+            combinerCache.reset();
         }
     }
 
-    /**
-     * This is a context writer that simply puts the keys into a cache, retrievable by the getKeys() and getValues() call
-     */
+    /** Collects the output of one call to the combiner. */
     private static class CachingContextWriter implements ContextWriter<BulkIngestKey,Value> {
 
         private Multimap<BulkIngestKey,Value> reduced = HashMultimap.create();
 
-        public Collection<BulkIngestKey> getKeys() {
-            return reduced.keySet();
+        Multimap<BulkIngestKey,Value> getEntries() {
+            return reduced;
         }
 
-        public Collection<Value> getValues(BulkIngestKey key) {
-            return reduced.get(key);
-        }
-
-        public void clear() {
+        void reset() {
+            // The caller owns the previous multimap.
             reduced = HashMultimap.create();
         }
 

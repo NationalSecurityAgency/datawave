@@ -9,9 +9,13 @@ import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
 
 import org.apache.accumulo.core.data.Key;
 import org.apache.commons.io.output.ByteArrayOutputStream;
+import org.apache.hadoop.io.DataInputBuffer;
+import org.apache.hadoop.io.DataOutputBuffer;
 import org.apache.hadoop.io.Text;
 import org.junit.jupiter.api.Test;
 
@@ -156,6 +160,51 @@ public class BulkIngestKeyTest {
         assertTrue(bik1.equals(bik1));
         assertFalse(bik1.equals(null));
         assertFalse(bik1.toString().equals(""));
+    }
+
+    @Test
+    public void testTimestampCopyPreservesHashedInput() {
+        Key key = new Key("row", "cf", "cq", "vis", 123L);
+        key.setDeleted(true);
+        BulkIngestKey input = new BulkIngestKey(new Text("edge"), key);
+        BulkIngestKey original = new BulkIngestKey(new Text("edge"), new Key(key));
+        Map<BulkIngestKey,String> cache = new HashMap<>();
+        cache.put(input, "cached");
+
+        BulkIngestKey output = input.withTimestamp(-5L);
+        Key expected = new Key(original.getKey());
+        expected.setTimestamp(-5L);
+        assertEquals(expected, output.getKey());
+        assertEquals(new BulkIngestKey(new Text("edge"), expected).hashCode(), output.hashCode());
+        output.setTableName(new Text("other"));
+        assertEquals(original, input);
+        assertEquals("cached", cache.get(original));
+    }
+
+    @Test
+    public void testLazyHashOnReuseAndRename() throws IOException {
+        BulkIngestKey first = new BulkIngestKey(new Text("table"), new Key("first"));
+        BulkIngestKey second = new BulkIngestKey(new Text("table"), new Key("second"));
+        DataOutputBuffer out = new DataOutputBuffer();
+        first.write(out);
+        second.write(out);
+        DataInputBuffer in = new DataInputBuffer();
+        in.reset(out.getData(), out.getLength());
+
+        BulkIngestKey reused = new BulkIngestKey();
+        assertEquals(0, first.hashCode);
+        reused.readFields(in);
+        assertEquals(0, reused.hashCode);
+        assertEquals(first.hashCode(), reused.hashCode());
+        assertEquals(first.hashCode(), reused.hashCode);
+        reused.readFields(in);
+        assertEquals(0, reused.hashCode);
+        assertEquals(second.hashCode(), reused.hashCode());
+        Text name = new Text("renamed");
+        reused.setTableName(name);
+        name.clear();
+        assertEquals(0, reused.hashCode);
+        assertEquals(new BulkIngestKey(new Text("renamed"), second.getKey()).hashCode(), reused.hashCode());
     }
 
     @Test

@@ -252,8 +252,7 @@ public class BulkIngestKeyCodecRoundTripTest {
     }
 
     /**
-     * {@code setTableName} writes through the key's Text. It must change neither the dictionary (later reads and writes of the table) nor any other key; and a
-     * key whose Text was changed must still read the next record of its old table correctly (no "same id as last time" shortcut).
+     * {@code setTableName} must change neither the dictionary nor any other key. A renamed key must still read the next record of its old table correctly.
      */
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("codecs")
@@ -292,7 +291,9 @@ public class BulkIngestKeyCodecRoundTripTest {
             byte[] both = write(r1.bik, r2.bik);
             in.reset(both, both.length);
             k.readFields(in);
+            BulkIngestKey wrapped = new BulkIngestKey(k.getTableName(), new Key("w"));
             k.setTableName(zzz);
+            assertTable(table, wrapped.getTableName(), label + ": renaming a reused key changed an earlier key");
             k.readFields(in);
             assertTable(table, k.getTableName(), label + ": read after setTableName");
             assertEquals(r2.bik, k);

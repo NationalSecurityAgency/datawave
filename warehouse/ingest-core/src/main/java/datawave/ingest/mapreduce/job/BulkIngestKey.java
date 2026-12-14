@@ -15,31 +15,26 @@ import org.apache.hadoop.io.WritableUtils;
 /**
  * Used during bulk ingest to convey the table name to the reducer and stores the key for sorting.
  * <p>
+ * Treat the shared table name and Accumulo key as read-only. Direct mutations bypass the cached hash. Use {@link #withTimestamp(long)} to retimestamp a key.
+ * <p>
  * The serialized form and the raw {@link Comparator} are those of the installed {@link BulkIngestKeyCodec}, which the job selects with
  * {@value BulkIngestKeyCodec#LAYOUT_PROPERTY} and installs through {@link Comparator#setConf(Configuration)}. Every layout orders records exactly as
  * {@link #compareTo(BulkIngestKey)} orders keys, including keys with the deleted flag set.
  */
 public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
 
-    protected Text tableName = null;
-    protected Key key = new Key();
-    // computed hashcode. we won't write this through the writable interface
-    // to avoid increasing the size of our spilled data
-    protected int hashCode = 31;
+    protected Text tableName;
+    protected Key key;
+    // Many shuffle keys are discarded without ever being hashed. Zero means uncached, so a real zero hash is simply recomputed.
+    protected int hashCode;
 
     public BulkIngestKey() {
-        this.tableName = new Text();
-        buildHashCode();
+        this(new Text(), new Key());
     }
 
     public BulkIngestKey(Text tableName, Key key) {
-        super();
-        this.tableName = tableName;
-        if (null == this.tableName) {
-            this.tableName = new Text();
-        }
+        this.tableName = tableName == null ? new Text() : tableName;
         this.key = key;
-        buildHashCode();
     }
 
     public Text getTableName() {
@@ -48,6 +43,19 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
 
     public Key getKey() {
         return key;
+    }
+
+    /**
+     * Returns a key with the requested timestamp, leaving this key usable in hash-based collections.
+     *
+     * @param timestamp
+     *            the output timestamp
+     * @return a new bulk key with its own Accumulo key
+     */
+    public BulkIngestKey withTimestamp(long timestamp) {
+        Key copy = new Key(key);
+        copy.setTimestamp(timestamp);
+        return new BulkIngestKey(tableName, copy);
     }
 
     /**
@@ -63,8 +71,8 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
 
     @Override
     public void readFields(DataInput in) throws IOException {
+        hashCode = 0;
         BulkIngestKeyCodec.current().read(this, in);
-        buildHashCode();
     }
 
     @Override
@@ -84,8 +92,9 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
      *            the table name
      */
     public void setTableName(final Text tableName) {
-        this.tableName.set(tableName);
-        buildHashCode();
+        // Other keys may still reference the current table name.
+        this.tableName = new Text(tableName);
+        hashCode = 0;
     }
 
     @Override
@@ -111,6 +120,9 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
 
     @Override
     public int hashCode() {
+        if (hashCode == 0) {
+            buildHashCode();
+        }
         return hashCode;
     }
 

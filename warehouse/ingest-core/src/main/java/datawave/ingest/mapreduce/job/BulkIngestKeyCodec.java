@@ -265,8 +265,8 @@ public abstract class BulkIngestKeyCodec {
     abstract void write(BulkIngestKey key, DataOutput out) throws IOException;
 
     /**
-     * Deserializes one record into {@code key}, consuming exactly that record's bytes. Sets {@code key.tableName} and {@code key.key}; the caller rebuilds the
-     * hash code. Never mutates the key's existing table name {@link Text} (others may hold it) and never assigns one the dictionary owns.
+     * Deserializes one record into {@code key}, consuming exactly that record's bytes. Sets {@code key.tableName} and {@code key.key}. The caller invalidates
+     * the hash code. Never mutates the key's existing table name {@link Text} (others may hold it) and never assigns one the dictionary owns.
      *
      * @param key
      *            the destination

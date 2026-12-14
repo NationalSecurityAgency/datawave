@@ -89,7 +89,7 @@ public class BulkIngestKeyAggregatingReducerTest {
     private TaskAttemptID taskAttemptID;
 
     private enum ExpectedValueType {
-        NO_VALUE, FIRST_VALUE, COMBINED_VALUES, ALL_VALUES
+        NO_VALUE, FIRST_VALUE, FIRST_VALUE_AT_DAY_START, COMBINED_VALUES, ALL_VALUES
     }
 
     @SuppressWarnings("unchecked")
@@ -402,16 +402,16 @@ public class BulkIngestKeyAggregatingReducerTest {
         setupTimestampDedup();
         reducer.setup(conf);
 
-        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
         performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.NO_VALUE);
         performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.NO_VALUE);
-        performDoReduce("table2", "r3", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table2", "r3", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
         performDoReduce("table3", "r2", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
         performDoReduce("table4", "r2", 4, 3 * MILLISPERDAY, ExpectedValueType.ALL_VALUES);
 
@@ -427,16 +427,16 @@ public class BulkIngestKeyAggregatingReducerTest {
         setupVerboseCounters();
         reducer.setup(conf);
 
-        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
         performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.NO_VALUE);
         performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.NO_VALUE);
-        performDoReduce("table2", "r3", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table2", "r3", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
         performDoReduce("table3", "r2", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
 
         expectedDuplicateKey = 1;
@@ -455,17 +455,17 @@ public class BulkIngestKeyAggregatingReducerTest {
         reducer.setup(conf);
 
         Mockito.when(taskID.getId()).thenReturn(1);
-        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
         Mockito.when(taskID.getId()).thenReturn(2);
-        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
+        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
         performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.NO_VALUE);
         performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.NO_VALUE);
         Mockito.when(taskID.getId()).thenReturn(3);
-        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE_AT_DAY_START);
         performDoReduce("table3", "r2", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
 
         expectedDupCounter = 13;
@@ -594,8 +594,10 @@ public class BulkIngestKeyAggregatingReducerTest {
         BulkIngestKey bulkIngestKey = new BulkIngestKey(new Text(table), key);
         List<Value> values = new ArrayList<>();
         Value value = new Value(new Text(String.format("%015d", rand.nextInt())));
-        if (expectedValueType == ExpectedValueType.FIRST_VALUE) {
-            expected.put(bulkIngestKey, value);
+        long expectedTimestamp = expectedValueType == ExpectedValueType.FIRST_VALUE_AT_DAY_START ? ts / MILLISPERDAY * MILLISPERDAY : ts;
+        BulkIngestKey expectedKey = new BulkIngestKey(new Text(table), new Key(new Text(row), expectedTimestamp));
+        if (expectedValueType == ExpectedValueType.FIRST_VALUE || expectedValueType == ExpectedValueType.FIRST_VALUE_AT_DAY_START) {
+            expected.put(expectedKey, value);
         }
         for (int i = 0; i < numberOfValues; i++) {
             values.add(value);
@@ -603,12 +605,13 @@ public class BulkIngestKeyAggregatingReducerTest {
         }
 
         if (expectedValueType == ExpectedValueType.COMBINED_VALUES) {
-            expected.put(bulkIngestKey, combineValues(values.iterator()));
+            expected.put(expectedKey, combineValues(values.iterator()));
         } else if (expectedValueType == ExpectedValueType.ALL_VALUES) {
-            expected.putAll(bulkIngestKey, values);
+            expected.putAll(expectedKey, values);
         }
 
         reducer.doReduce(bulkIngestKey, values, context);
+        assertEquals(ts, bulkIngestKey.getKey().getTimestamp(), "The reducer must leave the input key unchanged");
 
         if (bulkIngestKey.getKey().getTimestamp() < 0) {
             negativeTimestampCounter.increment(1);

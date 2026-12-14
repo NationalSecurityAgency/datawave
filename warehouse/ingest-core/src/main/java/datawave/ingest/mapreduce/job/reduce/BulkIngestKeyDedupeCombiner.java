@@ -105,7 +105,6 @@ public class BulkIngestKeyDedupeCombiner<K2,V2> extends AggregatingReducer<BulkI
 
     @Override
     public void doReduce(BulkIngestKey key, Iterable<Value> values, TaskInputOutputContext<?,?,K2,V2> ctx) throws IOException, InterruptedException {
-        long ts = 0;
         boolean useTSDedup = false;
 
         if (useAggregators(key.getTableName())) {
@@ -150,15 +149,8 @@ public class BulkIngestKeyDedupeCombiner<K2,V2> extends AggregatingReducer<BulkI
                     useTSDedup = false;
                 }
 
-                BulkIngestKey outKey = new BulkIngestKey(key.getTableName(), key.getKey());
-                if (useTSDedup && outKey.getKey().getTimestamp() > 0) {
-                    /**
-                     * Congratulations you have selected to use timestamp deduping
-                     *
-                     */
-
-                    ts = (outKey.getKey().getTimestamp()) / MILLISPERDAY;
-                    outKey.getKey().setTimestamp(-1 * ts);
+                if (useTSDedup && key.getKey().getTimestamp() > 0) {
+                    BulkIngestKey outKey = key.withTimestamp(-(key.getKey().getTimestamp() / MILLISPERDAY));
                     boolean firstValue = true;
                     int duplicates = 0;
                     for (Value value : values) {
@@ -172,7 +164,7 @@ public class BulkIngestKeyDedupeCombiner<K2,V2> extends AggregatingReducer<BulkI
                     }
                     ctx.getCounter(IngestOutput.TIMESTAMP_DUPLICATE).increment(duplicates);
                 } else {
-
+                    BulkIngestKey outKey = new BulkIngestKey(key.getTableName(), key.getKey());
                     Iterator<Value> valueItr = values.iterator();
 
                     Value reducedValue = null;
