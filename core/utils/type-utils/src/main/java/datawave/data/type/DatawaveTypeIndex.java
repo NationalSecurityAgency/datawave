@@ -2,44 +2,60 @@ package datawave.data.type;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
  * A utility class that returns an index for a given Datawave {@link Type}
  */
-public class DatawaveTypeIndex {
+public final class DatawaveTypeIndex {
 
     private DatawaveTypeIndex() {
         // static utility
     }
 
     private static final Map<String,Integer> classNameIndex = new HashMap<>();
+    private static final Map<Integer,Supplier<Type<?>>> typeFactories = new HashMap<>();
     static {
-        classNameIndex.put(DateType.class.getTypeName(), 1);
-        classNameIndex.put(GeoLatType.class.getTypeName(), 2);
-        classNameIndex.put(GeoLonType.class.getTypeName(), 3);
-        classNameIndex.put(GeometryType.class.getTypeName(), 4);
-        classNameIndex.put(GeoType.class.getTypeName(), 5);
-        classNameIndex.put(HexStringType.class.getTypeName(), 6);
-        classNameIndex.put(HitTermType.class.getTypeName(), 7);
-        classNameIndex.put(IpAddressType.class.getTypeName(), 8);
-        classNameIndex.put(IpV4AddressType.class.getTypeName(), 9);
-        classNameIndex.put(LcNoDiacriticsListType.class.getTypeName(), 10);
-        classNameIndex.put(LcNoDiacriticsType.class.getTypeName(), 11);
-        classNameIndex.put(LcType.class.getTypeName(), 12);
-        classNameIndex.put(MacAddressType.class.getTypeName(), 13);
-        classNameIndex.put(NoOpType.class.getTypeName(), 14);
-        classNameIndex.put(NumberListType.class.getTypeName(), 15);
-        classNameIndex.put(NumberType.class.getTypeName(), 16);
-        classNameIndex.put(PointType.class.getTypeName(), 17);
-        classNameIndex.put(RawDateType.class.getTypeName(), 18);
-        classNameIndex.put(StringType.class.getTypeName(), 19);
-        classNameIndex.put(TrimLeadingZerosType.class.getTypeName(), 20);
+        register(1, DateType.class, DateType::new);
+        register(2, GeoLatType.class, GeoLatType::new);
+        register(3, GeoLonType.class, GeoLonType::new);
+        register(4, GeometryType.class, GeometryType::new);
+        register(5, GeoType.class, GeoType::new);
+        register(6, HexStringType.class, HexStringType::new);
+        register(7, HitTermType.class, HitTermType::new);
+        register(8, IpAddressType.class, IpAddressType::new);
+        register(9, IpV4AddressType.class, IpV4AddressType::new);
+        register(10, LcNoDiacriticsListType.class, LcNoDiacriticsListType::new);
+        register(11, LcNoDiacriticsType.class, LcNoDiacriticsType::new);
+        register(12, LcType.class, LcType::new);
+        register(13, MacAddressType.class, MacAddressType::new);
+        register(14, NoOpType.class, NoOpType::new);
+        register(15, NumberListType.class, NumberListType::new);
+        register(16, NumberType.class, NumberType::new);
+        register(17, PointType.class, PointType::new);
+        register(18, RawDateType.class, RawDateType::new);
+        register(19, StringType.class, StringType::new);
+        register(20, TrimLeadingZerosType.class, TrimLeadingZerosType::new);
     }
 
-    private static final Map<Integer,String> indexToClassName;
-    static {
-        indexToClassName = classNameIndex.entrySet().stream().collect(Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey));
+    private static void register(int index, Class<?> type, Supplier<Type<?>> factory) {
+        classNameIndex.put(type.getTypeName(), index);
+        if (factory != null) {
+            typeFactories.put(index, factory);
+        }
+    }
+
+    private static final Map<Integer,String> indexToClassName = classNameIndex.entrySet().stream()
+                    .collect(Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey));
+
+    /**
+     * Get the number of registered built-in types.
+     *
+     * @return the number of registered types
+     */
+    public static int size() {
+        return classNameIndex.size();
     }
 
     /**
@@ -62,5 +78,17 @@ public class DatawaveTypeIndex {
      */
     public static String getTypeNameForIndex(int index) {
         return indexToClassName.get(index);
+    }
+
+    /**
+     * Construct a registered built-in value, or return null so the reader can use its existing class-name fallback.
+     *
+     * @param index
+     *            the existing wire index
+     * @return a new instance, or null when no direct factory is registered
+     */
+    public static Type<?> createType(int index) {
+        Supplier<Type<?>> factory = typeFactories.get(index);
+        return factory == null ? null : factory.get();
     }
 }
