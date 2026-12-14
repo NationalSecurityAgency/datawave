@@ -24,12 +24,12 @@ public class ZkPojoPublisherConfiguration {
     /**
      * The timeout for establishing a connection to Zookeeper.
      */
-    private int zkClientConnectTimeout = 3;
+    private int zkClientConnectTimeout = 30;
 
     /**
      * The time unit for {@link #zkClientConnectTimeout}.
      */
-    private TimeUnit zkClientConnectTimeoutUnit = TimeUnit.MINUTES;
+    private TimeUnit zkClientConnectTimeoutUnit = TimeUnit.SECONDS;
 
     /**
      * The timeout for initializing the Zookeeper caches.

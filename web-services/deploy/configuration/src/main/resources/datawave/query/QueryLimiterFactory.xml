@@ -94,91 +94,25 @@
     </bean>
     -->
 
-
-    <!-- Sample configuration for the query limit configuration.
-
-        - defaultSystemQueryLimit: The default number of active concurrent queries that may be running on a system. A
-            value less than zero will indicate that by default, there is no max limit for queries on systems. When
-            there is no limit for the system, the total queries for the system will not be aggregated when checking
-            query limits, resulting in a faster check.
-        - defaultUserQueryLimit: The default maximum number of concurrent active queries a user may have across all
-            systems that count towards the user's query limit.
-        - internalCacheMaxSize: The default maximum size to enforce for internal caching purposes. This value should
-            be large enough to cover the maximum number of distinct query logics that may be seen. Defaults to 200.
-        - queryLogicGroupConfigs: The query logic group configurations to use.
-        - systemConfigs: The per-system configurations to use.
-        - userConfigs: The user configurations to use.
-    -->
-    <!--
-    <bean id="queryLimitConfiguration" class="datawave.webservice.query.limit.QueryLimitConfiguration">
-        <property name="defaultSystemQueryLimit" value="5000"/>
-        <property name="defaultUserQueryLimit" value="100"/>
-        <property name="internalCacheMaxSize" value="200"/>
-        <property name="queryLogicGroupConfigs">
-            <list>
-                <ref bean="TLDLogicGroup"/>
-                <ref bean="EventLogicGroup"/>
-            </list>
-        </property>
-        <property name="userConfigs">
-            <list>
-                <ref bean="TestUserLimits"/>
-            </list>
-        </property>
-        <property name="systemConfigs">
-            <list>
-                <ref bean="GreekSystems"/>
-            </list>
-        </property>
-    </bean>
-    -->
     <!-- Configuration for the QueryLimitConfiguration. -->
     <bean id="queryLimitConfig" class="datawave.webservice.query.limit.QueryLimitConfiguration">
         <property name="defaultSystemQueryLimit" value="5000"/>
         <property name="defaultUserQueryLimit" value="100"/>
     </bean>
 
-    <!-- Configuration for the QueryLimitConfigPublisher.
-        - namespace: The Zookeeper namespace that nodes will be created under. (REQUIRED)
-        - zkClientBuilder: The Zookeeper client builder to use. The namespace be unique to this publisher.
-        - hdfsConfigUrls: A comma-delimited list of HDFS configuration files, e.g.
-            file:///opt/datawave/hadoop-warehouse/conf/core-site.xml,file:///opt/datawave/hadoop-warehouse/conf/hdfs-site.xml
-        - zkClientConnectTimeout: The timeout for waiting for the Zookeeper client to connect to Zookeeper once started.
-            Defaults to 3.
-        - zkClientConnectTimeoutUnit: The time unit for zkClientConnectTimeout. Defaults to MINUTES.
-        - zkCacheInitializationTimeout: The timeout for waiting for the Zookeeper caches to initialize. Defaults to 30.
-        - zkCacheInitializationTimeoutUnit: The time unit for zkCacheInitializationTimeout. Defaults to SECONDS.
-        - listenerCleanupInterval: The interval at which closed listeners will be periodically evicted from the publisher. Defaults to 10.
-        - listenerCleanupIntervalUnit: The time unit for listenerCleanupInterval. Defaults to MINUTES.
-    -->
+    <!-- Configuration for the QueryLimitConfigPublisher. -->
     <bean id="queryLimitConfigPublisherConfig" class="datawave.core.common.zookeeper.ZkPojoPublisherConfiguration">
         <property name="namespace" value="queryLimitConfig"/>
         <property name="zkClientBuilder" ref="defaultZkClientBuilder"/>
         <property name="hdfsConfigUrls" value="${hdfs.site.config.urls}"/>
     </bean>
 
-    <!-- Setup for a QueryLimitConfigPublisher.
-        - configuration: The configuration.
-    -->
+    <!-- Setup for a QueryLimitConfigPublisher. -->
     <bean id="queryLimitConfigPublisher" class="datawave.webservice.query.limit.QueryLimitConfigPublisher" init-method="setup" destroy-method="shutdown">
         <property name="configuration" ref="queryLimitConfigPublisherConfig"/>
     </bean>
 
-    <!-- Sample configuration for a QueryLimiterImpl.
-
-        - mode: The mode to start the query limiter in. Defaults to DISABLED.
-        - zkClientBuilder: The Zookeeper client builder to use.
-        - limitConfiguration: The query limits to enforce.
-        - heartbeatCleanupInterval: The interval at which to clean up stopped heartbeats in the heartbeat cache.
-            Defaults to 10.
-        - heartbeatCleanupIntervalUnit: The time unit for heartbeatCleanupInterval. Defaults to MINUTES.
-        - zkClientConnectTimeout: The timeout for waiting for the Zookeeper client to connect to Zookeeper once started.
-            Defaults to 3.
-        - zkClientConnectTimeoutUnit: The time unit for zkClientConnectTimeout. Defaults to MINUTES.
-        - nodeCreationTimeout: The timeout for waiting for new nodes to be created in Zookeeper when tracking a new active query. Defaults to 1.
-        - nodeCreationTimeoutUnit: The time unit for nodeCreationTimeout. Defaults to SECOND.
-        - configPublisher: The QueryLimitConfigPublisher to listen to for query limit configuration updates.
-    -->
+    <!-- Configuration for the QueryLimiterImpl instance. -->
     <bean id="queryLimiterConfig" class="datawave.webservice.query.limit.QueryLimiterImplConfiguration" primary="true">
         <property name="mode" value="ENFORCE"/>
         <property name="zkClientBuilder" ref="defaultZkClientBuilder"/>

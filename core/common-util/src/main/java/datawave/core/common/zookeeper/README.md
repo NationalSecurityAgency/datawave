@@ -1,9 +1,10 @@
 # ZkPojoPublisher
 
 The interface [ZkPojoPublisher](ZkPojoPublisher.java) and its corresponding implementation [ZkPojoPublisherImpl](ZkPojoPublisherImpl.java) provides the ability to trigger and publish updates of a configured class instance to any subscribers using Zookeeper to listen for updates and triggering events. A publisher instance can be configured with the following:
-* `zkClienttBuilder`: An instance of [ZkClientBuilder](../../../../../../../../../web-services/query/src/main/java/datawave/zookeeper/ZkClientBuilder.java).
-* `hdfsConfigUrls`: A comma-delimited list of hadoop configuration files.
 * `pojoClass`: The class of the object type the publisher will deserialize and publish.
+* `namespace`: The Zookeeper namespace that the publisher nodes will be managed under.
+* `zkClientBuilder`: An instance of [ZkClientBuilder](ZkClientBuilder.java).
+* `hdfsConfigUrls`: A comma-delimited list of hadoop configuration files.
 
 A ZkPojoPublisher will attempt to reload and publish a new instance of its configured class when one of the following happens:
 
@@ -15,14 +16,16 @@ Upon receiving a trigger event, the publisher will attempt to read and deseriali
 * An HDFS file: `hdfs://path/to/file`
 * A local file: `file://path/to/file` or `/path/to/file`
  
-If an instance of the class is successfully deserialized from the file, it will be validated against any configured object validators. Afterward it will be provided to all subscribers that have subscribed to the publisher via `ZkPojoPublisher.addListener(Consumer<T>)`. The status of any triggered attempt will be recorded under the node `/<namespace>/attempts/<serverIpAddress>/latest`, which will always reflect the latest reload attempt. The data of the node will be JSON serialized from an instance of [ZkPojoPublisherImpl.PublishAttempt](ZkPojoPublisherImpl.java):
+Note: in order for HDFS files to be supported, `hdfsConfigUrls` must be set with valid URLs. The host and port in the URIs will be used.
+
+If an instance of the class is successfully deserialized from the file, it will be published to all non-closed listeners that have been registered to the publisher via `ZkPojoPublisher.createListener(Consumer<T>)`. The status of any triggered attempt will be recorded under the node `/<namespace>/attempts/<serverIpAddress>/latest`, which will always reflect the latest reload attempt. The data of the node will be JSON serialized from an instance of [ZkPojoPublisherImpl.PublishAttempt](ZkPojoPublisherImpl.java):
 ```js
 {
     // The epoch timestamp in ms when the publish atempt was triggered.
     "timestamp":1786412869000,
     // The root trigger for the publish attempt. 
     // See ZkPojoPublisherImpl.Trigger for possible values.
-    "trigger":"PATH_NODE_MODIFIED",
+    "cause":"PATH_NODE_MODIFIED",
     // The final status of the publish attempt.
     // See ZkPojoPublisherImpl.Status for possible values.
     "status":"SUCCESS",
@@ -36,7 +39,7 @@ An example of JSON where an error when trying to load the file occurred:
 ```js
 {
     "timestamp":1786412869000,
-    "trigger":"PATH_NODE_MODIFIED",
+    "cause":"PATH_NODE_MODIFIED",
     "status":"LOAD_ERROR",
     "errors": [
         {
@@ -52,7 +55,7 @@ An example of JSON where one or more listeners threw an error after being suppli
 ```js
 {
     "timestamp":1786412869000,
-    "trigger":"PATH_NODE_MODIFIED",
+    "cause":"PATH_NODE_MODIFIED",
     "status":"LISTENER_ERROR",
     // and any relevant stacktraces. 
         "errors" : [ {

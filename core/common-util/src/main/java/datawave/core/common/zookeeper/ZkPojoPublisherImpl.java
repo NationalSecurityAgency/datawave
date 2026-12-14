@@ -3,6 +3,7 @@ package datawave.core.common.zookeeper;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -38,6 +39,7 @@ import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.recipes.cache.CuratorCache;
 import org.apache.curator.framework.recipes.cache.CuratorCacheListener;
+import org.apache.curator.framework.state.ConnectionStateListener;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.zookeeper.data.Stat;
@@ -184,6 +186,25 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
     private final AtomicBoolean ready = new AtomicBoolean(false);
 
     /**
+     * Whether {@link #zkClient} is currently connected to Zookeeper, as reported by {@link #connectionStateListener}.
+     */
+    private final AtomicBoolean connected = new AtomicBoolean(false);
+
+    /**
+     * A listener that tracks whether {@link #zkClient} is connected to Zookeeper. While disconnected, reloads are skipped rather than blocking on Zookeeper
+     * operations until they time out.
+     */
+    private final ConnectionStateListener connectionStateListener = (client, newState) -> {
+        boolean isConnected = newState.isConnected();
+        connected.set(isConnected);
+        if (isConnected) {
+            log.info("Zookeeper connection state changed to {}", newState);
+        } else {
+            log.warn("Zookeeper connection state changed to {}, reloads will be skipped until reconnected", newState);
+        }
+    };
+
+    /**
      * An executor that runs 1 task, and keeps at most 1 in the queue. If a 3rd task arrives, the one in the queue is discarded for the new one. If a bunch of
      * reloads occur, we are only interested in supplying listeners with the latest reload attempt.
      */
@@ -298,8 +319,8 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                 log.debug("Hadoop configuration already exists, skipping initialization");
             }
         } catch (Exception e) {
-            log.error("Failed to load hadoop configurations from URLs {}", config.getHdfsConfigUrls(), e);
-            throw new RuntimeException("Failed to load hadoop configurations from URLS " + config.getHdfsConfigUrls(), e);
+            log.error("Failed to load hadoop configurations from URLs '{}'", config.getHdfsConfigUrls(), e);
+            throw new RuntimeException("Failed to load hadoop configurations from URLS '" + config.getHdfsConfigUrls() + "'", e);
         } finally {
             lock.unlock();
         }
@@ -321,6 +342,11 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
                                 .setNamespace(this.config.getNamespace())
                                 .buildAndStart(this.config.getZkClientConnectTimeout(), this.config.getZkClientConnectTimeoutUnit());
                 // @formatter:on
+
+                // Track the connection state so that reloads can be skipped while disconnected. The client is already connected at this point, so the
+                // initial state is read after registering the listener to avoid missing a state change in between.
+                this.zkClient.getConnectionStateListenable().addListener(connectionStateListener);
+                this.connected.set(this.zkClient.getZookeeperClient().isConnected());
             } else {
                 log.debug("Zookeeper client already exists, skipping initialization");
             }
@@ -600,11 +626,13 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
             log.debug("Closing Zookeeper client");
             if (this.zkClient != null) {
                 try {
+                    this.zkClient.getConnectionStateListenable().removeListener(connectionStateListener);
                     this.zkClient.close();
                 } catch (Exception e) {
                     log.error("Error closing Zookeeper client", e);
                 } finally {
                     this.zkClient = null;
+                    this.connected.set(false);
                 }
             }
         } finally {
@@ -640,17 +668,25 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
     }
 
     /**
-     * Trigger a POJO reload. If a POJO is reloaded, it will be provided to any listeners configured for this {@link ZkPojoPublisherImpl}.
+     * Trigger a POJO reload. If a POJO is reloaded, it will be provided to any listeners configured for this {@link ZkPojoPublisherImpl}. Any exception that
+     * occurs is logged rather than thrown so that the publish executor's worker thread is released normally. If the Zookeeper client is not connected, the
+     * reload is skipped and no attempt is recorded. Package-private for testing.
      *
      * @param trigger
      *            the triggering cause
      */
-    private void reloadAndPublish(Trigger trigger) {
+    void reloadAndPublish(Trigger trigger) {
         log.debug("Reload triggered by {}", trigger);
 
         // Obtain the reload lock.
         lock.lock();
         try {
+            // Skip the reload if not connected to Zookeeper, rather than blocking on Zookeeper operations until they time out while holding the lock.
+            if (!connected.get()) {
+                log.warn("Not connected to Zookeeper, skipping reload of {} triggered by {}", pojoClass.getName(), trigger);
+                return;
+            }
+
             Instant attemptTime = Instant.now();
             // Attempt to load a new POJO instance.
             PojoResult<T> result = getPojoFromZk();
@@ -685,8 +721,8 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
             // Update the attempt nodes for the latest attempt.
             updateAttemptNode(attemptTime, trigger, result.getStatus(), result.getErrors());
         } catch (Exception e) {
+            // Log the exception rather than throwing it. A thrown exception would be uncaught on the publish executor's worker thread, terminating it.
             log.error("Failed to load instance of {} after reload triggered by {}", pojoClass.getName(), trigger, e);
-            throw new RuntimeException("Failed to load instance of " + pojoClass.getName() + " after reload triggered by " + trigger, e);
         } finally {
             lock.unlock();
         }
@@ -750,7 +786,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
 
             String path = new String(pathBytes, StandardCharsets.UTF_8);
             if (path.isBlank()) {
-                log.debug("Node {}} does not have a non-blank filepath, skipping reload", NODE_PATH);
+                log.debug("Node {} does not have a non-blank filepath, skipping reload", NODE_PATH);
                 return PojoResult.error(attemptTime, "Blank filepath set in data for node " + NODE_PATH);
             }
 
@@ -761,7 +797,8 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
             byte[] contents;
             try {
                 contents = getFileContents(path);
-            } catch (NoSuchFileException e) {
+            } catch (NoSuchFileException | FileNotFoundException e) {
+                // NoSuchFileException is thrown for local files, and FileNotFoundException is thrown for URLs and HDFS files.
                 log.error("Failed to read contents from file {}", path, e);
                 return PojoResult.error(attemptTime, "File not found: " + path, e);
             } catch (Exception e) {
@@ -815,7 +852,7 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
             if (scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https")) {
                 return getContentFromURL(path);
             } else if (scheme.equalsIgnoreCase("hdfs")) {
-                return getContentFromHdfs(uri.getPath());
+                return getContentFromHdfs(uri);
             } else if (scheme.equalsIgnoreCase("file")) {
                 return getContentFromLocalFs(uri.getPath());
             } else {
@@ -844,18 +881,21 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
     }
 
     /**
-     * Return the contents of the file on HDFS.
+     * Return the contents of the file on HDFS. The file system is resolved from the full URI, so any host and port in the URI are honored.
      *
-     * @param path
-     *            the filepath
+     * @param uri
+     *            the file URI
      * @return the {@link InputStream}
      * @throws IOException
-     *             if an {@link InputStream} cannot be created
+     *             if no Hadoop configuration URLs were configured, or if an {@link InputStream} cannot be created
      */
-    private byte[] getContentFromHdfs(String path) throws IOException {
-        log.debug("Attempting to read file from HDFS: {}", path);
-        FileSystem fileSystem = FileSystem.get(hadoopConfig);
-        try (InputStream is = fileSystem.open(new org.apache.hadoop.fs.Path(path))) {
+    private byte[] getContentFromHdfs(URI uri) throws IOException {
+        log.debug("Attempting to read file from HDFS: {}", uri);
+        if (hadoopConfig == null) {
+            throw new IOException("HDFS file paths require hdfsConfigUrls to be configured");
+        }
+        FileSystem fileSystem = FileSystem.get(uri, hadoopConfig);
+        try (InputStream is = fileSystem.open(new org.apache.hadoop.fs.Path(uri))) {
             return IOUtils.toByteArray(is);
         }
     }
@@ -886,6 +926,24 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
     @Override
     public void removeListener(CloseableListener listener) {
         this.listeners.removeIf((element) -> element == listener);
+    }
+
+    /**
+     * Return a snapshot of the listeners currently registered with this publisher. Package-private for testing.
+     *
+     * @return the registered listeners
+     */
+    List<CloseableListener> getListeners() {
+        return List.copyOf(this.listeners);
+    }
+
+    /**
+     * Return whether the Zookeeper client is currently connected to Zookeeper. Package-private for testing.
+     *
+     * @return true if connected, or false otherwise
+     */
+    boolean isConnected() {
+        return this.connected.get();
     }
 
     public enum Trigger {
