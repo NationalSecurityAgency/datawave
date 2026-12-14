@@ -26,6 +26,7 @@ import com.google.common.collect.Multimap;
 import com.google.common.collect.Multimaps;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.query.config.ShardQueryConfiguration;
 import datawave.query.jexl.JexlASTHelper;
 import datawave.query.planner.QueryPlan;
@@ -50,7 +51,7 @@ class DayIndexScannerStreamTest {
 
     @BeforeAll
     public static void setup() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(DayIndexScannerStreamTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(DayIndexScannerStreamTest.class.getName());
         ingestUtil = new DayIndexIngestUtil(instance);
         ingestUtil.writeData();
     }

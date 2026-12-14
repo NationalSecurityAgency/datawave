@@ -40,6 +40,7 @@ import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.Multimap;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.data.MetadataCardinalityCounts;
 import datawave.data.type.LcType;
@@ -74,7 +75,7 @@ public class MetadataHelperTableTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(MetadataHelperTableTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(MetadataHelperTableTest.class.getName());
         client = new InMemoryAccumuloClient("", instance);
         client.tableOperations().create(METADATA_TABLE_NAME);
         writeData();

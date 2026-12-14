@@ -25,6 +25,7 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 import com.google.common.base.Preconditions;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.ingest.data.TypeRegistry;
 import datawave.query.MultiNormalizerIngest;
@@ -70,7 +71,7 @@ public class MultiNormalizerTest extends AbstractQueryTest {
         return auths;
     }
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(MultiNormalizerTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(MultiNormalizerTest.class.getName());
     private static AccumuloClient clientForSetup;
     private static final IndexIngestUtil ingestUtil = new IndexIngestUtil();
 

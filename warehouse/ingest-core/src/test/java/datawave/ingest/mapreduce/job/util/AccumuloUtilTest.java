@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.test.framework.util.MacTestUtil;
 
@@ -28,7 +29,7 @@ public class AccumuloUtilTest {
 
     @BeforeEach
     public void setup() throws AccumuloSecurityException, AccumuloException, TableExistsException, TableNotFoundException {
-        instance = InMemoryAccumulo.getCachedInstance(this.getClass().toString());
+        instance = InMemoryAccumuloCache.getDefault().getOrCreate(this.getClass().toString());
         accumuloClient = new InMemoryAccumuloClient("root", instance);
 
         // test1 will act as a simulated metadata table

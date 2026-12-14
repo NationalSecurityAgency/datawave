@@ -41,38 +41,12 @@ import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.io.Text;
 
 public class InMemoryAccumulo {
-    // Static registry for named instances (allows sharing state across multiple clients)
-    private static final Map<String,InMemoryAccumulo> namedInstances = Collections.synchronizedMap(new HashMap<>());
-
     final Map<String,InMemoryTable> tables = Collections.synchronizedMap(new HashMap<>());
     final Map<String,InMemoryNamespace> namespaces = Collections.synchronizedMap(new HashMap<>());
     final Map<String,String> systemProperties = Collections.synchronizedMap(new HashMap<>());
     final Map<String,InMemoryUser> users = Collections.synchronizedMap(new HashMap<>());
     final FileSystem fs;
     final AtomicInteger tableIdCounter = new AtomicInteger(0);
-
-    /**
-     * Gets the InMemoryAccumulo instance with the given name from the instance cache, creating and caching one if it does not exist. Cached instances allow
-     * multiple clients to share the same underlying data (tables, users, etc).
-     *
-     * @param instanceName
-     *            the name of the cached instance
-     * @return the cached InMemoryAccumulo for the given name
-     */
-    public static InMemoryAccumulo getCachedInstance(String instanceName) {
-        synchronized (namedInstances) {
-            return namedInstances.computeIfAbsent(instanceName, k -> new InMemoryAccumulo());
-        }
-    }
-
-    /**
-     * Clears all named instances. Useful for test cleanup.
-     */
-    public static void clearInstances() {
-        synchronized (namedInstances) {
-            namedInstances.clear();
-        }
-    }
 
     /**
      * Creates an InMemoryAccumulo with the default local filesystem.

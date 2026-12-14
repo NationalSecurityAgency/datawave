@@ -47,7 +47,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.iterators.FrequencyMetadataAggregator;
@@ -78,7 +78,7 @@ class IndexFieldHoleTest {
      */
     @BeforeEach
     void setUp() throws AccumuloSecurityException, AccumuloException, TableExistsException {
-        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(AllFieldMetadataHelper.class.toString()));
+        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumuloCache.getDefault().getOrCreate(AllFieldMetadataHelper.class.toString()));
         if (!accumuloClient.tableOperations().exists(TABLE_METADATA)) {
             accumuloClient.tableOperations().create(TABLE_METADATA);
         }

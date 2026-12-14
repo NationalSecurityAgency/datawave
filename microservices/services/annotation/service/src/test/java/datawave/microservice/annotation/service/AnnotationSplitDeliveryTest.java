@@ -20,7 +20,7 @@ import org.mockito.Mockito;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.messaging.Message;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.annotation.data.v1.AnnotationDataAccess;
 import datawave.annotation.protobuf.v1.Annotation;
@@ -45,7 +45,7 @@ import reactor.core.Disposable;
 class AnnotationSplitDeliveryTest {
     @Test
     void confirmedApiWriteIsConsumedAndPersistedBySeparateWriterContext() throws Exception {
-        AccumuloClient client = new InMemoryAccumuloClient("writer", InMemoryAccumulo.getCachedInstance("annotation-split-" + UUID.randomUUID()));
+        AccumuloClient client = new InMemoryAccumuloClient("writer", InMemoryAccumuloCache.getDefault().getOrCreate("annotation-split-" + UUID.randomUUID()));
         client.securityOperations().changeUserAuthorizations("writer", new Authorizations("PUBLIC", "PRIVATE"));
         AccumuloConnectionFactory writerFactory = Mockito.mock(AccumuloConnectionFactory.class);
         Mockito.when(writerFactory.getClient(anyString(), anyCollection(), anyString(), any(), anyMap())).thenReturn(client);

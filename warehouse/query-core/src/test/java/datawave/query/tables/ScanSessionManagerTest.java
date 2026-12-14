@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.query.configuration.GenericQueryConfiguration;
 import datawave.core.query.configuration.QueryData;
@@ -41,7 +42,7 @@ import datawave.table.constants.TableName;
 
 public class ScanSessionManagerTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ScanSessionManagerTest.class.getSimpleName());
+    private static final InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(ScanSessionManagerTest.class.getSimpleName());
     private static AccumuloClient client;
 
     private final String tableName = TableName.SHARD;

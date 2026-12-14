@@ -35,6 +35,7 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.ingest.protobuf.Uid;
 
@@ -42,7 +43,7 @@ public class DiscoveryIteratorTest {
 
     @Test
     public void testHappyPath() throws Throwable {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("DiscoveryIteratorTest");
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate("DiscoveryIteratorTest");
         AccumuloClient client = new InMemoryAccumuloClient("root", instance);
 
         client.tableOperations().create("index");
@@ -202,7 +203,7 @@ public class DiscoveryIteratorTest {
 
     @Test
     public void testReverseIndex() throws Throwable {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("DiscoveryIteratorTest");
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate("DiscoveryIteratorTest");
         AccumuloClient client = new InMemoryAccumuloClient("root", instance);
 
         client.tableOperations().create("reverseIndex");

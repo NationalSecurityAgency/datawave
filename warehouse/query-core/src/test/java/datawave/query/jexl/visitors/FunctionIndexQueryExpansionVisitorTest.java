@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import com.google.common.collect.Sets;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.query.config.ShardQueryConfiguration;
 import datawave.query.jexl.JexlASTHelper;
@@ -322,7 +322,7 @@ public class FunctionIndexQueryExpansionVisitorTest {
 
         // Create an in-memory accumulo instance and write the data index table.
         InMemoryAccumuloClient client = new InMemoryAccumuloClient("root",
-                        InMemoryAccumulo.getCachedInstance(FunctionIndexQueryExpansionVisitorTest.class.getName()));
+                        InMemoryAccumuloCache.getDefault().getOrCreate(FunctionIndexQueryExpansionVisitorTest.class.getName()));
         client.tableOperations().create(TableName.DATE_INDEX);
         DateIndexTestIngest.writeItAll(client);
 

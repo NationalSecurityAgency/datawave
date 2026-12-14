@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.helpers.PrintUtility;
 import datawave.query.config.ShardQueryConfiguration;
@@ -49,7 +50,7 @@ public class DateIndexQueryExpansionVisitorTest {
     @BeforeAll
     public static void before() throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("GMT"));
-        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(DateIndexQueryExpansionVisitorTest.class.getName());
+        InMemoryAccumulo i = InMemoryAccumuloCache.getDefault().getOrCreate(DateIndexQueryExpansionVisitorTest.class.getName());
         client = new InMemoryAccumuloClient("root", i);
     }
 

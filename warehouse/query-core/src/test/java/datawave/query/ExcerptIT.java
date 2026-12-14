@@ -28,6 +28,7 @@ import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.data.type.LcType;
 import datawave.query.attributes.Attribute;
@@ -131,7 +132,7 @@ public class ExcerptIT extends AbstractQueryTest {
 
     @BeforeAll
     public static void setupIngest() throws AccumuloSecurityException, AccumuloException {
-        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(TermFrequencyContextIT.class.getName());
+        InMemoryAccumulo i = InMemoryAccumuloCache.getDefault().getOrCreate(TermFrequencyContextIT.class.getName());
         client = new InMemoryAccumuloClient("", i);
 
         ingest = new AbstractIngest(client, auths);

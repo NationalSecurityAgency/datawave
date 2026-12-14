@@ -33,6 +33,7 @@ import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.query.config.ShardQueryConfiguration;
 import datawave.query.exceptions.DatawaveFatalQueryException;
@@ -46,7 +47,7 @@ import datawave.util.time.DateHelper;
 
 public class UnfieldedIndexExpansionVisitorTest {
 
-    private static InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(UnfieldedIndexExpansionVisitorTest.class.toString());
+    private static InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(UnfieldedIndexExpansionVisitorTest.class.toString());
     private static AccumuloClient conn;
 
     private final static Long timestamp = DateHelper.parse("20210101").getTime();

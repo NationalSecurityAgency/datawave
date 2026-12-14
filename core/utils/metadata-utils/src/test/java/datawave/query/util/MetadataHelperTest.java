@@ -39,7 +39,7 @@ import org.junit.jupiter.api.Test;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.iterators.FrequencyMetadataAggregator;
 import datawave.query.composite.CompositeMetadataHelper;
@@ -68,7 +68,7 @@ public class MetadataHelperTest {
 
     @BeforeEach
     public void setup() throws AccumuloException, TableExistsException, AccumuloSecurityException {
-        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(MetadataHelperTest.class.toString()));
+        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumuloCache.getDefault().getOrCreate(MetadataHelperTest.class.toString()));
         if (!accumuloClient.tableOperations().exists(TABLE_METADATA)) {
             accumuloClient.tableOperations().create(TABLE_METADATA);
         }

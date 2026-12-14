@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import com.google.protobuf.InvalidProtocolBufferException;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.metadata.protobuf.EdgeMetadata.MetadataValue;
 import datawave.metadata.protobuf.EdgeMetadata.MetadataValue.Metadata;
@@ -45,7 +46,7 @@ public class EdgeMetadataCQStripperCombinerTest {
     @BeforeEach
     public void init() throws Exception {
 
-        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(EdgeMetadataCQStripperCombinerTest.class.toString());
+        InMemoryAccumulo i = InMemoryAccumuloCache.getDefault().getOrCreate(EdgeMetadataCQStripperCombinerTest.class.toString());
         accumuloClient = new InMemoryAccumuloClient("root", i);
 
         // Create a table

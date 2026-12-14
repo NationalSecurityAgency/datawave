@@ -29,7 +29,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.microservice.audit.auditors.accumulo.config.AccumuloAuditProperties;
 import datawave.microservice.audit.auditors.accumulo.config.AccumuloAuditProperties.Accumulo;
@@ -163,7 +163,7 @@ public class AccumuloAuditorTest {
         @Bean
         public AccumuloClient accumuloClient(AccumuloAuditProperties accumuloAuditProperties) throws AccumuloSecurityException {
             Accumulo accumulo = accumuloAuditProperties.getAccumuloConfig();
-            return new InMemoryAccumuloClient(accumulo.getUsername(), InMemoryAccumulo.getCachedInstance(accumulo.getInstanceName()));
+            return new InMemoryAccumuloClient(accumulo.getUsername(), InMemoryAccumuloCache.getDefault().getOrCreate(accumulo.getInstanceName()));
         }
     }
 }

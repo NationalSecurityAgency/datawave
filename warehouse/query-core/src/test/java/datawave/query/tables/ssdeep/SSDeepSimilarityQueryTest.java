@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import com.google.common.collect.Sets;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.common.connection.AccumuloConnectionFactory;
 import datawave.core.query.result.event.DefaultResponseObjectFactory;
@@ -69,7 +70,7 @@ public class SSDeepSimilarityQueryTest {
     public static void loadData() throws Exception {
         final String tableName = SSDeepIndexHandler.DEFAULT_SSDEEP_INDEX_TABLE_NAME;
 
-        InMemoryAccumulo inMemoryInstance = InMemoryAccumulo.getCachedInstance("ssdeepTestInstance");
+        InMemoryAccumulo inMemoryInstance = InMemoryAccumuloCache.getDefault().getOrCreate("ssdeepTestInstance");
         accumuloClient = new InMemoryAccumuloClient("root", inMemoryInstance);
 
         /* create the table */

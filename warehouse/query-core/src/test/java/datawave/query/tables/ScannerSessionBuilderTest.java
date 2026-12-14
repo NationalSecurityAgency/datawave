@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.microservice.query.Query;
 import datawave.microservice.query.QueryImpl;
@@ -31,7 +32,7 @@ import datawave.webservice.query.util.QueryUncaughtExceptionHandler;
 
 public class ScannerSessionBuilderTest implements BaseScannerSessionTest<ScannerSessionBuilder> {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ScannerSessionBuilderTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(ScannerSessionBuilderTest.class.getName());
 
     private static AccumuloClient client;
     private static final String tableName = "shard";

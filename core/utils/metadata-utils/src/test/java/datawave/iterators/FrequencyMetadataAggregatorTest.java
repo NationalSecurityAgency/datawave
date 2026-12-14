@@ -37,7 +37,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.query.model.DateFrequencyMap;
 import datawave.query.util.TestUtils;
@@ -64,7 +64,7 @@ public class FrequencyMetadataAggregatorTest {
 
     @BeforeEach
     public void setUp() throws Exception {
-        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(FrequencyMetadataAggregatorTest.class.toString()));
+        accumuloClient = new InMemoryAccumuloClient("root", InMemoryAccumuloCache.getDefault().getOrCreate(FrequencyMetadataAggregatorTest.class.toString()));
         if (!accumuloClient.tableOperations().exists(TABLE_METADATA)) {
             accumuloClient.tableOperations().create(TABLE_METADATA);
         }

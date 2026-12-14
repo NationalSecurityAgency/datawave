@@ -39,6 +39,7 @@ import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.data.type.Type;
@@ -62,7 +63,7 @@ public class RangeStreamQueryTest {
 
     private static final Logger log = Logger.getLogger(RangeStreamQueryTest.class);
 
-    private static InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(RangeStreamQueryTest.class.toString());
+    private static InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(RangeStreamQueryTest.class.toString());
     private static AccumuloClient connector;
     private ShardQueryConfiguration config;
 

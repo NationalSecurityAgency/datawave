@@ -35,6 +35,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.common.cache.AccumuloTableCache;
 import datawave.core.common.connection.AccumuloConnectionFactory;
@@ -79,7 +80,7 @@ public class ModelBeanTest {
         ReflectionTestUtils.setField(bean, "connectionFactory", connectionFactory);
         ReflectionTestUtils.setField(bean, "cache", cache);
 
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("test");
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate("test");
         client = new InMemoryAccumuloClient("root", instance);
 
         DatawaveUser user = new DatawaveUser(SubjectIssuerDNPair.of(userDN, issuerDN), UserType.USER, Arrays.asList(auths), null, null, 0L);

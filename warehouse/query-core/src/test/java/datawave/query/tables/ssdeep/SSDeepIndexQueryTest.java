@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import com.google.common.collect.Sets;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.common.connection.AccumuloConnectionFactory;
 import datawave.core.query.result.event.DefaultResponseObjectFactory;
@@ -121,7 +122,7 @@ public class SSDeepIndexQueryTest {
     public static void loadData() throws Exception {
         final String tableName = SSDeepIndexHandler.DEFAULT_SSDEEP_INDEX_TABLE_NAME;
 
-        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance("ssdeepTestInstance");
+        InMemoryAccumulo i = InMemoryAccumuloCache.getDefault().getOrCreate("ssdeepTestInstance");
         accumuloClient = new InMemoryAccumuloClient("root", i);
 
         /* create the table */

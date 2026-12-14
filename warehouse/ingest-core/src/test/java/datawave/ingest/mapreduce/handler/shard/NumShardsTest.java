@@ -25,6 +25,7 @@ import org.apache.hadoop.conf.Configuration;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.ingest.data.config.ingest.AccumuloHelper;
 import datawave.table.constants.TableName;
@@ -187,7 +188,7 @@ public class NumShardsTest {
                     throws AccumuloException, AccumuloSecurityException, TableExistsException, TableNotFoundException, IOException, ParseException {
         // configure mock accumulo instance and populate with a couple of multiple numshards entries
         PasswordToken noPasswordToken = new PasswordToken();
-        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance("mock");
+        InMemoryAccumulo i = InMemoryAccumuloCache.getDefault().getOrCreate("mock");
         AccumuloClient client = new InMemoryAccumuloClient("root", i);
 
         Configuration conf = new Configuration();
@@ -259,7 +260,7 @@ public class NumShardsTest {
                     throws AccumuloException, AccumuloSecurityException, TableExistsException, TableNotFoundException, IOException, ParseException {
         // configure mock accumulo instance and populate with a couple of multiple numshards entries
         PasswordToken noPasswordToken = new PasswordToken();
-        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance("mock2");
+        InMemoryAccumulo i = InMemoryAccumuloCache.getDefault().getOrCreate("mock2");
         AccumuloClient client = new InMemoryAccumuloClient("root", i);
 
         Configuration conf = new Configuration();

@@ -23,11 +23,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 
 public class ScanManagerTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ScanManagerTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(ScanManagerTest.class.getName());
 
     private static AccumuloClient client;
 

@@ -35,6 +35,7 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 import com.google.common.base.Preconditions;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.helpers.PrintUtility;
 import datawave.ingest.data.TypeRegistry;
@@ -93,7 +94,7 @@ public class ColorsTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo i = InMemoryAccumulo.getCachedInstance(ColorsTest.class.getName());
+        InMemoryAccumulo i = InMemoryAccumuloCache.getDefault().getOrCreate(ColorsTest.class.getName());
         client = new InMemoryAccumuloClient("", i);
 
         ColorsIngest.writeData(client);

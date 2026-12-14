@@ -39,6 +39,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.Sets;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.common.connection.AccumuloConnectionFactory;
 import datawave.core.query.cache.ResultsPage;
@@ -152,7 +153,7 @@ public class IntermediateResultsQueryTest extends AbstractQueryTest {
             mac.start();
             client = mac.createAccumuloClient("root", new PasswordToken(PASSWORD));
         } else {
-            InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(IntermediateResultsQueryTest.class.getName());
+            InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(IntermediateResultsQueryTest.class.getName());
             client = new InMemoryAccumuloClient("root", instance);
         }
 

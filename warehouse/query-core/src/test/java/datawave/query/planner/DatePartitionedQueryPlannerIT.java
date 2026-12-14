@@ -30,7 +30,7 @@ import org.springframework.context.annotation.ComponentScan;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.query.QueryParameters;
@@ -129,7 +129,7 @@ class DatePartitionedQueryPlannerIT extends AbstractQueryTest {
     @BeforeAll
     static void beforeAll() throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("GMT"));
-        client = new InMemoryAccumuloClient("", InMemoryAccumulo.getCachedInstance(DatePartitionedQueryPlannerIT.class.getName()));
+        client = new InMemoryAccumuloClient("", InMemoryAccumuloCache.getDefault().getOrCreate(DatePartitionedQueryPlannerIT.class.getName()));
     }
 
     @BeforeEach

@@ -41,6 +41,7 @@ import org.slf4j.LoggerFactory;
 import com.google.protobuf.InvalidProtocolBufferException;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.ingest.protobuf.Uid;
 import datawave.table.constants.TableName;
@@ -82,7 +83,7 @@ public abstract class IndexConversionUtils {
         macClient = mac.createAccumuloClient("root", new PasswordToken(PASS));
         macTops = macClient.tableOperations();
 
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(IndexConversionUtils.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(IndexConversionUtils.class.getName());
         imaClient = new InMemoryAccumuloClient("root", instance);
         imaTops = imaClient.tableOperations();
 

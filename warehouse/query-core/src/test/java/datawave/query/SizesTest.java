@@ -17,6 +17,7 @@ import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.ingest.data.TypeRegistry;
 import datawave.query.index.day.IndexIngestUtil;
@@ -41,7 +42,7 @@ public class SizesTest extends AbstractQueryTest {
     private static final Logger log = LoggerFactory.getLogger(SizesTest.class);
 
     // static utilities for test
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(SizesTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(SizesTest.class.getName());
     private static AccumuloClient clientForSetup;
     private static SizesIngest ingest;
 

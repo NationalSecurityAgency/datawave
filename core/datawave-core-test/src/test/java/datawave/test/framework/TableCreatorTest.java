@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.table.constants.TableName;
 
@@ -22,7 +23,7 @@ class TableCreatorTest {
 
     @BeforeEach
     void createClient() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(getClass().getSimpleName() + "-" + UUID.randomUUID());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(getClass().getSimpleName() + "-" + UUID.randomUUID());
         client = new InMemoryAccumuloClient("root", instance);
     }
 

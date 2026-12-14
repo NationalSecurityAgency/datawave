@@ -37,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.common.connection.AccumuloConnectionFactory;
 import datawave.core.query.cache.ResultsPage;
@@ -119,7 +120,7 @@ public class RunningQueryTest {
         DatawavePrincipal principal = new DatawavePrincipal(Collections.singletonList(user));
 
         // setup mock connector
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("test instance");
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate("test instance");
         AccumuloClient client = new InMemoryAccumuloClient("root", instance);
 
         // setup mock logic, handles the setConnection method
@@ -164,7 +165,7 @@ public class RunningQueryTest {
     public void testConstructorRetainsAndAppliesPredictor() throws Exception {
         DatawaveUser user = new DatawaveUser(userDN, UserType.USER, null, null, null, 0L);
         DatawavePrincipal principal = new DatawavePrincipal(Collections.singletonList(user));
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("predictor test instance");
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate("predictor test instance");
         try (AccumuloClient client = new InMemoryAccumuloClient("root", instance)) {
             SampleGenericQueryConfiguration config = new SampleGenericQueryConfiguration();
             doReturn(config).when(logic).initialize(any(), any(), any());
@@ -248,7 +249,7 @@ public class RunningQueryTest {
     @Test
     public void testWithCompositeQueryLogic() throws Exception {
         // setup
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("test instance");
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate("test instance");
         AccumuloClient client = new InMemoryAccumuloClient("root", instance);
 
         // expected merged auths
@@ -285,7 +286,7 @@ public class RunningQueryTest {
     // this shows that updates to the query plan will back propagate to the metric
     @Test
     public void testQueryStringUpdate() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("test instance");
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate("test instance");
         AccumuloClient client = new InMemoryAccumuloClient("root", instance);
 
         String[] auths = new String[] {"A", "B"};
@@ -324,7 +325,7 @@ public class RunningQueryTest {
 
     @Test
     public void testEmptyOrNullUpdate() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance("test instance");
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate("test instance");
         AccumuloClient client = new InMemoryAccumuloClient("root", instance);
 
         String[] auths = new String[] {"A", "B"};

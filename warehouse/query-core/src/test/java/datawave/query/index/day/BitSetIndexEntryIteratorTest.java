@@ -27,6 +27,7 @@ import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.table.constants.TableName;
 
 /**
@@ -53,7 +54,7 @@ public class BitSetIndexEntryIteratorTest {
     @BeforeAll
     public static void setup() throws Exception {
         // should port over to MiniAccumuloCluster at some point
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(BitSetIndexEntryIteratorTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(BitSetIndexEntryIteratorTest.class.getName());
         ingestUtil = new DayIndexIngestUtil(instance);
         ingestUtil.writeData();
     }

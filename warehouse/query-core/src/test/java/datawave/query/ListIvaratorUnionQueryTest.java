@@ -30,6 +30,7 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 import com.google.common.base.Preconditions;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.data.type.IpAddressType;
 import datawave.data.type.LcType;
@@ -137,7 +138,7 @@ public class ListIvaratorUnionQueryTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(ListIvaratorUnionQueryTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(ListIvaratorUnionQueryTest.class.getName());
         client = new InMemoryAccumuloClient("", instance);
 
         ingest = new AbstractIngest(client, auths);

@@ -42,6 +42,7 @@ import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.iterators.IteratorTimeoutException;
 import datawave.query.config.ShardQueryConfiguration;
@@ -198,7 +199,7 @@ public class IndexExpansionQueryTest extends AbstractQueryTest {
         } else {
             // do not use a rebuilding scanner because the test requires exceptions to propagate
             // all the way back to the client.
-            InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(IndexExpansionQueryTest.class.getName());
+            InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(IndexExpansionQueryTest.class.getName());
             client = new InMemoryAccumuloClient("root", instance);
         }
 

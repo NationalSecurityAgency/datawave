@@ -37,6 +37,7 @@ import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.data.type.NoOpType;
@@ -60,7 +61,7 @@ import datawave.test.JexlNodeAssert;
  */
 public class RangeStreamTest {
 
-    private static final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(RangeStreamTest.class.toString());
+    private static final InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(RangeStreamTest.class.toString());
     private static AccumuloClient client;
     private ShardQueryConfiguration config;
 

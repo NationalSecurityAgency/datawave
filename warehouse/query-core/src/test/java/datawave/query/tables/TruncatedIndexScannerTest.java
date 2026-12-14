@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.query.index.lookup.IndexInfo;
 import datawave.query.util.Tuple2;
@@ -34,7 +35,7 @@ public class TruncatedIndexScannerTest {
 
     private static final Logger log = LoggerFactory.getLogger(TruncatedIndexScannerTest.class);
 
-    private final InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(TruncatedIndexScannerTest.class.getName());
+    private final InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(TruncatedIndexScannerTest.class.getName());
     private final AccumuloClient client = new InMemoryAccumuloClient("", instance);
     private final Authorizations auths = new Authorizations("VIZ-A", "VIZ-B", "VIZ-C");
     private final String indexTableName = TableName.TRUNCATED_SHARD_INDEX;

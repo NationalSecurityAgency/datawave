@@ -24,6 +24,7 @@ import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.query.configuration.GenericQueryConfiguration;
 import datawave.query.jexl.JexlASTHelper;
@@ -78,7 +79,7 @@ public class FieldRuleTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(FieldRuleTest.class.getSimpleName());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(FieldRuleTest.class.getSimpleName());
         clientForTest = new InMemoryAccumuloClient("", instance);
         VisibilityWiseGuysIngestWithModel.writeItAll(clientForTest);
     }

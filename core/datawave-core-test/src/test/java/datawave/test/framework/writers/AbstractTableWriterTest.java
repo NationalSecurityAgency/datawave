@@ -14,6 +14,7 @@ import org.apache.accumulo.core.security.Authorizations;
 import org.junit.jupiter.api.BeforeEach;
 
 import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.data.type.Type;
@@ -42,7 +43,7 @@ public abstract class AbstractTableWriterTest {
     @BeforeEach
     void createClientAndTables() throws Exception {
         // a fresh instance per test method, so entries written by one test cannot be scanned by another
-        InMemoryAccumulo instance = InMemoryAccumulo.getCachedInstance(getClass().getSimpleName() + "-" + UUID.randomUUID());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(getClass().getSimpleName() + "-" + UUID.randomUUID());
         client = new InMemoryAccumuloClient("root", instance);
         TableCreator.createTables(client);
         client.securityOperations().changeUserAuthorizations("root", AUTHS);

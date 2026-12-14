@@ -43,7 +43,7 @@ import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.query.configuration.QueryData;
 import datawave.data.type.LcNoDiacriticsType;
@@ -812,7 +812,7 @@ public class DocIdIteratorVisitorTest extends FieldIndexDataTestUtil {
 
         @BeforeEach
         void setupFixture() throws Exception {
-            client = new InMemoryAccumuloClient("root", InMemoryAccumulo.getCachedInstance(getClass().getName()));
+            client = new InMemoryAccumuloClient("root", InMemoryAccumuloCache.getDefault().getOrCreate(getClass().getName()));
             new QueryTestTableHelper(client, Logger.getLogger(getClass()));
             client.securityOperations().changeUserAuthorizations("root", auths);
             writeFixture();

@@ -32,7 +32,7 @@ import org.springframework.context.annotation.ComponentScan;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
-import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.core.query.configuration.GenericQueryConfiguration;
 import datawave.core.query.logic.QueryLogicTransformer;
@@ -75,7 +75,7 @@ public class ContentQueryLogicFunctionalTest {
     @BeforeAll
     public static void setUp() throws Exception {
         InMemoryAccumuloClient client = new InMemoryAccumuloClient("root",
-                        InMemoryAccumulo.getCachedInstance(ContentQueryLogicFunctionalTest.class.toString()));
+                        InMemoryAccumuloCache.getDefault().getOrCreate(ContentQueryLogicFunctionalTest.class.toString()));
         QueryTestTableHelper qtth = new QueryTestTableHelper(client, log);
         connector = qtth.client;
         WiseGuysIngest.writeItAll(connector, WiseGuysIngest.WhatKindaRange.DOCUMENT);
