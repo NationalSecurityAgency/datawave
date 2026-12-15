@@ -11,6 +11,8 @@ import static org.mockito.Mockito.mock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -69,7 +71,7 @@ public class EventMetadataTest {
     @Test
     public void testSingleEvent() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -98,7 +100,7 @@ public class EventMetadataTest {
     @Test
     public void testExcludedField() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -128,7 +130,7 @@ public class EventMetadataTest {
     @Test
     public void testIndexedField() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -166,7 +168,7 @@ public class EventMetadataTest {
     @Test
     public void testReverseIndexedField() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -203,7 +205,7 @@ public class EventMetadataTest {
     @Test
     public void testIndexedAndReverseIndexedField() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -243,7 +245,7 @@ public class EventMetadataTest {
     @Test
     public void testMultipleEventsForSameLoadDateAndEventDate() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -273,7 +275,7 @@ public class EventMetadataTest {
     @Test
     public void testMultipleEventsForSameLoadDateAndDifferentEventDate() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -309,7 +311,7 @@ public class EventMetadataTest {
     @Test
     public void testTermFrequencyForTokenization() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -346,7 +348,7 @@ public class EventMetadataTest {
     @Test
     public void testTermFrequencyForLists() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         long loadDate = getMillis("20140404");
         givenFieldValue("LOAD_DATE", String.valueOf(loadDate));
 
@@ -382,7 +384,7 @@ public class EventMetadataTest {
     @Test
     public void testMultipleFieldEvents() {
         // Configure the field values.
-        givenFieldValue("FIELD_1", "HEY HO HEY HO");
+        givenFieldValue("FIELD_1", "ALPHA BETA ALPHA BETA");
         givenFieldValue("FIELD_2", "Follow the yellow brick road");
         givenFieldValue("FIELD_3", "542643");
 
@@ -438,6 +440,412 @@ public class EventMetadataTest {
         assertContainsMetadataTableEntry("LOAD_DATE", "f", "ididi" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate2,
                         encodeCount("20140403", 1L));
         assertContainsMetadataTableEntry("LOAD_DATE", "e", "ididi", eventDate2, NULL_VALUE);
+    }
+
+    /**
+     * Test ingesting an event whose indexed field has several values: each value adds to the counts.
+     */
+    @Test
+    public void testIndexedFieldWithSeveralValues() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA");
+        givenFieldValue("FIELD_1", "BETA");
+        givenFieldValue("FIELD_1", "GAMMA DELTA");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addIndexedField("FIELD_1");
+
+        // Init the event metadata and add the event.
+        initEventMetadata();
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(5);
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 3L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 3L));
+        assertContainsMetadataTableEntry("FIELD_1", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate, NULL_VALUE);
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(3L));
+    }
+
+    /**
+     * Test ingesting an event where one field's values carry different indexed field names: the event and frequency entries are for the field, the index and
+     * type entries for each indexed field name.
+     */
+    @Test
+    public void testIndexedFieldWithValuesForAnotherIndexedName() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA");
+        NormalizedFieldAndValue aliased = new NormalizedFieldAndValue("FIELD_1", "BETA".getBytes());
+        aliased.setIndexedFieldName("FIELD_1_ALIAS");
+        this.fieldValues.put("FIELD_1", aliased);
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addIndexedField("FIELD_1");
+
+        // Init the event metadata and add the event.
+        initEventMetadata();
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(8);
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 2L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 1L));
+        assertContainsMetadataTableEntry("FIELD_1_ALIAS", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate,
+                        encodeCount("20140402", 1L));
+        assertContainsMetadataTableEntry("FIELD_1", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1_ALIAS", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate, NULL_VALUE);
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(1L));
+        assertContainsLoadDateTableEntry("FIELD_1_ALIAS", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(1L));
+    }
+
+    /**
+     * Test ingesting events whose dates go back to an earlier day: the counts are by day, and the event and type entries keep the most recent date.
+     */
+    @Test
+    public void testEventsReturningToAnEarlierDay() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA BETA");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addIndexedField("FIELD_1");
+
+        // Init the event metadata and add the events.
+        initEventMetadata();
+        long eventDate1 = getMillis("20140402");
+        long eventDate2 = getMillis("20140403");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate1, helper), fieldValues, loadDate);
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate2, helper), fieldValues, loadDate);
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate1 + 3_600_000L, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(7);
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate2, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate2, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate1,
+                        encodeCount("20140402", 2L));
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate2,
+                        encodeCount("20140403", 1L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate1,
+                        encodeCount("20140402", 2L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate2,
+                        encodeCount("20140403", 1L));
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(3L));
+    }
+
+    /**
+     * Test ingesting an event on either side of the epoch: a time before it belongs to the last day of 1969, not to the first day of 1970.
+     */
+    @Test
+    public void testEventsAroundTheEpoch() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA BETA");
+        long loadDate = getMillis("20140404");
+
+        // Init the event metadata and add an event one millisecond before the epoch, and another one millisecond after it.
+        IngestHelper helper = createIngestHelper();
+        initEventMetadata();
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", -1L, helper), fieldValues, loadDate);
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", 1L, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(3);
+        String aggregated = "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED;
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", 1L, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", aggregated, getMillis("19691231"), encodeCount("19691231", 1L));
+        assertContainsMetadataTableEntry("FIELD_1", "f", aggregated, getMillis("19700101"), encodeCount("19700101", 1L));
+    }
+
+    /**
+     * Test deleting an event whose field has several values: each value is subtracted from the counts.
+     */
+    @Test
+    public void testDeleteModeWithSeveralValues() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA");
+        givenFieldValue("FIELD_1", "BETA");
+        givenFieldValue("FIELD_1", "GAMMA DELTA");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addIndexedField("FIELD_1");
+        helper.addReverseIndexedField("FIELD_1");
+        helper.setDeleteMode(true);
+
+        // Init the event metadata and add the event.
+        initEventMetadata();
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(7);
+        String aggregated = "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED;
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", aggregated, eventDate, encodeCount("20140402", -3L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", aggregated, eventDate, encodeCount("20140402", -3L));
+        assertContainsMetadataTableEntry("FIELD_1", "ri", aggregated, eventDate, encodeCount("20140402", -3L));
+        assertContainsMetadataTableEntry("FIELD_1", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate, NULL_VALUE);
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(-3L));
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardReverseIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(-3L));
+    }
+
+    /**
+     * Test ingesting an event with a value that has no indexed field name: its index and type entries are for a field named "null".
+     */
+    @Test
+    public void testIndexedFieldWithNullIndexedName() {
+        // Configure the field values.
+        NormalizedFieldAndValue unnamed = new NormalizedFieldAndValue("FIELD_1", "ALPHA".getBytes());
+        unnamed.setIndexedFieldName(null);
+        this.fieldValues.put("FIELD_1", unnamed);
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addIndexedField("FIELD_1");
+
+        // Init the event metadata and add the event.
+        initEventMetadata();
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(5);
+        String aggregated = "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED;
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", aggregated, eventDate, encodeCount("20140402", 1L));
+        assertContainsMetadataTableEntry("null", "i", aggregated, eventDate, encodeCount("20140402", 1L));
+        assertContainsMetadataTableEntry("null", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate, NULL_VALUE);
+        assertContainsLoadDateTableEntry("null", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(1L));
+    }
+
+    /**
+     * Test ingesting events for a normalized field that is not indexed: each indexed field name gets a normalized entry with the most recent event date, and
+     * there are no index or load date counts.
+     */
+    @Test
+    public void testNormalizedField() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA");
+        givenFieldValue("FIELD_1", "BETA");
+        NormalizedFieldAndValue aliased = new NormalizedFieldAndValue("FIELD_1", "GAMMA DELTA".getBytes());
+        aliased.setIndexedFieldName("FIELD_1_ALIAS");
+        this.fieldValues.put("FIELD_1", aliased);
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addNormalizedField("FIELD_1");
+
+        // Init the event metadata and add the events, the most recent one first.
+        initEventMetadata();
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate + 1L, helper), fieldValues, loadDate);
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(6);
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate + 1L, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 6L));
+        for (String field : List.of("FIELD_1", "FIELD_1_ALIAS")) {
+            assertContainsMetadataTableEntry(field, "n", "xyzabc", eventDate + 1L, NULL_VALUE);
+            assertContainsMetadataTableEntry(field, "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate + 1L, NULL_VALUE);
+        }
+    }
+
+    /**
+     * Test that the extension points addEvent calls once per field are called for a subclass, and that what the subclass skips or changes is reflected.
+     */
+    @Test
+    public void testSubclassOverridesPerFieldMethods() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA");
+        givenFieldValue("FIELD_1", "BETA");
+        givenFieldValue("FIELD_2", "GAMMA");
+        givenFieldValue("FIELD_2", "DELTA");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        for (String field : List.of("FIELD_1", "FIELD_2")) {
+            helper.addDataType(field, new IdentityDataType());
+            helper.addIndexedField(field);
+            helper.addReverseIndexedField(field);
+        }
+
+        // Skip FIELD_2's event, frequency and index entries, double the frequency counts, rename the reverse index entries, and skip the type entries.
+        this.eventMetadata = new EventMetadata(SHARD_TABLE_NAME, METADATA_TABLE_NAME, LOAD_DATE_TABLE_NAME, SHARD_INDEX_TABLE_NAME,
+                        SHARD_REVERSE_INDEX_TABLE_NAME, true) {
+            @Override
+            protected void addEventField(IngestHelperInterface helper, RawRecordContainer event, String fieldName, long countDelta, boolean frequency) {
+                if (!fieldName.equals("FIELD_2")) {
+                    super.addEventField(helper, event, fieldName, countDelta, frequency);
+                }
+            }
+
+            @Override
+            protected void addToFrequencyCounts(RawRecordContainer event, String fieldName, long countDelta) {
+                super.addToFrequencyCounts(event, fieldName, countDelta * 2);
+            }
+
+            @Override
+            protected void updateForIndexedField(IngestHelperInterface helper, RawRecordContainer event, Multimap<String,NormalizedContentInterface> fields,
+                            long countDelta, String loadDate, String tokenDesignator, String fieldName) {
+                if (!fieldName.equals("FIELD_2")) {
+                    super.updateForIndexedField(helper, event, fields, countDelta, loadDate, tokenDesignator, fieldName);
+                }
+            }
+
+            @Override
+            protected void updateForReverseIndexedField(IngestHelperInterface helper, RawRecordContainer event,
+                            Multimap<String,NormalizedContentInterface> fields, long countDelta, String loadDate, String tokenDesignator, String fieldName) {
+                super.updateForReverseIndexedField(helper, event, fields, countDelta, loadDate, "_REV", fieldName);
+            }
+
+            @Override
+            protected void update(List<datawave.data.type.Type<?>> types, RawRecordContainer event, Collection<NormalizedContentInterface> norms,
+                            String tokenDesignator, long countDelta, String loadDate, MetadataWithMostRecentDate mostRecentDatesByIdentifier,
+                            MetadataCounterGroup counts) {
+                // no type entries
+            }
+        };
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(8);
+        String aggregated = "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED;
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", aggregated, eventDate, encodeCount("20140402", 4L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", aggregated, eventDate, encodeCount("20140402", 2L));
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(2L));
+        for (String field : List.of("FIELD_1_REV", "FIELD_2_REV")) {
+            assertContainsMetadataTableEntry(field, "ri", aggregated, eventDate, encodeCount("20140402", 2L));
+            assertContainsLoadDateTableEntry(field, "FIELD_NAME" + DELIMITER + "shardReverseIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(2L));
+        }
+    }
+
+    /**
+     * Test that a subclass can suppress the tokenized content entries, which are added once per event.
+     */
+    @Test
+    public void testSubclassSuppressesTokenizedContent() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA BETA");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        ContentIngestHelper helper = createContentIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addContentIndexField("FIELD_1");
+
+        this.eventMetadata = new EventMetadata(SHARD_TABLE_NAME, METADATA_TABLE_NAME, LOAD_DATE_TABLE_NAME, SHARD_INDEX_TABLE_NAME,
+                        SHARD_REVERSE_INDEX_TABLE_NAME, true) {
+            @Override
+            protected void addTokenizedContent(IngestHelperInterface helper, RawRecordContainer event, Multimap<String,NormalizedContentInterface> fields,
+                            long countDelta, String loadDate) {
+                // no tokenized content entries
+            }
+        };
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Only the event and frequency entries are left.
+        collectBulkEntries();
+        assertTotalBulkEntries(2);
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 1L));
+    }
+
+    /**
+     * Test that a subclass can call the extension points itself after an event was added.
+     */
+    @Test
+    public void testSubclassCallsUpdateAfterAddEvent() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA");
+        givenFieldValue("FIELD_1", "BETA");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+
+        this.eventMetadata = new EventMetadata(SHARD_TABLE_NAME, METADATA_TABLE_NAME, LOAD_DATE_TABLE_NAME, SHARD_INDEX_TABLE_NAME,
+                        SHARD_REVERSE_INDEX_TABLE_NAME, true) {
+            @Override
+            protected void addEvent(IngestHelperInterface helper, RawRecordContainer event, Multimap<String,NormalizedContentInterface> fields,
+                            boolean frequency, boolean shouldIncludeLoadDates, long loadDateInMillis) {
+                super.addEvent(helper, event, fields, frequency, shouldIncludeLoadDates, loadDateInMillis);
+                updateForIndexedField(helper, event, fields, 1L, "20140405", "_EXTRA", "FIELD_1");
+            }
+        };
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(4);
+        String aggregated = "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED;
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", aggregated, eventDate, encodeCount("20140402", 2L));
+        assertContainsMetadataTableEntry("FIELD_1_EXTRA", "i", aggregated, eventDate, encodeCount("20140402", 2L));
+        assertContainsLoadDateTableEntry("FIELD_1_EXTRA", "FIELD_NAME" + DELIMITER + "shardIndex", "20140405" + DELIMITER + "xyzabc", encodeCount(2L));
+    }
+
+    /**
+     * Test that updateLoadDateCounters is called once for the values that share an indexed field name, with the number of values as the delta.
+     */
+    @Test
+    public void testLoadDateCountersAreUpdatedOncePerIndexedName() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "ALPHA");
+        givenFieldValue("FIELD_1", "BETA");
+        givenFieldValue("FIELD_1", "GAMMA DELTA");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addIndexedField("FIELD_1");
+
+        List<String> calls = new ArrayList<>();
+        this.eventMetadata = new EventMetadata(SHARD_TABLE_NAME, METADATA_TABLE_NAME, LOAD_DATE_TABLE_NAME, SHARD_INDEX_TABLE_NAME,
+                        SHARD_REVERSE_INDEX_TABLE_NAME, true) {
+            @Override
+            protected void updateLoadDateCounters(MetadataCounterGroup countGroup, RawRecordContainer event, String fieldName, long countDelta,
+                            String loadDate) {
+                calls.add(fieldName + " " + countDelta + " " + loadDate);
+                super.updateLoadDateCounters(countGroup, event, fieldName, countDelta, loadDate);
+            }
+        };
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", getMillis("20140402"), helper), fieldValues, loadDate);
+
+        assertEquals(List.of("FIELD_1 3 20140404"), calls);
+        collectBulkEntries();
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(3L));
     }
 
     // Return the given date as millis.
@@ -535,6 +943,10 @@ public class EventMetadataTest {
         @Override
         public List<datawave.data.type.Type<?>> getDataTypes(String fieldName) {
             return dataTypes.get(fieldName);
+        }
+
+        private void setDeleteMode(boolean deleteMode) {
+            this.deleteMode = deleteMode;
         }
 
         private void addDataType(String field, datawave.data.type.Type<?> dataType) {

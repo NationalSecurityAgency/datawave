@@ -76,6 +76,18 @@ public class MetadataCounterGroupTest {
     }
 
     @Test
+    public void testPartsThatConcatenateAlikeAreCountedSeparately() {
+        MetadataCounterGroup counters = new MetadataCounterGroup(COLUMN_FAMILY);
+        counters.addToCount(1, "csvX", "FIELD", date);
+        counters.addToCount(2, "csv", "XFIELD", date);
+
+        assertEquals(2, counters.getEntries().size());
+        for (MetadataCounterGroup.Components entry : counters.getEntries()) {
+            assertEquals(entry.getDataType().equals("csvX") ? 1 : 2, entry.getCount());
+        }
+    }
+
+    @Test
     public void testAssignments() {
         MetadataCounterGroup counters = new MetadataCounterGroup(COLUMN_FAMILY);
         counters.addToCount(1, dataType, fieldName, date);

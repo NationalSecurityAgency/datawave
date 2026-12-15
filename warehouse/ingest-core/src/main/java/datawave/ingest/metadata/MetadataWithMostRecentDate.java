@@ -11,25 +11,20 @@ import com.google.common.base.Objects;
 public class MetadataWithMostRecentDate {
     public static final String IGNORED_NORMALIZER_CLASS = null;
     private final Text columnFamily;
-    private Map<String,Components> mostRecentDates = new HashMap<>();
+    private Map<MetadataKey,Components> mostRecentDates = new HashMap<>();
+    // reused for every lookup, so that updating an existing entry allocates nothing
+    private final MetadataKey probe = new MetadataKey();
 
     public MetadataWithMostRecentDate(Text columnFamily) {
         this.columnFamily = columnFamily;
     }
 
-    private static String createKey(String fieldName, String dataTypeOutputName, String normalizerClassName) {
-        String key = fieldName + dataTypeOutputName;
-        if (null != normalizerClassName) {
-            key += normalizerClassName;
-        }
-        return key;
-    }
-
     public void createOrUpdate(String fieldName, String dataTypeOutputName, String normalizerClassName, long eventDate) {
-        String identifier = createKey(fieldName, dataTypeOutputName, normalizerClassName);
-        Components value = mostRecentDates.get(identifier);
+        // the same treatment of null parts as the old concatenated key: a null name became "null", and a null normalizer was left out
+        MetadataKey key = probe.set(String.valueOf(fieldName), String.valueOf(dataTypeOutputName), null == normalizerClassName ? "" : normalizerClassName);
+        Components value = mostRecentDates.get(key);
         if (null == value) {
-            mostRecentDates.put(identifier, new Components(fieldName, dataTypeOutputName, normalizerClassName, eventDate));
+            mostRecentDates.put(key.copy(), new Components(fieldName, dataTypeOutputName, normalizerClassName, eventDate));
         } else if (eventDate > value.getMostRecentDate()) {
             value.setMostRecentDate(eventDate);
         }

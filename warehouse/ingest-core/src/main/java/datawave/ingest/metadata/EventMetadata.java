@@ -4,8 +4,10 @@ import static org.slf4j.LoggerFactory.getLogger;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.ObjLongConsumer;
 
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Value;
@@ -88,6 +90,10 @@ import datawave.util.time.DateHelper;
  * <td>Count (See SummingCombiner.VARLEN)</td>
  * </tr>
  * </table>
+ * <p>
+ * The protected methods that {@code addEvent} calls are extension points: a subclass may override them to skip, change or add entries, or call them itself.
+ * None of them is called once per value: a field's values are passed together, and {@link #updateLoadDateCounters} is called once for each run of consecutive
+ * values with the same indexed field name.
  */
 public class EventMetadata implements RawRecordMetadata {
 
@@ -112,6 +118,10 @@ public class EventMetadata implements RawRecordMetadata {
     private final MetadataCounterGroup reverseIndexedCounts = new MetadataCounterGroup(MetadataColumnFamilyConstants.COLF_RI);
 
     private boolean writeFrequencyCounts = false;
+
+    // the event and load days, formatted once per day rather than once per field and value
+    private final DayFormatter eventDays = new DayFormatter();
+    private final DayFormatter loadDays = new DayFormatter();
 
     /**
      * @param shardTableName
@@ -164,10 +174,11 @@ public class EventMetadata implements RawRecordMetadata {
          */
         long countDelta = getCountDelta(helper);
 
-        String loadDateStr = shouldIncludeLoadDates ? DateHelper.format(loadDateInMillis) : null;
+        String loadDateStr = shouldIncludeLoadDates ? loadDays.format(loadDateInMillis) : null;
 
-        for (String fieldName : fields.keySet()) {
-            long fieldDelta = countDelta * fields.get(fieldName).size();
+        for (Map.Entry<String,Collection<NormalizedContentInterface>> entry : fields.asMap().entrySet()) {
+            String fieldName = entry.getKey();
+            long fieldDelta = countDelta * entry.getValue().size();
             addEventField(helper, event, fieldName, fieldDelta, frequency);
 
             // if the field is indexed, reverse-indexed, or normalized, we need to write a dataType entry
@@ -194,7 +205,7 @@ public class EventMetadata implements RawRecordMetadata {
                 log.debug("{} has a data type", fieldName);
                 // write a dataType entry
                 // using either the assigned dataType or the default dataType
-                update(helper.getDataTypes(fieldName), event, fields.get(fieldName), "", 0, null, this.dataTypeFieldsInfo, null);
+                update(helper.getDataTypes(fieldName), event, entry.getValue(), "", 0, null, this.dataTypeFieldsInfo, null);
             } else {
                 log.debug("{} apparently has no data type", fieldName);
             }
@@ -240,7 +251,7 @@ public class EventMetadata implements RawRecordMetadata {
     }
 
     protected void addToFrequencyCounts(RawRecordContainer event, String fieldName, long countDelta) {
-        String date = DateHelper.format(event.getDate());
+        String date = eventDays.format(event.getDate());
         frequencyCounts.addToCount(countDelta, event.getDataType().outputName(), fieldName, date);
     }
 
@@ -262,17 +273,16 @@ public class EventMetadata implements RawRecordMetadata {
     protected void update(List<datawave.data.type.Type<?>> types, RawRecordContainer event, Collection<NormalizedContentInterface> norms,
                     String tokenDesignator, long countDelta, String loadDate, MetadataWithMostRecentDate mostRecentDatesByIdentifier,
                     MetadataCounterGroup counts) {
-        Type dataType = event.getDataType();
+        String dataType = event.getDataType().outputName();
         long eventDate = event.getDate();
-        for (NormalizedContentInterface norm : norms) {
+        forEachIndexedField(norms, tokenDesignator, (field, count) -> {
             for (datawave.data.type.Type<?> type : types) {
-                mostRecentDatesByIdentifier.createOrUpdate(norm.getIndexedFieldName() + tokenDesignator, dataType.outputName(), type.getClass().getName(),
-                                eventDate);
+                mostRecentDatesByIdentifier.createOrUpdate(field, dataType, type.getClass().getName(), eventDate);
                 if (null != loadDate) {
-                    updateLoadDateCounters(counts, event, norm.getIndexedFieldName() + tokenDesignator, countDelta, loadDate);
+                    updateLoadDateCounters(counts, event, field, count * countDelta, loadDate);
                 }
             }
-        }
+        });
     }
 
     protected void update(String[] names, RawRecordContainer event, Collection<NormalizedContentInterface> norms,
@@ -295,14 +305,14 @@ public class EventMetadata implements RawRecordMetadata {
 
     protected void update(RawRecordContainer event, Collection<NormalizedContentInterface> norms, String tokenDesignator, long countDelta, String loadDate,
                     MetadataWithMostRecentDate mostRecentDatesByIdentifier, MetadataCounterGroup counts) {
-        Type dataType = event.getDataType();
+        String dataType = event.getDataType().outputName();
         long eventDate = event.getDate();
-        for (NormalizedContentInterface norm : norms) {
-            mostRecentDatesByIdentifier.createOrUpdate(norm.getIndexedFieldName() + tokenDesignator, dataType.outputName(), null, eventDate);
+        forEachIndexedField(norms, tokenDesignator, (field, count) -> {
+            mostRecentDatesByIdentifier.createOrUpdate(field, dataType, null, eventDate);
             if (null != loadDate) {
-                updateLoadDateCounters(counts, event, norm.getIndexedFieldName() + tokenDesignator, countDelta, loadDate);
+                updateLoadDateCounters(counts, event, field, count * countDelta, loadDate);
             }
-        }
+        });
     }
 
     protected void update(RawRecordContainer event, Collection<NormalizedContentInterface> norms, String tokenDesignator, long countDelta, String loadDate,
@@ -318,13 +328,43 @@ public class EventMetadata implements RawRecordMetadata {
 
     protected void update(RawRecordContainer event, Collection<NormalizedContentInterface> norms, String tokenDesignator, long countDelta, String loadDate,
                     MetadataCounterGroup metadata, MetadataCounterGroup counts) {
-        for (NormalizedContentInterface norm : norms) {
-            String field = norm.getIndexedFieldName() + tokenDesignator;
-            metadata.addToCount(countDelta, event.getDataType().outputName(), field, DateHelper.format(event.getDate()));
+        String dataType = event.getDataType().outputName();
+        String eventDay = eventDays.format(event.getDate());
+        forEachIndexedField(norms, tokenDesignator, (field, count) -> {
+            metadata.addToCount(count * countDelta, dataType, field, eventDay);
             if (null != loadDate) {
-                updateLoadDateCounters(counts, event, field, countDelta, loadDate);
+                updateLoadDateCounters(counts, event, field, count * countDelta, loadDate);
             }
+        });
+    }
+
+    /**
+     * Pass each indexed field name, plus the token designator, to the action with the number of values that carry it. Consecutive values with the same name are
+     * passed as one, so a field whose values all have the same name, which is what {@code BaseIngestHelper} produces, makes one call. A name that comes back
+     * after another one is passed again.
+     */
+    private static void forEachIndexedField(Collection<NormalizedContentInterface> norms, String tokenDesignator, ObjLongConsumer<String> action) {
+        String name = null;
+        long count = 0;
+        for (NormalizedContentInterface norm : norms) {
+            String next = norm.getIndexedFieldName();
+            if (count > 0 && !Objects.equals(next, name)) {
+                action.accept(withDesignator(name, tokenDesignator), count);
+                count = 0;
+            }
+            name = next;
+            count++;
         }
+        if (count > 0) {
+            action.accept(withDesignator(name, tokenDesignator), count);
+        }
+    }
+
+    /**
+     * The name plus the token designator, without building a new string when there is no designator. A null name becomes "null", as concatenation makes it.
+     */
+    private static String withDesignator(String indexedFieldName, String tokenDesignator) {
+        return NO_TOKEN_DESIGNATOR.equals(tokenDesignator) ? String.valueOf(indexedFieldName) : indexedFieldName + tokenDesignator;
     }
 
     protected void updateMetadata(MetadataWithMostRecentDate metadataInfo, @SuppressWarnings("UnusedParameters") IngestHelperInterface helper,
@@ -350,10 +390,12 @@ public class EventMetadata implements RawRecordMetadata {
             String tokenDesignator = Objects.toString(((AbstractContentIngestHelper) helper).getTokenFieldNameDesignator(), "");
             AbstractContentIngestHelper h = (AbstractContentIngestHelper) helper;
             for (String field : fields.keySet()) {
-                String fieldTokenDesignator = h.isContentIndexField(field) ? tokenDesignator : "";
-                if (h.isContentIndexField(field) || h.isIndexListField(field)) {
+                boolean contentIndexField = h.isContentIndexField(field);
+                boolean indexListField = h.isIndexListField(field);
+                String fieldTokenDesignator = contentIndexField ? tokenDesignator : "";
+                if (contentIndexField || indexListField) {
                     updateForIndexedField(helper, event, fields, countDelta, loadDate, fieldTokenDesignator, field);
-                    termFrequencyFieldsInfo.createOrUpdate(field + fieldTokenDesignator, event.getDataType().outputName(),
+                    termFrequencyFieldsInfo.createOrUpdate(withDesignator(field, fieldTokenDesignator), event.getDataType().outputName(),
                                     MetadataWithMostRecentDate.IGNORED_NORMALIZER_CLASS, event.getDate());
                 }
 
@@ -362,12 +404,12 @@ public class EventMetadata implements RawRecordMetadata {
                 }
 
                 // Update the T record for tokens in addition to the base fields.
-                if (h.isContentIndexField(field)) {
+                if (contentIndexField) {
                     update(helper.getDataTypes(field), event, fields.get(field), fieldTokenDesignator, 0, null, this.dataTypeFieldsInfo, null);
                 }
 
                 // Add T record indexed list field, as well as its token. Tokenized fields are always text and are not normalized in the handler
-                if (h.isIndexListField(field)) {
+                if (indexListField) {
                     log.debug("{} as a data type", field);
                     // write a dataType entry
                     // using either the assigned dataType or the default dataType
@@ -395,6 +437,21 @@ public class EventMetadata implements RawRecordMetadata {
         }
     }
 
+    /**
+     * Add to a field's load date count. This is called once for each run of consecutive values with the same indexed field name, so an override must use
+     * {@code countDelta} rather than count its calls.
+     *
+     * @param countGroup
+     *            the counts to add to
+     * @param event
+     *            the event
+     * @param fieldName
+     *            the indexed field name, including any token designator
+     * @param countDelta
+     *            the amount to add: the number of values, negative when deleting
+     * @param loadDate
+     *            the load date as yyyyMMdd, or null to add nothing
+     */
     protected void updateLoadDateCounters(MetadataCounterGroup countGroup, RawRecordContainer event, String fieldName, long countDelta, String loadDate) {
         if (null != loadDate) {
             countGroup.addToCount(countDelta, event.getDataType().outputName(), fieldName, loadDate);
@@ -485,5 +542,24 @@ public class EventMetadata implements RawRecordMetadata {
         this.reverseIndexedCounts.clear();
 
         this.reverseIndexedFieldsLoadDateCounts.clear();
+    }
+
+    /**
+     * Formats epoch millis as {@link DateHelper#format(long)} does (yyyyMMdd in UTC), reusing the last result while the day stays the same. A UTC day is
+     * exactly 86,400,000 ms, so the day number decides the formatted string.
+     */
+    private static final class DayFormatter {
+        private static final long MILLIS_PER_DAY = 86_400_000L;
+        private long day;
+        private String formatted;
+
+        String format(long millis) {
+            long d = Math.floorDiv(millis, MILLIS_PER_DAY);
+            if (formatted == null || d != day) {
+                formatted = DateHelper.format(millis);
+                day = d;
+            }
+            return formatted;
+        }
     }
 }
