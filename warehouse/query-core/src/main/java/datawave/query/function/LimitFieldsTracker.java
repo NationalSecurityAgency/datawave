@@ -13,10 +13,10 @@ import datawave.query.attributes.Attribute;
 /**
  * Provides useful tracking of a number of different properties for use with {@link LimitFields}.
  */
-public class LimitFieldsTracker {
+class LimitFieldsTracker {
 
     private final Multimap<String,MatchingFieldHits> matchingFieldGroups;
-    private final Set<FieldName.GroupAndInstance> matchingGroups;
+    private final Set<LimitFieldsFieldName.GroupAndInstance> matchingGroups;
     private final Multimap<String,PotentialMatch> potentialMatches;
     private final CountMap fieldCounts = new CountMap();
     private final CountMap hitCounts = new CountMap();
@@ -34,7 +34,7 @@ public class LimitFieldsTracker {
         return String.valueOf(attr.getData());
     }
 
-    public LimitFieldsTracker(Set<Set<String>> matchingFieldSets) {
+    LimitFieldsTracker(Set<Set<String>> matchingFieldSets) {
         matchingFieldGroups = HashMultimap.create();
         if (matchingFieldSets != null) {
             for (Set<String> matchingFieldSet : matchingFieldSets) {
@@ -56,7 +56,7 @@ public class LimitFieldsTracker {
      * @param attr
      *            the attribute
      */
-    public void addHit(FieldName fieldName, Attribute<?> attr) {
+    public void addHit(LimitFieldsFieldName fieldName, Attribute<?> attr) {
         String fieldNoGrouping = fieldName.getBaseName();
         if (matchingFieldGroups.containsKey(fieldNoGrouping)) {
             for (MatchingFieldHits matchingFieldGroup : matchingFieldGroups.get(fieldNoGrouping)) {
@@ -73,7 +73,7 @@ public class LimitFieldsTracker {
      * @param attr
      *            the attribute
      */
-    public void addPotential(FieldName fieldName, Attribute<?> attr) {
+    public void addPotential(LimitFieldsFieldName fieldName, Attribute<?> attr) {
         if (matchingFieldGroups.containsKey(fieldName.getBaseName()) && fieldName.isGrouped()) {
             potentialMatches.put(fieldName.getBaseName(), new PotentialMatch(fieldName.getGroupAndInstance(), getStringValue(attr)));
         }
@@ -114,7 +114,7 @@ public class LimitFieldsTracker {
      *            the field name
      * @return true if there is a matching group, or false otherwise
      */
-    public boolean isMatchingGroup(FieldName fieldName) {
+    public boolean isMatchingGroup(LimitFieldsFieldName fieldName) {
         return fieldName.isGrouped() && matchingGroups.contains(fieldName.getGroupAndInstance());
     }
 
@@ -228,10 +228,10 @@ public class LimitFieldsTracker {
      * value from one of the matching field sets.
      */
     private static class PotentialMatch {
-        private final FieldName.GroupAndInstance groupAndInstance;
+        private final LimitFieldsFieldName.GroupAndInstance groupAndInstance;
         private final String value;
 
-        PotentialMatch(FieldName.GroupAndInstance groupAndInstance, String value) {
+        PotentialMatch(LimitFieldsFieldName.GroupAndInstance groupAndInstance, String value) {
             this.groupAndInstance = groupAndInstance;
             this.value = value;
         }

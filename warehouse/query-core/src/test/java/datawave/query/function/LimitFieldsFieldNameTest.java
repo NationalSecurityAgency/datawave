@@ -9,19 +9,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
-import datawave.query.function.FieldName.GroupAndInstance;
+import datawave.query.function.LimitFieldsFieldName.GroupAndInstance;
 
-public class FieldNameTest {
+public class LimitFieldsFieldNameTest {
 
     @Test
     public void testGroupedFieldParses() {
-        FieldName fieldName = FieldName.of("FOO_3.FOO.4.5");
+        LimitFieldsFieldName fieldName = LimitFieldsFieldName.of("FOO_3.FOO.4.5");
         assertTrue(fieldName.isGrouped());
         assertEquals("FOO_3.FOO.4.5", fieldName.getName());
         assertEquals("FOO", fieldName.getGroupAndInstance().getGroup());
         assertEquals("5", fieldName.getGroupAndInstance().getInstance());
 
-        fieldName = FieldName.of("FOO_3_BAR.FOO.4");
+        fieldName = LimitFieldsFieldName.of("FOO_3_BAR.FOO.4");
         assertTrue(fieldName.isGrouped());
         assertEquals("FOO", fieldName.getGroupAndInstance().getGroup());
         assertEquals("4", fieldName.getGroupAndInstance().getInstance());
@@ -33,7 +33,7 @@ public class FieldNameTest {
      */
     @Test
     public void testGroupIsSecondTokenInstanceIsLast() {
-        FieldName fieldName = FieldName.of("CAT.PET.0");
+        LimitFieldsFieldName fieldName = LimitFieldsFieldName.of("CAT.PET.0");
         assertTrue(fieldName.isGrouped());
         assertEquals("CAT.PET.0", fieldName.getName());
         assertEquals("PET", fieldName.getGroupAndInstance().getGroup());
@@ -46,12 +46,12 @@ public class FieldNameTest {
      */
     @Test
     public void testTrailingPeriodsAreIgnored() {
-        FieldName fieldName = FieldName.of("A.B.C.");
+        LimitFieldsFieldName fieldName = LimitFieldsFieldName.of("A.B.C.");
         assertTrue(fieldName.isGrouped());
         assertEquals("B", fieldName.getGroupAndInstance().getGroup());
         assertEquals("C", fieldName.getGroupAndInstance().getInstance());
 
-        fieldName = FieldName.of("A.B.C..");
+        fieldName = LimitFieldsFieldName.of("A.B.C..");
         assertTrue(fieldName.isGrouped());
         assertEquals("B", fieldName.getGroupAndInstance().getGroup());
         assertEquals("C", fieldName.getGroupAndInstance().getInstance());
@@ -60,7 +60,7 @@ public class FieldNameTest {
     @Test
     public void testUngroupedFieldsHaveNoGroupAndInstance() {
         for (String field : new String[] {"FOO_3", "FOO_3_BAR.", "FOO_3_BAR.FOO", "FOO_3_BAR.FOO.", "FOO_3_BAR.."}) {
-            FieldName fieldName = FieldName.of(field);
+            LimitFieldsFieldName fieldName = LimitFieldsFieldName.of(field);
             assertFalse(fieldName.isGrouped(), field);
             assertEquals(field, fieldName.getName());
             assertNull(fieldName.getGroupAndInstance(), field);
@@ -68,18 +68,18 @@ public class FieldNameTest {
     }
 
     /**
-     * The whole point of the split: a {@link FieldName} is equal only to another with the same name, while its {@link GroupAndInstance} identity matches across
-     * sibling fields with different names but the same group and instance (e.g. NAME.PERSON.1 and AGE.PERSON.1).
+     * The whole point of the split: a {@link LimitFieldsFieldName} is equal only to another with the same name, while its {@link GroupAndInstance} identity
+     * matches across sibling fields with different names but the same group and instance (e.g. NAME.PERSON.1 and AGE.PERSON.1).
      */
     @Test
     public void testFieldNameEqualityVersusGroupAndInstanceEquality() {
-        FieldName name = FieldName.of("NAME.PERSON.1");
-        FieldName age = FieldName.of("AGE.PERSON.1");
+        LimitFieldsFieldName name = LimitFieldsFieldName.of("NAME.PERSON.1");
+        LimitFieldsFieldName age = LimitFieldsFieldName.of("AGE.PERSON.1");
 
         // FieldName equality is over the full name - different names are not equal
         assertNotEquals(name, age);
-        assertEquals(name, FieldName.of("NAME.PERSON.1"));
-        assertEquals(name.hashCode(), FieldName.of("NAME.PERSON.1").hashCode());
+        assertEquals(name, LimitFieldsFieldName.of("NAME.PERSON.1"));
+        assertEquals(name.hashCode(), LimitFieldsFieldName.of("NAME.PERSON.1").hashCode());
 
         // GroupAndInstance identity is shared across the two sibling fields
         assertEquals(name.getGroupAndInstance(), age.getGroupAndInstance());
@@ -89,64 +89,64 @@ public class FieldNameTest {
     @Test
     public void testGroupAndInstanceHashCodeAndEquals() {
         // Equal group/instance (different field components)
-        GroupAndInstance t1 = FieldName.of("FOO_3.FOO.4.3").getGroupAndInstance();
-        GroupAndInstance t2 = FieldName.of("FOO_4.FOO.5.3").getGroupAndInstance();
+        GroupAndInstance t1 = LimitFieldsFieldName.of("FOO_3.FOO.4.3").getGroupAndInstance();
+        GroupAndInstance t2 = LimitFieldsFieldName.of("FOO_4.FOO.5.3").getGroupAndInstance();
         assertEquals(t1, t2);
         assertEquals(t1.hashCode(), t2.hashCode());
 
         // Equal group/instance (different field component)
-        t1 = FieldName.of("F_1.FOO.4.3").getGroupAndInstance();
-        t2 = FieldName.of("FOO_4.FOO.5.3").getGroupAndInstance();
+        t1 = LimitFieldsFieldName.of("F_1.FOO.4.3").getGroupAndInstance();
+        t2 = LimitFieldsFieldName.of("FOO_4.FOO.5.3").getGroupAndInstance();
         assertEquals(t1, t2);
         assertEquals(t1.hashCode(), t2.hashCode());
 
         // Mismatch group
-        t1 = FieldName.of("FOO_3.FOO.4.3").getGroupAndInstance();
-        t2 = FieldName.of("FOO_4.AB.5.3").getGroupAndInstance();
+        t1 = LimitFieldsFieldName.of("FOO_3.FOO.4.3").getGroupAndInstance();
+        t2 = LimitFieldsFieldName.of("FOO_4.AB.5.3").getGroupAndInstance();
         assertNotEquals(t1, t2);
 
         // Mismatch instance
-        t1 = FieldName.of("FOO_3.FOO.4.30").getGroupAndInstance();
-        t2 = FieldName.of("FOO_3.FOO.5.40").getGroupAndInstance();
+        t1 = LimitFieldsFieldName.of("FOO_3.FOO.4.30").getGroupAndInstance();
+        t2 = LimitFieldsFieldName.of("FOO_3.FOO.5.40").getGroupAndInstance();
         assertNotEquals(t1, t2);
 
         // Mismatch instance
-        t1 = FieldName.of("FOO_3.FOO.4.30").getGroupAndInstance();
-        t2 = FieldName.of("FOO_3.FOO.5.31").getGroupAndInstance();
+        t1 = LimitFieldsFieldName.of("FOO_3.FOO.4.30").getGroupAndInstance();
+        t2 = LimitFieldsFieldName.of("FOO_3.FOO.5.31").getGroupAndInstance();
         assertNotEquals(t1, t2);
     }
 
     /**
-     * The static {@link FieldName#baseName(String)} strips the grouping context (everything from the first period on), or returns the field itself when there
-     * is no period. The all-dot inputs pin the indexOf-not-split requirement: a split-based implementation would throw an ArrayIndexOutOfBoundsException on
-     * these because {@code ".".split("\\.")} returns a length-0 array (trailing empty tokens are stripped).
+     * The static {@link LimitFieldsFieldName#baseName(String)} strips the grouping context (everything from the first period on), or returns the field itself
+     * when there is no period. The all-dot inputs pin the indexOf-not-split requirement: a split-based implementation would throw an
+     * ArrayIndexOutOfBoundsException on these because {@code ".".split("\\.")} returns a length-0 array (trailing empty tokens are stripped).
      */
     @Test
     public void testStaticBaseName() {
-        assertEquals("FOO", FieldName.baseName("FOO.BAR.1"));
-        assertEquals("FOO_3_BAR", FieldName.baseName("FOO_3_BAR.FOO")); // dotted but ungrouped
-        assertEquals("FOO", FieldName.baseName("FOO")); // no dot
-        assertEquals("", FieldName.baseName(""));
-        assertEquals("FOO", FieldName.baseName("FOO."));
-        assertEquals("", FieldName.baseName(".FOO"));
+        assertEquals("FOO", LimitFieldsFieldName.baseName("FOO.BAR.1"));
+        assertEquals("FOO_3_BAR", LimitFieldsFieldName.baseName("FOO_3_BAR.FOO")); // dotted but ungrouped
+        assertEquals("FOO", LimitFieldsFieldName.baseName("FOO")); // no dot
+        assertEquals("", LimitFieldsFieldName.baseName(""));
+        assertEquals("FOO", LimitFieldsFieldName.baseName("FOO."));
+        assertEquals("", LimitFieldsFieldName.baseName(".FOO"));
         // All-dot inputs: a splits[0]-based implementation would throw ArrayIndexOutOfBoundsException here.
-        assertEquals("", FieldName.baseName("."));
-        assertEquals("", FieldName.baseName(".."));
+        assertEquals("", LimitFieldsFieldName.baseName("."));
+        assertEquals("", LimitFieldsFieldName.baseName(".."));
     }
 
     /**
-     * The instance {@link FieldName#getBaseName()} agrees with the static method, and is memoized: repeated calls return the same reference.
+     * The instance {@link LimitFieldsFieldName#getBaseName()} agrees with the static method, and is memoized: repeated calls return the same reference.
      */
     @Test
     public void testInstanceBaseNameAgreesAndIsMemoized() {
-        FieldName grouped = FieldName.of("FOO.BAR.1");
-        assertEquals(FieldName.baseName("FOO.BAR.1"), grouped.getBaseName());
+        LimitFieldsFieldName grouped = LimitFieldsFieldName.of("FOO.BAR.1");
+        assertEquals(LimitFieldsFieldName.baseName("FOO.BAR.1"), grouped.getBaseName());
 
-        FieldName dottedUngrouped = FieldName.of("FOO_3_BAR.FOO");
-        assertEquals(FieldName.baseName("FOO_3_BAR.FOO"), dottedUngrouped.getBaseName());
+        LimitFieldsFieldName dottedUngrouped = LimitFieldsFieldName.of("FOO_3_BAR.FOO");
+        assertEquals(LimitFieldsFieldName.baseName("FOO_3_BAR.FOO"), dottedUngrouped.getBaseName());
 
-        FieldName noDot = FieldName.of("FOO");
-        assertEquals(FieldName.baseName("FOO"), noDot.getBaseName());
+        LimitFieldsFieldName noDot = LimitFieldsFieldName.of("FOO");
+        assertEquals(LimitFieldsFieldName.baseName("FOO"), noDot.getBaseName());
 
         // Memoization: the same reference is returned across calls.
         assertSame(grouped.getBaseName(), grouped.getBaseName());
@@ -158,10 +158,10 @@ public class FieldNameTest {
      */
     @Test
     public void testGroupAndInstanceIsMemoized() {
-        FieldName grouped = FieldName.of("NAME.PERSON.1");
+        LimitFieldsFieldName grouped = LimitFieldsFieldName.of("NAME.PERSON.1");
         assertSame(grouped.getGroupAndInstance(), grouped.getGroupAndInstance());
 
-        FieldName ungrouped = FieldName.of("FOO_3_BAR.FOO");
+        LimitFieldsFieldName ungrouped = LimitFieldsFieldName.of("FOO_3_BAR.FOO");
         assertNull(ungrouped.getGroupAndInstance());
         assertNull(ungrouped.getGroupAndInstance());
         assertFalse(ungrouped.isGrouped());

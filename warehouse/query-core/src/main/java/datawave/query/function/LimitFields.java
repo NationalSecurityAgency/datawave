@@ -109,7 +109,7 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
 
         // first pass is to set all of the hits to be kept, the misses to drop, and count em all
         for (Map.Entry<String,Attribute<? extends Comparable<?>>> de : document.entrySet()) {
-            FieldName fieldName = FieldName.of(de.getKey());
+            LimitFieldsFieldName fieldName = LimitFieldsFieldName.of(de.getKey());
             String keyNoGrouping = fieldName.getBaseName();
 
             // if there is an _ANYFIELD_ entry in the limitFieldsMap, then insert every key that is not yet in the map, using the
@@ -188,7 +188,8 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
      * @param value
      *            the attribute
      */
-    private void evaluateForHit(LimitFieldsTracker tracker, HitTermContext hitTermContext, FieldName fieldName, Attribute<? extends Comparable<?>> value) {
+    private void evaluateForHit(LimitFieldsTracker tracker, HitTermContext hitTermContext, LimitFieldsFieldName fieldName,
+                    Attribute<? extends Comparable<?>> value) {
         String keyNoGrouping = fieldName.getBaseName();
         if (isHit(fieldName, value, hitTermContext)) {
             tracker.incrementHit(keyNoGrouping);
@@ -214,7 +215,7 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
      *            the hit term context
      * @return true if a hit
      */
-    private boolean isHit(FieldName fieldName, Attribute<?> attr, HitTermContext hitTermContext) {
+    private boolean isHit(LimitFieldsFieldName fieldName, Attribute<?> attr, HitTermContext hitTermContext) {
         if (hitTermContext.isEmpty()) {
             return false;
         } else if (hitTermContext.containsFieldWithGrouping(fieldName.getName()) && hitTermContext.isAttributeHitTerm(attr)) {
@@ -243,7 +244,7 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
         tracker.processMatches();
         if (tracker.hasMatches()) {
             for (Map.Entry<String,Attribute<? extends Comparable<?>>> de : document.entrySet()) {
-                FieldName fieldName = FieldName.of(de.getKey());
+                LimitFieldsFieldName fieldName = LimitFieldsFieldName.of(de.getKey());
 
                 // if this was a limited field
                 if (isLimited(fieldName.getBaseName())) {
@@ -284,7 +285,7 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
     private void retainNonHitsUpToLimit(Document document, LimitFieldsTracker tracker) {
         // Third pass is to set any misses back to be kept if the limit allows
         for (Map.Entry<String,Attribute<? extends Comparable<?>>> de : document.entrySet()) {
-            FieldName fieldName = FieldName.of(de.getKey());
+            LimitFieldsFieldName fieldName = LimitFieldsFieldName.of(de.getKey());
             String keyNoGrouping = fieldName.getBaseName();
 
             // Look for the key without the grouping context
@@ -338,7 +339,7 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
      * @param attribute
      *            the attribute
      */
-    private void markNonHitAsHit(FieldName fieldName, LimitFieldsTracker tracker, Attribute<?> attribute) {
+    private void markNonHitAsHit(LimitFieldsFieldName fieldName, LimitFieldsTracker tracker, Attribute<?> attribute) {
         attribute.setToKeep(true);
         tracker.incrementHit(fieldName.getBaseName());
         tracker.decrementNonHit(fieldName.getBaseName());
@@ -417,13 +418,13 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
 
     static class HitTermContext {
         private final Set<String> termNames;
-        private final Set<FieldName.GroupAndInstance> groupingSet;
+        private final Set<LimitFieldsFieldName.GroupAndInstance> groupingSet;
         private final Set<Attribute<?>> termAttributes;
         // hit term value string to the metadata keys of the hit term attributes carrying that value. Multiple hit terms
         // may share a value (e.g. the same value under different visibilities, or in event and index forms).
         private final Map<String,Set<Key>> termDataMap;
 
-        HitTermContext(Set<String> fieldNames, Set<FieldName.GroupAndInstance> groupingSet, Set<Attribute<?>> attributes) {
+        HitTermContext(Set<String> fieldNames, Set<LimitFieldsFieldName.GroupAndInstance> groupingSet, Set<Attribute<?>> attributes) {
             this.termNames = fieldNames;
             this.groupingSet = groupingSet;
             this.termAttributes = attributes;
@@ -440,7 +441,7 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
          *            the group and instance to test
          * @return true if the group and instance is present, otherwise false
          */
-        boolean hasGroupAndInstance(FieldName.GroupAndInstance token) {
+        boolean hasGroupAndInstance(LimitFieldsFieldName.GroupAndInstance token) {
             return groupingSet.contains(token);
         }
 
@@ -494,7 +495,7 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
          *
          * @return the group and instance set
          */
-        Set<FieldName.GroupAndInstance> getGroupAndInstanceSet() {
+        Set<LimitFieldsFieldName.GroupAndInstance> getGroupAndInstanceSet() {
             return groupingSet;
         }
 
@@ -537,9 +538,9 @@ public class LimitFields implements Function<Entry<Key,Document>,Entry<Key,Docum
             }
 
             HitTermContext build() {
-                Set<FieldName.GroupAndInstance> groupSet = new HashSet<>(hitTermFields.size());
+                Set<LimitFieldsFieldName.GroupAndInstance> groupSet = new HashSet<>(hitTermFields.size());
                 for (String field : hitTermFields) {
-                    FieldName fieldName = FieldName.of(field);
+                    LimitFieldsFieldName fieldName = LimitFieldsFieldName.of(field);
                     if (fieldName.isGrouped()) {
                         groupSet.add(fieldName.getGroupAndInstance());
                     }

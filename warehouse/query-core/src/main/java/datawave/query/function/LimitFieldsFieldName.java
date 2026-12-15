@@ -6,6 +6,9 @@ import org.apache.commons.lang3.builder.ReflectionToStringBuilder;
  * Represents a grouping-context field name of the form {@code BASE.GROUP.{intermediate}.INSTANCE}. For example, the field {@code CAT.PET.0} has base name
  * {@code CAT}, group {@code PET} and instance {@code 0}.
  * <p>
+ * This is a helper for {@link LimitFields} and {@link LimitFieldsTracker}, and its grouping rules are specific to them: unlike the general notion of grouping
+ * context (everything after the first period), a field is only grouped here with at least three tokens, and intermediate tokens are ignored.
+ * <p>
  * A field is considered grouped only when it has at least three dot-delimited tokens. When grouped, its {@link GroupAndInstance} identity is available via
  * {@link #getGroupAndInstance()}; otherwise that is null and {@link #isGrouped()} is false.
  * <p>
@@ -17,7 +20,7 @@ import org.apache.commons.lang3.builder.ReflectionToStringBuilder;
  * Equality is over the full {@link #getName() field name}. To compare two fields as belonging to the same group instance (independent of their names), compare
  * their {@link GroupAndInstance} values instead - see {@link GroupAndInstance}.
  */
-public final class FieldName {
+final class LimitFieldsFieldName {
     // Sentinel stored in the groupAndInstance memo to record that resolution has run and produced an ungrouped result. This lets us distinguish "not yet
     // computed" (null) from "computed, ungrouped" without a separate flag, keeping each memo a single reference write.
     private static final GroupAndInstance NOT_GROUPED = new GroupAndInstance("", "");
@@ -28,7 +31,7 @@ public final class FieldName {
     private String baseName;
     private GroupAndInstance groupAndInstance;
 
-    private FieldName(String name) {
+    private LimitFieldsFieldName(String name) {
         this.name = name;
     }
 
@@ -39,8 +42,8 @@ public final class FieldName {
      *            the field name
      * @return the field name; never null
      */
-    public static FieldName of(String field) {
-        return new FieldName(field);
+    static LimitFieldsFieldName of(String field) {
+        return new LimitFieldsFieldName(field);
     }
 
     /**
@@ -50,7 +53,7 @@ public final class FieldName {
      *            the field name
      * @return the base name
      */
-    public static String baseName(String field) {
+    static String baseName(String field) {
         // Deliberately implemented with indexOf/substring rather than split("\\."): split strips trailing empty tokens, so an all-dot input such as "."
         // yields a length-0 array and a splits[0]-based implementation would throw ArrayIndexOutOfBoundsException, whereas this correctly returns "".
         int index = field.indexOf('.');
@@ -125,9 +128,9 @@ public final class FieldName {
     public boolean equals(Object o) {
         if (this == o)
             return true;
-        if (!(o instanceof FieldName))
+        if (!(o instanceof LimitFieldsFieldName))
             return false;
-        return name.equals(((FieldName) o).name);
+        return name.equals(((LimitFieldsFieldName) o).name);
     }
 
     @Override
@@ -137,14 +140,14 @@ public final class FieldName {
 
     @Override
     public String toString() {
-        return "FieldName{name=" + name + '}';
+        return "LimitFieldsFieldName{name=" + name + '}';
     }
 
     /**
      * The group and instance identity parsed from a grouping-context field name, independent of the field name it came from. Two instances are equal when their
      * group and instance match, so a field such as {@code AGE.PERSON.1} matches {@code NAME.PERSON.1} as belonging to the same group instance.
      */
-    public static final class GroupAndInstance {
+    static final class GroupAndInstance {
         private final String group;
         private final String instance;
 
@@ -158,7 +161,7 @@ public final class FieldName {
          *
          * @return the group
          */
-        public String getGroup() {
+        String getGroup() {
             return group;
         }
 
@@ -167,7 +170,7 @@ public final class FieldName {
          *
          * @return the instance
          */
-        public String getInstance() {
+        String getInstance() {
             return instance;
         }
 
