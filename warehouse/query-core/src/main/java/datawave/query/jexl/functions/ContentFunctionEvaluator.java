@@ -1,5 +1,6 @@
 package datawave.query.jexl.functions;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -107,7 +108,8 @@ public abstract class ContentFunctionEvaluator {
             return false;
         }
 
-        // generate an intersection of event ids that cover all the terms
+        List<Set<String>> eventsByTerm = new ArrayList<>(terms.length);
+        Set<String> smallest = null;
         for (String term : terms) {
             if (term == null) {
                 if (log.isTraceEnabled()) {
@@ -131,15 +133,24 @@ public abstract class ContentFunctionEvaluator {
                 return false;
             }
 
-            if (eventIds == null) {
-                eventIds = new HashSet<>(tfList.eventIds());
-            } else {
-                eventIds.retainAll(tfList.eventIds());
+            Set<String> events = tfList.eventIds();
+            if (events.isEmpty()) {
+                return false;
             }
+            eventsByTerm.add(events);
+            if (smallest == null || events.size() < smallest.size()) {
+                smallest = events;
+            }
+        }
 
-            // search space pruned to zero, no reason to continue iterating through terms
-            if (eventIds.isEmpty()) {
-                break;
+        // Check the smallest candidate set against each term. Keep the phrase's term order for matching.
+        eventIds = new HashSet<>(smallest);
+        for (Set<String> events : eventsByTerm) {
+            if (events != smallest) {
+                eventIds.retainAll(events);
+                if (eventIds.isEmpty()) {
+                    break;
+                }
             }
         }
 
@@ -148,7 +159,7 @@ public abstract class ContentFunctionEvaluator {
          * terms present in the termOffsetMap
          */
 
-        if (eventIds == null || eventIds.isEmpty()) {
+        if (eventIds.isEmpty()) {
             if (log.isTraceEnabled()) {
                 log.trace("Failing process() because of an empty event id intersection across the terms");
             }
