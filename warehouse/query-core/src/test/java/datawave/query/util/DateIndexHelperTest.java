@@ -41,8 +41,9 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import com.github.benmanes.caffeine.cache.Cache;
 
+import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
-import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.ingest.mapreduce.handler.dateindex.DateIndexUtil;
 import datawave.query.MockAccumuloRecordWriter;
 import datawave.table.constants.TableName;
@@ -83,7 +84,7 @@ public class DateIndexHelperTest implements ApplicationContextAware {
         System.setProperty("file.encoding", "UTF8");
 
         // create mock instance and connector
-        InMemoryInstance i = new InMemoryInstance(DateIndexHelperTest.class.getName());
+        InMemoryAccumulo i = InMemoryAccumuloCache.getDefault().getOrCreate(DateIndexHelperTest.class.getName());
         client = new InMemoryAccumuloClient("root", i);
         recordWriter = new MockAccumuloRecordWriter();
         TableOperations tops = client.tableOperations();

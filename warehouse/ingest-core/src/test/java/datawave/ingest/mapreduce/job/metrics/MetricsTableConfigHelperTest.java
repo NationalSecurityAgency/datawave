@@ -21,7 +21,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
-import datawave.accumulo.inmemory.InMemoryInstance;
 
 public class MetricsTableConfigHelperTest {
 
@@ -34,7 +33,7 @@ public class MetricsTableConfigHelperTest {
 
     @BeforeEach
     public void setUp() throws Exception {
-        tops = new InMemoryAccumuloClient("root", new InMemoryInstance()).tableOperations();
+        tops = new InMemoryAccumuloClient("root").tableOperations();
 
         String tableName = MetricsConfiguration.getTable(conf);
 

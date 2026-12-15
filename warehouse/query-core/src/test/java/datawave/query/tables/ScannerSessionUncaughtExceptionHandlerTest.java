@@ -26,8 +26,9 @@ import org.junit.jupiter.api.Test;
 
 import com.google.common.util.concurrent.Service.State;
 
+import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
-import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.microservice.query.Query;
 import datawave.microservice.query.QueryImpl;
 import datawave.webservice.query.util.QueryUncaughtExceptionHandler;
@@ -45,7 +46,7 @@ import datawave.webservice.query.util.QueryUncaughtExceptionHandler;
  */
 public class ScannerSessionUncaughtExceptionHandlerTest {
 
-    private static final InMemoryInstance instance = new InMemoryInstance(ScannerSessionUncaughtExceptionHandlerTest.class.getName());
+    private static final InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(ScannerSessionUncaughtExceptionHandlerTest.class.getName());
 
     private static final String tableName = "shard";
     private static final Long ts = System.currentTimeMillis();

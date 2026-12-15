@@ -31,8 +31,9 @@ import org.slf4j.LoggerFactory;
 
 import com.google.common.base.Joiner;
 
+import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
-import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.table.constants.MetadataColumnFamilyConstants;
 import datawave.util.time.DateHelper;
 
@@ -62,7 +63,7 @@ class MetadataFColumnSeekingFilterTest {
 
     @BeforeAll
     public static void setup() throws Exception {
-        InMemoryInstance instance = new InMemoryInstance(MetadataFColumnSeekingFilterTest.class.getName());
+        InMemoryAccumulo instance = InMemoryAccumuloCache.getDefault().getOrCreate(MetadataFColumnSeekingFilterTest.class.getName());
         client = new InMemoryAccumuloClient("", instance);
         client.tableOperations().create(METADATA_TABLE_NAME);
         writeData();
