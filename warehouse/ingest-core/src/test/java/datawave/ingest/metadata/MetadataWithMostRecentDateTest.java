@@ -1,6 +1,7 @@
 package datawave.ingest.metadata;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Collection;
@@ -57,6 +58,38 @@ public class MetadataWithMostRecentDateTest {
         }
 
         assertTrue(CollectionUtils.isEqualCollection(expected, actual));
+    }
+
+    @Test
+    public void testPartsThatConcatenateAlikeAreTrackedSeparately() {
+        MetadataWithMostRecentDate metadata = new MetadataWithMostRecentDate(COLUMN_FAMILY);
+        metadata.createOrUpdate("FIELDc", "sv", null, 100L);
+        metadata.createOrUpdate("FIELD", "csv", null, 200L);
+        metadata.createOrUpdate("FIELD", "csv", "X", 300L);
+        metadata.createOrUpdate("FIELD", "csvX", null, 400L);
+
+        Collection<Tuple> expected = Lists.newArrayList();
+        expected.add(new Tuple("FIELDc", "sv", null, 100L));
+        expected.add(new Tuple("FIELD", "csv", null, 200L));
+        expected.add(new Tuple("FIELD", "csv", "X", 300L));
+        expected.add(new Tuple("FIELD", "csvX", null, 400L));
+
+        Collection<Tuple> actual = Lists.newArrayList();
+        for (MetadataWithMostRecentDate.Components m : metadata.entries()) {
+            actual.add(new Tuple(m.getFieldName(), m.getDataType(), m.getNormalizerClassName(), m.getMostRecentDate()));
+        }
+
+        assertTrue(CollectionUtils.isEqualCollection(expected, actual));
+    }
+
+    @Test
+    public void testNullAndEmptyNormalizerShareAnEntry() {
+        MetadataWithMostRecentDate metadata = new MetadataWithMostRecentDate(COLUMN_FAMILY);
+        metadata.createOrUpdate(fieldName, dataTypeName, null, 123L);
+        metadata.createOrUpdate(fieldName, dataTypeName, "", date);
+
+        assertOneEntryWithExpectedDate(metadata, date);
+        assertNull(getOnlyEntry(metadata).getNormalizerClassName());
     }
 
     private void assertOneEntryWithExpectedDate(MetadataWithMostRecentDate counters, long expectedDate) {

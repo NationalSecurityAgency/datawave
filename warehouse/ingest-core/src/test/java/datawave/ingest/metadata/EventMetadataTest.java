@@ -440,6 +440,112 @@ public class EventMetadataTest {
         assertContainsMetadataTableEntry("LOAD_DATE", "e", "ididi", eventDate2, NULL_VALUE);
     }
 
+    /**
+     * Test ingesting an event whose indexed field has several values: each value adds to the counts.
+     */
+    @Test
+    public void testIndexedFieldWithSeveralValues() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "HEY");
+        givenFieldValue("FIELD_1", "HO");
+        givenFieldValue("FIELD_1", "LETS GO");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addIndexedField("FIELD_1");
+
+        // Init the event metadata and add the event.
+        initEventMetadata();
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(5);
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 3L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 3L));
+        assertContainsMetadataTableEntry("FIELD_1", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate, NULL_VALUE);
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(3L));
+    }
+
+    /**
+     * Test ingesting an event where one field's values carry different indexed field names: the event and frequency entries are for the field, the index and
+     * type entries for each indexed field name.
+     */
+    @Test
+    public void testIndexedFieldWithValuesForAnotherIndexedName() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "HEY");
+        NormalizedFieldAndValue aliased = new NormalizedFieldAndValue("FIELD_1", "HO".getBytes());
+        aliased.setIndexedFieldName("FIELD_1_ALIAS");
+        this.fieldValues.put("FIELD_1", aliased);
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addIndexedField("FIELD_1");
+
+        // Init the event metadata and add the event.
+        initEventMetadata();
+        long eventDate = getMillis("20140402");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(8);
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 2L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate, encodeCount("20140402", 1L));
+        assertContainsMetadataTableEntry("FIELD_1_ALIAS", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate,
+                        encodeCount("20140402", 1L));
+        assertContainsMetadataTableEntry("FIELD_1", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1_ALIAS", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate, NULL_VALUE);
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(1L));
+        assertContainsLoadDateTableEntry("FIELD_1_ALIAS", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(1L));
+    }
+
+    /**
+     * Test ingesting events whose dates go back to an earlier day: the counts are by day, and the event and type entries keep the most recent date.
+     */
+    @Test
+    public void testEventsReturningToAnEarlierDay() {
+        // Configure the field values.
+        givenFieldValue("FIELD_1", "HEY HO");
+        long loadDate = getMillis("20140404");
+
+        // Configure the helper interface.
+        IngestHelper helper = createIngestHelper();
+        helper.addDataType("FIELD_1", new IdentityDataType());
+        helper.addIndexedField("FIELD_1");
+
+        // Init the event metadata and add the events.
+        initEventMetadata();
+        long eventDate1 = getMillis("20140402");
+        long eventDate2 = getMillis("20140403");
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate1, helper), fieldValues, loadDate);
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate2, helper), fieldValues, loadDate);
+        eventMetadata.addEvent(helper, createMockEvent("xyzabc", eventDate1 + 3_600_000L, helper), fieldValues, loadDate);
+
+        // Validate the resulting bulk entries.
+        collectBulkEntries();
+        assertTotalBulkEntries(7);
+        assertContainsMetadataTableEntry("FIELD_1", "e", "xyzabc", eventDate2, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "t", "xyzabc" + DELIMITER + "datawave.IdentityDataType", eventDate2, NULL_VALUE);
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate1,
+                        encodeCount("20140402", 2L));
+        assertContainsMetadataTableEntry("FIELD_1", "f", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate2,
+                        encodeCount("20140403", 1L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate1,
+                        encodeCount("20140402", 2L));
+        assertContainsMetadataTableEntry("FIELD_1", "i", "xyzabc" + DELIMITER + FrequencyMetadataAggregator.AGGREGATED, eventDate2,
+                        encodeCount("20140403", 1L));
+        assertContainsLoadDateTableEntry("FIELD_1", "FIELD_NAME" + DELIMITER + "shardIndex", "20140404" + DELIMITER + "xyzabc", encodeCount(3L));
+    }
+
     // Return the given date as millis.
     private long getMillis(String date) {
         return LocalDate.parse(date, dateTimeFormatter).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();

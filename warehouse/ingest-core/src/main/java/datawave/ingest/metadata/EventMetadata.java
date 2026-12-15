@@ -1,9 +1,8 @@
 package datawave.ingest.metadata;
 
-import static org.slf4j.LoggerFactory.getLogger;
-
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -11,13 +10,11 @@ import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.user.SummingCombiner;
 import org.apache.hadoop.io.Text;
-import org.slf4j.Logger;
 
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
 
 import datawave.ingest.data.RawRecordContainer;
-import datawave.ingest.data.Type;
 import datawave.ingest.data.config.NormalizedContentInterface;
 import datawave.ingest.data.config.ingest.AbstractContentIngestHelper;
 import datawave.ingest.data.config.ingest.CompositeIngestHelperInterface;
@@ -91,7 +88,6 @@ import datawave.util.time.DateHelper;
  */
 public class EventMetadata implements RawRecordMetadata {
 
-    private static final Logger log = getLogger(EventMetadata.class);
     private final Text metadataTableName;
     private final Text loadDatesTableName;
 
@@ -112,6 +108,10 @@ public class EventMetadata implements RawRecordMetadata {
     private final MetadataCounterGroup reverseIndexedCounts = new MetadataCounterGroup(MetadataColumnFamilyConstants.COLF_RI);
 
     private boolean writeFrequencyCounts = false;
+
+    // the event and load days, formatted once per day rather than once per field and value
+    private final DayFormatter eventDays = new DayFormatter();
+    private final DayFormatter loadDays = new DayFormatter();
 
     /**
      * @param shardTableName
@@ -157,247 +157,276 @@ public class EventMetadata implements RawRecordMetadata {
         addEvent(helper, event, fields, frequency, INCLUDE_LOAD_DATES, System.currentTimeMillis());
     }
 
+    /**
+     * Add one event's fields to the metadata. Each field is visited once, and the helper is asked each of its questions about the field once; the indexed and
+     * token counts that the content, index-only and composite helper interfaces add are folded into the same visit.
+     * <p>
+     * A field's values are walked once. When they all carry the field's own name as their indexed name, which is what {@code BaseIngestHelper} produces, every
+     * count is one update of the number of values times the delta and every most-recent-date entry is one update. Otherwise each run of consecutive values with
+     * the same indexed name makes one update.
+     * <p>
+     * A field that more than one of those paths covers is still counted once per path, as before: a content-indexed field with no token designator, for
+     * example, adds its values to the indexed and load date counts twice.
+     *
+     * @param helper
+     *            the ingest helper for the event's data type
+     * @param event
+     *            the event
+     * @param fields
+     *            the event's normalized fields, keyed by indexed field name
+     * @param frequency
+     *            whether to add to the field frequency counts
+     * @param shouldIncludeLoadDates
+     *            whether to add to the load date counts
+     * @param loadDateInMillis
+     *            the load date
+     */
     protected void addEvent(IngestHelperInterface helper, RawRecordContainer event, Multimap<String,NormalizedContentInterface> fields, boolean frequency,
                     boolean shouldIncludeLoadDates, long loadDateInMillis) {
-        /***
-         * TODO: move this into the ingest helpers and data handlers
-         */
-        long countDelta = getCountDelta(helper);
+        final long countDelta = getCountDelta(helper);
+        final String loadDate = shouldIncludeLoadDates ? loadDays.format(loadDateInMillis) : null;
+        final String dataType = event.getDataType().outputName();
+        final long eventDate = event.getDate();
+        final String eventDay = eventDays.format(eventDate);
 
-        String loadDateStr = shouldIncludeLoadDates ? DateHelper.format(loadDateInMillis) : null;
+        // the optional helper interfaces, resolved once per event instead of once per field
+        final TermFrequencyIngestHelperInterface termFrequencyHelper = helper instanceof TermFrequencyIngestHelperInterface
+                        ? (TermFrequencyIngestHelperInterface) helper
+                        : null;
+        final AbstractContentIngestHelper contentHelper = helper instanceof AbstractContentIngestHelper ? (AbstractContentIngestHelper) helper : null;
+        final String tokenDesignator = contentHelper == null ? NO_TOKEN_DESIGNATOR : Objects.toString(contentHelper.getTokenFieldNameDesignator(), "");
+        final Set<String> indexOnlyFields = helper instanceof IndexOnlyIngestHelperInterface ? ((IndexOnlyIngestHelperInterface) helper).getIndexOnlyFields()
+                        : null;
+        final Set<String> compositeFields = helper instanceof CompositeIngestHelperInterface ? ((CompositeIngestHelperInterface) helper).getCompositeFields()
+                        : null;
 
-        for (String fieldName : fields.keySet()) {
-            long fieldDelta = countDelta * fields.get(fieldName).size();
-            addEventField(helper, event, fieldName, fieldDelta, frequency);
+        for (Map.Entry<String,Collection<NormalizedContentInterface>> entry : fields.asMap().entrySet()) {
+            final String fieldName = entry.getKey();
+            final FieldValues values = new FieldValues(fieldName, entry.getValue());
+            final boolean composite = helper.isCompositeField(fieldName);
+
+            // the 'e' and 'f' entries are only for fields stored in the event: not index only, not a non-overloaded composite, not excluded from the shard
+            if (!helper.isIndexOnlyField(fieldName) && !(composite && !helper.isOverloadedCompositeField(fieldName)) && !helper.isShardExcluded(fieldName)) {
+                eventFieldsInfo.createOrUpdate(fieldName, dataType, MetadataWithMostRecentDate.IGNORED_NORMALIZER_CLASS, eventDate);
+                if (frequency) {
+                    frequencyCounts.addToCount(countDelta * values.count, dataType, fieldName, eventDay);
+                }
+            }
 
             // if the field is indexed, reverse-indexed, or normalized, we need to write a dataType entry
             // using either the assigned dataType or the default dataType
-            boolean shouldWriteDataType = false;
-
+            boolean writeDataType = false;
             if (helper.isIndexedField(fieldName)) {
-                shouldWriteDataType = true;
-                updateForIndexedField(helper, event, fields, countDelta, loadDateStr, NO_TOKEN_DESIGNATOR, fieldName);
+                writeDataType = true;
+                addToCounts(values, NO_TOKEN_DESIGNATOR, countDelta, dataType, eventDay, loadDate, indexedCounts, indexedFieldsLoadDateCounts);
             }
-
             if (helper.isReverseIndexedField(fieldName)) {
-                shouldWriteDataType = true;
-                updateForReverseIndexedField(helper, event, fields, countDelta, loadDateStr, NO_TOKEN_DESIGNATOR, fieldName);
+                writeDataType = true;
+                addToCounts(values, NO_TOKEN_DESIGNATOR, countDelta, dataType, eventDay, loadDate, reverseIndexedCounts, reverseIndexedFieldsLoadDateCounts);
             }
-
             if (helper.isNormalizedField(fieldName)) {
-                shouldWriteDataType = true;
-                log.debug("{} is normalized", fieldName);
-                updateMetadata(this.normalizedFieldsInfo, helper, event, fields, fieldName);
+                writeDataType = true;
+                updateMostRecentDates(values, NO_TOKEN_DESIGNATOR, dataType, eventDate, normalizedFieldsInfo);
             }
 
-            if (helper.isDataTypeField(fieldName) || shouldWriteDataType) {
-                log.debug("{} has a data type", fieldName);
-                // write a dataType entry
-                // using either the assigned dataType or the default dataType
-                update(helper.getDataTypes(fieldName), event, fields.get(fieldName), "", 0, null, this.dataTypeFieldsInfo, null);
-            } else {
-                log.debug("{} apparently has no data type", fieldName);
+            List<datawave.data.type.Type<?>> types = null;
+            boolean plainTypesWritten = false;
+            if (writeDataType || helper.isDataTypeField(fieldName)) {
+                types = helper.getDataTypes(fieldName);
+                updateDataTypes(types, values, NO_TOKEN_DESIGNATOR, dataType, eventDate);
+                plainTypesWritten = true;
             }
 
-            if (helper.isCompositeField(fieldName)) {
+            if (composite) {
                 Collection<String> componentFields = helper.getCompositeFieldDefinitions().get(fieldName);
-                this.compositeFieldsInfo.createOrUpdate(fieldName, event.getDataType().outputName(), String.join(",", componentFields), event.getDate());
-                this.compositeSeparators.createOrUpdate(fieldName, event.getDataType().outputName(), helper.getCompositeFieldSeparators().get(fieldName),
-                                event.getDate());
+                this.compositeFieldsInfo.createOrUpdate(fieldName, dataType, String.join(",", componentFields), eventDate);
+                this.compositeSeparators.createOrUpdate(fieldName, dataType, helper.getCompositeFieldSeparators().get(fieldName), eventDate);
+            }
+
+            if (termFrequencyHelper != null && termFrequencyHelper.isTermFrequencyField(fieldName)) {
+                termFrequencyFieldsInfo.createOrUpdate(fieldName, dataType, MetadataWithMostRecentDate.IGNORED_NORMALIZER_CLASS, eventDate);
+            }
+
+            // The ContentIndexingColumnBasedHandler uses helpers with this interface
+            if (contentHelper != null) {
+                final boolean contentIndex = contentHelper.isContentIndexField(fieldName);
+                final boolean indexList = contentHelper.isIndexListField(fieldName);
+                final String fieldTokenDesignator = contentIndex ? tokenDesignator : NO_TOKEN_DESIGNATOR;
+                if (contentIndex || indexList) {
+                    addToCounts(values, fieldTokenDesignator, countDelta, dataType, eventDay, loadDate, indexedCounts, indexedFieldsLoadDateCounts);
+                    termFrequencyFieldsInfo.createOrUpdate(fieldTokenDesignator.isEmpty() ? fieldName : fieldName + fieldTokenDesignator, dataType,
+                                    MetadataWithMostRecentDate.IGNORED_NORMALIZER_CLASS, eventDate);
+                }
+                if (contentHelper.isReverseContentIndexField(fieldName) || contentHelper.isReverseIndexListField(fieldName)) {
+                    addToCounts(values, fieldTokenDesignator, countDelta, dataType, eventDay, loadDate, reverseIndexedCounts,
+                                    reverseIndexedFieldsLoadDateCounts);
+                }
+                // Update the T record for tokens in addition to the base fields. Repeating an update already made for this event changes nothing, so the
+                // updates without a token designator are skipped when the field's types were written above.
+                if (contentIndex && !(fieldTokenDesignator.isEmpty() && plainTypesWritten)) {
+                    if (types == null) {
+                        types = helper.getDataTypes(fieldName);
+                    }
+                    updateDataTypes(types, values, fieldTokenDesignator, dataType, eventDate);
+                    plainTypesWritten |= fieldTokenDesignator.isEmpty();
+                }
+                // Add T record indexed list field, as well as its token. Tokenized fields are always text and are not normalized in the handler
+                if (indexList && !plainTypesWritten) {
+                    if (types == null) {
+                        types = helper.getDataTypes(fieldName);
+                    }
+                    updateDataTypes(types, values, NO_TOKEN_DESIGNATOR, dataType, eventDate);
+                }
+            }
+
+            if (indexOnlyFields != null && indexOnlyFields.contains(fieldName)) {
+                addToCounts(values, NO_TOKEN_DESIGNATOR, countDelta, dataType, eventDay, loadDate, indexedCounts, indexedFieldsLoadDateCounts);
+            }
+            if (compositeFields != null && compositeFields.contains(fieldName)) {
+                addToCounts(values, NO_TOKEN_DESIGNATOR, countDelta, dataType, eventDay, loadDate, indexedCounts, indexedFieldsLoadDateCounts);
             }
         }
-
-        addTokenizedContent(helper, event, fields, countDelta, loadDateStr);
     }
 
     protected long getCountDelta(IngestHelperInterface helper) {
         return (helper.getDeleteMode()) ? -1L : 1L;
     }
 
-    protected void addEventField(IngestHelperInterface helper, RawRecordContainer event, String fieldName, long countDelta, boolean frequency) {
-        // if only indexing this field, then do not add to event and frequency maps
-        if (helper.isIndexOnlyField(fieldName)) {
-            log.debug("{} is indexonly, not adding to event", fieldName);
+    /**
+     * Add to the counts of the values' indexed names, plus the token designator, by event day, and to their load date counts when there is a load date.
+     */
+    private static void addToCounts(FieldValues values, String tokenDesignator, long countDelta, String dataType, String eventDay, String loadDate,
+                    MetadataCounterGroup counts, MetadataCounterGroup loadDateCounts) {
+        if (values.uniformName != null) {
+            addToCount(name(values.uniformName, tokenDesignator), values.count * countDelta, dataType, eventDay, loadDate, counts, loadDateCounts);
             return;
         }
-
-        if (helper.isCompositeField(fieldName) && !helper.isOverloadedCompositeField(fieldName)) {
-            log.debug("{} is a composite, not adding to event", fieldName);
-            return;
-        }
-
-        if (helper.isShardExcluded(fieldName)) {
-            log.debug("{} is an excluded field, not adding to event", fieldName);
-            return;
-        }
-
-        log.debug("createOrUpdate for {}", fieldName);
-        eventFieldsInfo.createOrUpdate(fieldName, event.getDataType().outputName(), MetadataWithMostRecentDate.IGNORED_NORMALIZER_CLASS, event.getDate());
-
-        if (frequency) {
-            addToFrequencyCounts(event, fieldName, countDelta);
-        }
-    }
-
-    protected void addToFrequencyCounts(RawRecordContainer event, String fieldName, long countDelta) {
-        String date = DateHelper.format(event.getDate());
-        frequencyCounts.addToCount(countDelta, event.getDataType().outputName(), fieldName, date);
-    }
-
-    protected void updateForIndexedField(@SuppressWarnings("UnusedParameters") IngestHelperInterface helper, RawRecordContainer event,
-                    Multimap<String,NormalizedContentInterface> fields, long countDelta, String loadDate, String tokenDesignator, String fieldName) {
-        update(event, fields.get(fieldName), tokenDesignator, countDelta, loadDate, indexedCounts, indexedFieldsLoadDateCounts);
-    }
-
-    private void updateForCompositeField(@SuppressWarnings("UnusedParameters") IngestHelperInterface helper, RawRecordContainer event,
-                    Multimap<String,NormalizedContentInterface> fields, long countDelta, String loadDate, String tokenDesignator, String fieldName) {
-        update(event, fields.get(fieldName), tokenDesignator, countDelta, loadDate, indexedCounts, indexedFieldsLoadDateCounts);
-    }
-
-    protected void updateForReverseIndexedField(@SuppressWarnings("UnusedParameters") IngestHelperInterface helper, RawRecordContainer event,
-                    Multimap<String,NormalizedContentInterface> fields, long countDelta, String loadDate, String tokenDesignator, String fieldName) {
-        update(event, fields.get(fieldName), tokenDesignator, countDelta, loadDate, reverseIndexedCounts, reverseIndexedFieldsLoadDateCounts);
-    }
-
-    protected void update(List<datawave.data.type.Type<?>> types, RawRecordContainer event, Collection<NormalizedContentInterface> norms,
-                    String tokenDesignator, long countDelta, String loadDate, MetadataWithMostRecentDate mostRecentDatesByIdentifier,
-                    MetadataCounterGroup counts) {
-        Type dataType = event.getDataType();
-        long eventDate = event.getDate();
-        for (NormalizedContentInterface norm : norms) {
-            for (datawave.data.type.Type<?> type : types) {
-                mostRecentDatesByIdentifier.createOrUpdate(norm.getIndexedFieldName() + tokenDesignator, dataType.outputName(), type.getClass().getName(),
-                                eventDate);
-                if (null != loadDate) {
-                    updateLoadDateCounters(counts, event, norm.getIndexedFieldName() + tokenDesignator, countDelta, loadDate);
-                }
+        String runName = null;
+        long runLength = 0;
+        for (NormalizedContentInterface norm : values.norms) {
+            String indexedFieldName = norm.getIndexedFieldName();
+            if (runLength > 0 && Objects.equals(indexedFieldName, runName)) {
+                runLength++;
+                continue;
             }
+            if (runLength > 0) {
+                addToCount(name(runName, tokenDesignator), runLength * countDelta, dataType, eventDay, loadDate, counts, loadDateCounts);
+            }
+            runName = indexedFieldName;
+            runLength = 1;
+        }
+        if (runLength > 0) {
+            addToCount(name(runName, tokenDesignator), runLength * countDelta, dataType, eventDay, loadDate, counts, loadDateCounts);
         }
     }
 
-    protected void update(String[] names, RawRecordContainer event, Collection<NormalizedContentInterface> norms,
-                    @SuppressWarnings("UnusedParameters") String tokenDesignator, long countDelta, String loadDate,
-                    MetadataWithMostRecentDate mostRecentDatesByIdentifier, MetadataCounterGroup counts) {
-        Type dataType = event.getDataType();
-        long eventDate = event.getDate();
-        for (NormalizedContentInterface norm : norms) {
-            int counter = 0;
-            for (String name : names) {
-                // mostRecentDatesByIdentifier.createOrUpdate(norm.getIndexedFieldName() + tokenDesignator, dataType.outputName(), name, eventDate);
-                mostRecentDatesByIdentifier.createOrUpdate(name, dataType.outputName(), norm.getIndexedFieldName() + "," + counter++, eventDate);
-                if (null != loadDate) {
-                    // updateLoadDateCounters(counts, event, norm.getIndexedFieldName() + tokenDesignator, countDelta, loadDate);
-                    updateLoadDateCounters(counts, event, name, countDelta, loadDate);
-                }
-            }
-        }
-    }
-
-    protected void update(RawRecordContainer event, Collection<NormalizedContentInterface> norms, String tokenDesignator, long countDelta, String loadDate,
-                    MetadataWithMostRecentDate mostRecentDatesByIdentifier, MetadataCounterGroup counts) {
-        Type dataType = event.getDataType();
-        long eventDate = event.getDate();
-        for (NormalizedContentInterface norm : norms) {
-            mostRecentDatesByIdentifier.createOrUpdate(norm.getIndexedFieldName() + tokenDesignator, dataType.outputName(), null, eventDate);
-            if (null != loadDate) {
-                updateLoadDateCounters(counts, event, norm.getIndexedFieldName() + tokenDesignator, countDelta, loadDate);
-            }
-        }
-    }
-
-    protected void update(RawRecordContainer event, Collection<NormalizedContentInterface> norms, String tokenDesignator, long countDelta, String loadDate,
-                    MetadataWithEventDate metadata, MetadataCounterGroup counts) {
-        for (NormalizedContentInterface norm : norms) {
-            String field = norm.getIndexedFieldName() + tokenDesignator;
-            metadata.put(field, event.getDataType().outputName(), event.getDate());
-            if (null != loadDate) {
-                updateLoadDateCounters(counts, event, field, countDelta, loadDate);
-            }
-        }
-    }
-
-    protected void update(RawRecordContainer event, Collection<NormalizedContentInterface> norms, String tokenDesignator, long countDelta, String loadDate,
-                    MetadataCounterGroup metadata, MetadataCounterGroup counts) {
-        for (NormalizedContentInterface norm : norms) {
-            String field = norm.getIndexedFieldName() + tokenDesignator;
-            metadata.addToCount(countDelta, event.getDataType().outputName(), field, DateHelper.format(event.getDate()));
-            if (null != loadDate) {
-                updateLoadDateCounters(counts, event, field, countDelta, loadDate);
-            }
-        }
-    }
-
-    protected void updateMetadata(MetadataWithMostRecentDate metadataInfo, @SuppressWarnings("UnusedParameters") IngestHelperInterface helper,
-                    RawRecordContainer event, Multimap<String,NormalizedContentInterface> fields, String fieldName) {
-        // will ignore the update load counters because it's null
-        update(event, fields.get(fieldName), "", 0, null, metadataInfo, null);
-    }
-
-    protected void addTokenizedContent(IngestHelperInterface helper, RawRecordContainer event, Multimap<String,NormalizedContentInterface> fields,
-                    long countDelta, String loadDate) {
-        if (helper instanceof TermFrequencyIngestHelperInterface) {
-            TermFrequencyIngestHelperInterface h = (TermFrequencyIngestHelperInterface) helper;
-            for (String field : fields.keySet()) {
-                if (h.isTermFrequencyField(field)) {
-                    termFrequencyFieldsInfo.createOrUpdate(field, event.getDataType().outputName(), MetadataWithMostRecentDate.IGNORED_NORMALIZER_CLASS,
-                                    event.getDate());
-                }
-            }
-        }
-
-        // The ContentIndexingColumnBasedHandler uses helpers with this interface
-        if (helper instanceof AbstractContentIngestHelper) {
-            String tokenDesignator = Objects.toString(((AbstractContentIngestHelper) helper).getTokenFieldNameDesignator(), "");
-            AbstractContentIngestHelper h = (AbstractContentIngestHelper) helper;
-            for (String field : fields.keySet()) {
-                String fieldTokenDesignator = h.isContentIndexField(field) ? tokenDesignator : "";
-                if (h.isContentIndexField(field) || h.isIndexListField(field)) {
-                    updateForIndexedField(helper, event, fields, countDelta, loadDate, fieldTokenDesignator, field);
-                    termFrequencyFieldsInfo.createOrUpdate(field + fieldTokenDesignator, event.getDataType().outputName(),
-                                    MetadataWithMostRecentDate.IGNORED_NORMALIZER_CLASS, event.getDate());
-                }
-
-                if (h.isReverseContentIndexField(field) || h.isReverseIndexListField(field)) {
-                    updateForReverseIndexedField(helper, event, fields, countDelta, loadDate, fieldTokenDesignator, field);
-                }
-
-                // Update the T record for tokens in addition to the base fields.
-                if (h.isContentIndexField(field)) {
-                    update(helper.getDataTypes(field), event, fields.get(field), fieldTokenDesignator, 0, null, this.dataTypeFieldsInfo, null);
-                }
-
-                // Add T record indexed list field, as well as its token. Tokenized fields are always text and are not normalized in the handler
-                if (h.isIndexListField(field)) {
-                    log.debug("{} as a data type", field);
-                    // write a dataType entry
-                    // using either the assigned dataType or the default dataType
-                    update(helper.getDataTypes(field), event, fields.get(field), "", 0, null, this.dataTypeFieldsInfo, null);
-                }
-            }
-        }
-
-        if (helper instanceof IndexOnlyIngestHelperInterface) {
-            Set<String> indexOnlyFields = ((IndexOnlyIngestHelperInterface) helper).getIndexOnlyFields();
-            for (String fieldName : indexOnlyFields) {
-                if (fields.containsKey(fieldName)) {
-                    updateForIndexedField(helper, event, fields, countDelta, loadDate, "", fieldName);
-                }
-            }
-        }
-
-        if (helper instanceof CompositeIngestHelperInterface) {
-            Set<String> compositeFields = ((CompositeIngestHelperInterface) helper).getCompositeFields();
-            for (String fieldName : compositeFields) {
-                if (fields.containsKey(fieldName)) {
-                    updateForCompositeField(helper, event, fields, countDelta, loadDate, "", fieldName);
-                }
-            }
-        }
-    }
-
-    protected void updateLoadDateCounters(MetadataCounterGroup countGroup, RawRecordContainer event, String fieldName, long countDelta, String loadDate) {
+    private static void addToCount(String field, long delta, String dataType, String eventDay, String loadDate, MetadataCounterGroup counts,
+                    MetadataCounterGroup loadDateCounts) {
+        counts.addToCount(delta, dataType, field, eventDay);
         if (null != loadDate) {
-            countGroup.addToCount(countDelta, event.getDataType().outputName(), fieldName, loadDate);
+            loadDateCounts.addToCount(delta, dataType, field, loadDate);
+        }
+    }
+
+    /**
+     * Update the most recent date of the values' indexed names, plus the token designator, with no normalizer.
+     */
+    private static void updateMostRecentDates(FieldValues values, String tokenDesignator, String dataType, long eventDate,
+                    MetadataWithMostRecentDate mostRecentDates) {
+        if (values.uniformName != null) {
+            mostRecentDates.createOrUpdate(name(values.uniformName, tokenDesignator), dataType, null, eventDate);
+            return;
+        }
+        boolean first = true;
+        String previous = null;
+        for (NormalizedContentInterface norm : values.norms) {
+            String indexedFieldName = norm.getIndexedFieldName();
+            if (first || !Objects.equals(indexedFieldName, previous)) {
+                mostRecentDates.createOrUpdate(name(indexedFieldName, tokenDesignator), dataType, null, eventDate);
+                previous = indexedFieldName;
+                first = false;
+            }
+        }
+    }
+
+    /**
+     * Write the 'T' entries: the most recent date of the values' indexed names, plus the token designator, for each of the types.
+     */
+    private void updateDataTypes(List<datawave.data.type.Type<?>> types, FieldValues values, String tokenDesignator, String dataType, long eventDate) {
+        if (types.isEmpty()) {
+            return;
+        }
+        if (values.uniformName != null) {
+            String field = name(values.uniformName, tokenDesignator);
+            for (datawave.data.type.Type<?> type : types) {
+                dataTypeFieldsInfo.createOrUpdate(field, dataType, type.getClass().getName(), eventDate);
+            }
+            return;
+        }
+        boolean first = true;
+        String previous = null;
+        for (NormalizedContentInterface norm : values.norms) {
+            String indexedFieldName = norm.getIndexedFieldName();
+            if (first || !Objects.equals(indexedFieldName, previous)) {
+                String field = name(indexedFieldName, tokenDesignator);
+                for (datawave.data.type.Type<?> type : types) {
+                    dataTypeFieldsInfo.createOrUpdate(field, dataType, type.getClass().getName(), eventDate);
+                }
+                previous = indexedFieldName;
+                first = false;
+            }
+        }
+    }
+
+    /**
+     * The indexed field name plus the token designator, without building a new string when there is no designator. A null name becomes "null", as it did when
+     * the two were always concatenated.
+     */
+    private static String name(String indexedFieldName, String tokenDesignator) {
+        return tokenDesignator.isEmpty() ? String.valueOf(indexedFieldName) : indexedFieldName + tokenDesignator;
+    }
+
+    /**
+     * One field's values, walked once: how many there are, and the field name when every value carries it as its indexed name.
+     */
+    private static final class FieldValues {
+        final Collection<NormalizedContentInterface> norms;
+        final int count;
+        /** the field name if every value's indexed name equals it, otherwise null */
+        final String uniformName;
+
+        FieldValues(String fieldName, Collection<NormalizedContentInterface> norms) {
+            int n = 0;
+            boolean uniform = fieldName != null;
+            for (NormalizedContentInterface norm : norms) {
+                if (uniform) {
+                    String indexedFieldName = norm.getIndexedFieldName();
+                    uniform = indexedFieldName == fieldName || fieldName.equals(indexedFieldName);
+                }
+                n++;
+            }
+            this.norms = norms;
+            this.count = n;
+            this.uniformName = uniform ? fieldName : null;
+        }
+    }
+
+    /**
+     * Formats epoch millis as {@link DateHelper#format(long)} does (yyyyMMdd in UTC), reusing the last result while the day stays the same. A UTC day is
+     * exactly 86,400,000 ms, so the day number decides the formatted string.
+     */
+    private static final class DayFormatter {
+        private static final long MILLIS_PER_DAY = 86_400_000L;
+        private long day;
+        private String formatted;
+
+        String format(long millis) {
+            long d = Math.floorDiv(millis, MILLIS_PER_DAY);
+            if (formatted == null || d != day) {
+                formatted = DateHelper.format(millis);
+                day = d;
+            }
+            return formatted;
         }
     }
 

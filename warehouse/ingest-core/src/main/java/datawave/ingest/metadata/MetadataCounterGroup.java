@@ -11,7 +11,9 @@ import com.google.common.base.Objects;
 public class MetadataCounterGroup {
     private static final Logger log = Logger.getLogger(MetadataCounterGroup.class);
     private final Text columnFamily;
-    private HashMap<String,Components> counts = new HashMap<>();
+    private HashMap<MetadataKey,Components> counts = new HashMap<>();
+    // reused for every lookup, so that adding to an existing count allocates nothing
+    private final MetadataKey probe = new MetadataKey();
 
     public MetadataCounterGroup(String groupName, Text tableName) {
         this.columnFamily = new Text(groupName + RawRecordMetadata.DELIMITER + tableName);
@@ -21,16 +23,13 @@ public class MetadataCounterGroup {
         this.columnFamily = counterIdentifier;
     }
 
-    private static String createKey(String dataType, String rowid, String date) {
-        return dataType + rowid + date;
-    }
-
     /* rowId is either the fieldName or the Lac */
     public void addToCount(long countDelta, String dataType, String rowId, String date) {
-        String hashMapKey = createKey(dataType, rowId, date);
-        Components value = counts.get(hashMapKey);
+        // String.valueOf keeps the old concatenated key's treatment of null parts, which became "null"
+        MetadataKey key = probe.set(String.valueOf(dataType), String.valueOf(rowId), String.valueOf(date));
+        Components value = counts.get(key);
         if (null == value) {
-            counts.put(hashMapKey, new Components(dataType, rowId, date, countDelta));
+            counts.put(key.copy(), new Components(dataType, rowId, date, countDelta));
         } else {
             value.incrementCount(countDelta);
         }
