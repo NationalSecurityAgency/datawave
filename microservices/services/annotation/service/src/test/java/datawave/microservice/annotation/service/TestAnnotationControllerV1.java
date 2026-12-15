@@ -6,7 +6,9 @@ import static datawave.annotation.test.v1.AnnotationAssertions.assertSegmentsEqu
 import static datawave.annotation.test.v1.AnnotationTestDataUtil.generateMultiTestSegment;
 import static datawave.annotation.test.v1.AnnotationTestDataUtil.generateTestAnnotation;
 import static datawave.annotation.test.v1.AnnotationTestDataUtil.generateTestAnnotationSource;
+import static datawave.security.authorization.DatawaveUser.UserType.SERVER;
 import static datawave.security.authorization.DatawaveUser.UserType.USER;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -14,20 +16,32 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.matches;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,6 +49,7 @@ import java.util.concurrent.Executors;
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.client.admin.TableOperations;
 import org.apache.accumulo.core.security.Authorizations;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,8 +58,20 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.ByteArrayHttpMessageConverter;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.util.MultiValueMap;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import datawave.annotation.data.transform.DefaultTimestampTransformer;
 import datawave.annotation.data.transform.DefaultVisibilityTransformer;
@@ -61,10 +88,13 @@ import datawave.annotation.util.v1.AnnotationUtils;
 import datawave.core.common.connection.AccumuloConnectionFactory;
 import datawave.helpers.PrintUtility;
 import datawave.microservice.annotation.common.AnnotationSupplier;
+import datawave.microservice.annotation.common.config.AnnotationJsonConfiguration;
 import datawave.microservice.annotation.service.config.AnnotationProperties;
 import datawave.microservice.annotation.util.Metadata;
 import datawave.microservice.annotation.util.lookup.service.LookupService;
 import datawave.microservice.authorization.user.DatawaveUserDetails;
+import datawave.microservice.rest.response.ResponseRewriter;
+import datawave.microservice.rest.response.ResponseRewriterContext;
 import datawave.query.QueryTestTableHelper;
 import datawave.query.util.WiseGuysIngest;
 import datawave.security.authorization.DatawaveUser;
@@ -95,6 +125,9 @@ public class TestAnnotationControllerV1 {
 
     @Mock
     private AnnotationSupplier annotationSink;
+
+    @Mock
+    private ResponseRewriter responseRewriter;
 
     private AnnotationControllerV1 annotationController;
 
@@ -190,6 +223,11 @@ public class TestAnnotationControllerV1 {
         lenient().when(connectionFactory.getClient(any(), any(), any(), any(), any())).thenReturn(client);
     }
 
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
+    }
+
     /**
      * Simulates a message broker that immediately (synchronously) acknowledges every message sent through {@code annotationSink}, so that
      * {@code writeAnnotation}/{@code updateAnnotation} calls that go through the durable-write acknowledgement protocol don't have to wait out a real ack
@@ -218,6 +256,150 @@ public class TestAnnotationControllerV1 {
         AnnotationSource annotationSource = assertExpectedEntity(AnnotationSource.class, response);
         assertNotNull(annotationSource);
         assertAnnotationSourcesEqual(expectedAnnotationSource, annotationSource);
+    }
+
+    @Test
+    public void testSuccessfulResponsePassesThroughWhenNoRewriterIsConfigured() {
+        AnnotationSource expectedAnnotationSource = AnnotationUtils.injectAnnotationSourceHashes(generateTestAnnotationSource());
+
+        ResponseEntity<?> response = annotationController.getAnnotationSource(expectedAnnotationSource.getAnalyticSourceHash(), EMPTY_HTTP_HEADERS,
+                        defaultUserDetails);
+
+        assertResponseStatus(200, response);
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+        assertAnnotationSourcesEqual(expectedAnnotationSource, assertExpectedEntity(AnnotationSource.class, response));
+        verifyNoInteractions(responseRewriter);
+    }
+
+    @Test
+    public void testResponseRewriterRunsOnceAfterCleanupForAllSuccessfulEndpoints() throws Exception {
+        DatawaveUserDetails userWithProxy = userWithProxy();
+        ReflectionTestUtils.setField(annotationController, "annotationResponseRewriter", responseRewriter);
+        List<String> events = new ArrayList<>();
+        doAnswer(invocation -> events.add("returnClient")).when(connectionFactory).returnClient(nullable(AccumuloClient.class));
+        when(responseRewriter.rewriteResponse(any(), contextFor(userWithProxy))).thenAnswer(invocation -> {
+            events.add("rewrite");
+            return invocation.getArgument(0);
+        });
+
+        AnnotationSource source = AnnotationUtils.injectAnnotationSourceHashes(generateTestAnnotationSource());
+        assertSuccessfulResponse(annotationController.getAnnotationSource(source.getAnalyticSourceHash(), EMPTY_HTTP_HEADERS, userWithProxy));
+        assertSuccessfulResponse(
+                        annotationController.getAnnotationTypes("DOCUMENT", "20250704_249/testDataType/abcde.fghij.klmno", EMPTY_HTTP_HEADERS, userWithProxy));
+        assertSuccessfulResponse(
+                        annotationController.getAnnotationsFor("DOCUMENT", "20250704_249/testDataType/abcde.fghij.klmno", EMPTY_HTTP_HEADERS, userWithProxy));
+        assertSuccessfulResponse(annotationController.getAnnotationsByType("DOCUMENT", "20250704_249/testDataType/abcde.fghij.klmno", "testAnnotationType",
+                        EMPTY_HTTP_HEADERS, userWithProxy));
+        assertSuccessfulResponse(annotationController.getAnnotation("DOCUMENT", "20250704_249/testDataType/abcde.fghij.klmno", "23BD91EC", EMPTY_HTTP_HEADERS,
+                        userWithProxy));
+
+        Annotation annotation = AnnotationUtils.injectAllHashes(generateTestAnnotation());
+        assertSuccessfulResponse(annotationController.getAnnotationSegment("DOCUMENT", "20250704_249/testDataType/abcde.fghij.klmno",
+                        annotation.getAnnotationId(), annotation.getSegments(0).getSegmentHash(), EMPTY_HTTP_HEADERS, userWithProxy));
+
+        configureImmediateAck();
+        String addBody = AnnotationJsonUtils.annotationToJsonWithoutIds(generateTestAnnotation());
+        assertSuccessfulResponse(annotationController.addAnnotation("DOCUMENT", "20250704_249/testDataType/abcde.fghij.klmno", addBody, EMPTY_HTTP_HEADERS,
+                        userWithProxy));
+
+        Segment maskedSegment = annotation.getSegments(0).toBuilder().clearValues().build();
+        Annotation update = annotation.toBuilder().clearSegments().addSegments(maskedSegment).build();
+        String updateBody = AnnotationJsonUtils.annotationToJsonWithoutIds(update);
+        assertSuccessfulResponse(annotationController.updateAnnotation("DOCUMENT", "20250704_249/testDataType/abcde.fghij.klmno", annotation.getAnnotationId(),
+                        updateBody, EMPTY_HTTP_HEADERS, userWithProxy));
+
+        // the accumulo client must be returned before every rewrite
+        int rewrites = 0;
+        for (int i = 0; i < events.size(); i++) {
+            if (events.get(i).equals("rewrite")) {
+                rewrites++;
+                assertEquals("returnClient", events.get(i - 1), "client not returned before rewrite: " + events);
+            }
+        }
+        assertEquals(8, rewrites);
+        verify(responseRewriter, times(8)).rewriteResponse(any(ResponseEntity.class), contextFor(userWithProxy));
+        verifyNoMoreInteractions(responseRewriter);
+    }
+
+    @Test
+    public void testMvcResponseRewriterUsesAnnotationAwareSerialization() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        objectMapper.registerModule(new AnnotationJsonConfiguration().jacksonAnnotationModule());
+        ReflectionTestUtils.setField(annotationController, "annotationResponseRewriter", responseRewriter);
+        List<byte[]> transformedBodies = new ArrayList<>();
+        when(responseRewriter.rewriteResponse(any(), contextFor(defaultUserDetails))).thenAnswer(invocation -> {
+            ResponseEntity<?> response = invocation.getArgument(0);
+            byte[] transformedBody = ("transformed:" + objectMapper.writeValueAsString(response.getBody())).getBytes(StandardCharsets.UTF_8);
+            transformedBodies.add(transformedBody);
+            HttpHeaders headers = new HttpHeaders();
+            headers.putAll(response.getHeaders());
+            headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
+            headers.set("X-Annotation-Rewritten", "true");
+            headers.remove(HttpHeaders.CONTENT_LENGTH);
+            return new ResponseEntity<>(transformedBody, headers, response.getStatusCode());
+        });
+
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(annotationController)
+                        .setMessageConverters(new ByteArrayHttpMessageConverter(), new MappingJackson2HttpMessageConverter(objectMapper))
+                        .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
+        SecurityContextHolder.getContext()
+                        .setAuthentication(new UsernamePasswordAuthenticationToken(defaultUserDetails, "unused", defaultUserDetails.getAuthorities()));
+
+        AnnotationSource expectedSource = AnnotationUtils.injectAnnotationSourceHashes(generateTestAnnotationSource());
+        byte[] sourceBody = mockMvc.perform(get("/v1/source/{analyticHash}", expectedSource.getAnalyticSourceHash())).andExpect(status().isOk())
+                        .andExpect(content().contentType(MediaType.APPLICATION_OCTET_STREAM)).andExpect(header().string("X-Annotation-Rewritten", "true"))
+                        .andReturn().getResponse().getContentAsByteArray();
+        assertArrayEquals(transformedBodies.get(0), sourceBody);
+
+        Metadata metadata = new Metadata("shard", "20130101_0", "test", "-d5uxna.msizfm.-oxy0iu");
+        when(lookupService.executeLookupUUIDQuery(matches("UUID"), matches("CORLEONE"), any(), any(), any())).thenReturn(List.of(metadata));
+        Annotation expectedAnnotation = AnnotationUtils.injectAllHashes(generateCorleoneAnnotation());
+        byte[] annotationBody = mockMvc.perform(get("/v1/UUID/CORLEONE/annotation/{annotationId}", expectedAnnotation.getAnnotationId()))
+                        .andExpect(status().isOk()).andExpect(content().contentType(MediaType.APPLICATION_OCTET_STREAM))
+                        .andExpect(header().string("X-Annotation-Rewritten", "true")).andReturn().getResponse().getContentAsByteArray();
+        assertArrayEquals(transformedBodies.get(1), annotationBody);
+        assertTrue(new String(sourceBody, StandardCharsets.UTF_8).startsWith("transformed:{"));
+        assertTrue(new String(annotationBody, StandardCharsets.UTF_8).startsWith("transformed:[{"));
+
+        verify(responseRewriter, times(2)).rewriteResponse(any(ResponseEntity.class), contextFor(defaultUserDetails));
+    }
+
+    @Test
+    public void testNon200ResponseBypassesConfiguredRewriter() {
+        ReflectionTestUtils.setField(annotationController, "annotationResponseRewriter", responseRewriter);
+
+        ResponseEntity<?> response = annotationController.getAnnotationSource("missing-source-hash", EMPTY_HTTP_HEADERS, defaultUserDetails);
+
+        assertResponseStatus(404, response);
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+        verifyNoInteractions(responseRewriter);
+    }
+
+    @Test
+    public void testNullRewriteReturnsGenericErrorWithoutOriginalResponse() {
+        ReflectionTestUtils.setField(annotationController, "annotationResponseRewriter", responseRewriter);
+        AnnotationSource source = AnnotationUtils.injectAnnotationSourceHashes(generateTestAnnotationSource());
+
+        ResponseEntity<?> response = annotationController.getAnnotationSource(source.getAnalyticSourceHash(), EMPTY_HTTP_HEADERS, defaultUserDetails);
+
+        assertGenericRewriteFailure(response, source.getAnalyticSourceHash(), "exception-secret");
+        verify(responseRewriter).rewriteResponse(any(), contextFor(defaultUserDetails));
+    }
+
+    @Test
+    public void testRewriteExceptionAfterDurablePostReturnsGenericError() throws Exception {
+        ReflectionTestUtils.setField(annotationController, "annotationResponseRewriter", responseRewriter);
+        when(responseRewriter.rewriteResponse(any(), contextFor(defaultUserDetails))).thenThrow(new IllegalStateException("exception-secret"));
+        configureImmediateAck();
+        Annotation annotation = generateTestAnnotation().toBuilder().putMetadata("rewrite-secret", "original-response-secret").build();
+        String body = AnnotationJsonUtils.annotationToJsonWithoutIds(annotation);
+
+        ResponseEntity<?> response = annotationController.addAnnotation("DOCUMENT", "20250704_249/testDataType/abcde.fghij.klmno", body, EMPTY_HTTP_HEADERS,
+                        defaultUserDetails);
+
+        assertGenericRewriteFailure(response, "original-response-secret", "exception-secret");
+        verify(annotationSink).send(any());
+        verify(responseRewriter).rewriteResponse(any(), contextFor(defaultUserDetails));
     }
 
     @Test
@@ -739,6 +921,40 @@ public class TestAnnotationControllerV1 {
         java.lang.reflect.Method method = AnnotationControllerV1.class.getDeclaredMethod("maskSourceMetadata", AnnotationSource.class);
         method.setAccessible(true);
         return (AnnotationSource) method.invoke(annotationController, source);
+    }
+
+    private static DatawaveUserDetails userWithProxy() {
+        long creationTime = System.currentTimeMillis();
+        Collection<String> auths = Arrays.asList("A", "B", "C", "D", "E", "F", "G", "H", "I", "ALL", "PUBLIC");
+        DatawaveUser user = new DatawaveUser(SubjectIssuerDNPair.of("callerDn", "callerIssuer"), USER, auths, Collections.singleton("Administrator"), null,
+                        creationTime);
+        DatawaveUser proxy = new DatawaveUser(SubjectIssuerDNPair.of("proxyDn", "proxyIssuer"), SERVER, auths, Collections.singleton("AuthorizedUser"), null,
+                        creationTime);
+        return new DatawaveUserDetails(Arrays.asList(user, proxy), creationTime);
+    }
+
+    /**
+     * Matches a {@link ResponseRewriterContext} that describes the supplied user: same DN, proxy servers, primary user, and proxied users.
+     */
+    private static ResponseRewriterContext contextFor(DatawaveUserDetails user) {
+        return argThat(context -> context != null && user.getName().equals(context.getUserDn())
+                        && Objects.equals(user.getProxyServers(), context.getProxyServers()) && context.getDatawavePrincipal() != null
+                        && user.getPrimaryUser().equals(context.getDatawavePrincipal().getPrimaryUser())
+                        && new HashSet<>(user.getProxiedUsers()).equals(new HashSet<>(context.getDatawavePrincipal().getProxiedUsers())));
+    }
+
+    private static void assertSuccessfulResponse(ResponseEntity<?> response) {
+        assertResponseStatus(HttpStatus.OK.value(), response);
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+    }
+
+    private static void assertGenericRewriteFailure(ResponseEntity<?> response, String originalResponseContent, String exceptionContent) {
+        assertResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR.value(), response);
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+        String body = assertExpectedEntity(String.class, response);
+        assertContains("Internal server error", body);
+        assertFalse(body.contains(originalResponseContent));
+        assertFalse(body.contains(exceptionContent));
     }
 
     /**

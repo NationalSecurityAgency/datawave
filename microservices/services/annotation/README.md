@@ -67,6 +67,105 @@ Users must possess the **AnnotationWriter** role to access the `POST` and `PUT` 
 
 * See [AnnotationControllerV1] class for details
 
+### Successful response rewriting
+
+Deployments may provide one Spring bean qualified as `annotationResponseRewriter` that implements the starter's
+`datawave.microservice.rest.response.ResponseRewriter` contract:
+
+```java
+ResponseEntity<?> rewriteResponse(ResponseEntity<?> response, ResponseRewriterContext context)
+```
+
+`datawave.microservice.rest.response.ResponseRewriterContext` mirrors the legacy web service's context and exposes the
+caller's `DatawavePrincipal` (primary user and proxied users), user DN, and proxy servers. In the annotation service it
+is implemented by the controller's per-request context, so it is always non-null and describes the authenticated caller.
+
+Register the deployment implementation under that bean name (or with the matching qualifier):
+
+```java
+@Bean("annotationResponseRewriter")
+ResponseRewriter annotationResponseRewriter(DeploymentResponseRewriter implementation) {
+    return implementation;
+}
+```
+
+The plugin receives the complete controller response before Spring serializes it and may replace the body, status,
+and headers. It must be thread-safe; both the response and returned `ResponseEntity` must be non-null. Deploy the
+plugin with a starter version compatible with the annotation service.
+
+The hook runs once for successful HTTP `200` responses from all six `GET` endpoints and the `POST` and `PUT` endpoints,
+after their Accumulo clients are returned. Non-`200` controller responses pass through unchanged. Authentication,
+authorization, routing, and other framework-generated responses do not pass through the hook. The controller is enabled
+only in `api` and `combined` roles; `writer`-only deployments are unaffected.
+
+If no plugin is configured, the service logs a startup message and returns the original responses; encryption is
+optional and is **not** enforced by the service. Deployments that require encryption must configure and verify a plugin.
+For encrypted bodies, serialize using the application's configured `ObjectMapper`, including
+`AnnotationJsonConfiguration`, return the transformed bytes with an appropriate content type, and remove or recalculate
+any stale `Content-Length` header. The request must still satisfy the endpoint's JSON mapping and `consumes` rules.
+
+#### Example: transforming the serialized payload
+
+The example below (imports omitted) gets the response body as `byte[]`, reverses the bytes, and returns them in a new
+response. A real plugin would replace the reversal with its own transformation, such as encryption.
+
+```java
+@Component("annotationResponseRewriter")
+public class ReversingResponseRewriter implements ResponseRewriter {
+    private final ObjectMapper objectMapper; // Spring's mapper, which includes AnnotationJsonConfiguration
+
+    public ReversingResponseRewriter(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
+
+    @Override
+    public ResponseEntity<?> rewriteResponse(ResponseEntity<?> response, ResponseRewriterContext context) {
+        byte[] payload = toBytes(response.getBody());
+
+        byte[] reversed = new byte[payload.length];
+        for (int i = 0; i < payload.length; i++) {
+            reversed[i] = payload[payload.length - 1 - i];
+        }
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.putAll(response.getHeaders());
+        headers.remove(HttpHeaders.CONTENT_LENGTH);
+        headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
+        return ResponseEntity.status(response.getStatusCode()).headers(headers).body(reversed);
+    }
+
+    private byte[] toBytes(Object body) {
+        if (body == null) {
+            return new byte[0]; // no body
+        } else if (body instanceof byte[]) {
+            return (byte[]) body; // already raw bytes
+        } else if (body instanceof String) {
+            return ((String) body).getBytes(StandardCharsets.UTF_8); // plain text
+        } else {
+            try {
+                return objectMapper.writeValueAsBytes(body); // Annotation, AnnotationSource, List, Map, ...
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException("Unable to serialize response", e);
+            }
+        }
+    }
+}
+```
+
+Notes on the example:
+
+* Controller bodies are usually objects, such as an `AnnotationSource`, a `List<Annotation>`, or a `Map` of types.
+  Serialize them with the injected Spring `ObjectMapper`, not `new ObjectMapper()`. A plain mapper lacks the annotation
+  serializers and produces different JSON for protobuf-backed `Annotation`, `Segment`, and `AnnotationSource` values.
+* Because the new response sets a concrete `Content-Type`, Spring MVC writes the `byte[]` body unchanged instead of
+  serializing it again as JSON. Remove `Content-Length` so Spring recalculates it for the new body.
+* Any exception thrown from `rewriteResponse` (for example, a serialization failure) or a `null` return produces a
+  generic `500` without the original body.
+
+If a configured plugin throws or returns `null`, the service returns a generic `500` response without the original body
+or plugin exception details. For `POST` and `PUT`, this response-rewriting failure does not undo a write already durably
+accepted by the broker or fallback writer; clients should account for that when deciding whether to retry.
+
 ### Architecture
 
 #### Read Path (Federated + Truthmark)

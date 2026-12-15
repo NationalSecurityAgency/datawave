@@ -13,6 +13,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 
+import javax.annotation.PostConstruct;
+
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.commons.lang3.StringUtils;
@@ -63,6 +65,9 @@ import datawave.microservice.annotation.util.lookup.service.LookupService;
 import datawave.microservice.annotation.writers.AnnotationWriter;
 import datawave.microservice.authorization.user.DatawaveUserDetails;
 import datawave.microservice.authorization.util.AuthorizationsUtil;
+import datawave.microservice.rest.response.ResponseRewriter;
+import datawave.microservice.rest.response.ResponseRewriterContext;
+import datawave.security.authorization.DatawavePrincipal;
 import datawave.webservice.query.exception.QueryException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -108,6 +113,10 @@ public class AnnotationControllerV1 {
     @Qualifier("fileAnnotationWriter")
     private AnnotationWriter fileAnnotationWriter;
 
+    @Autowired(required = false)
+    @Qualifier("annotationResponseRewriter")
+    private ResponseRewriter annotationResponseRewriter;
+
     @Autowired
     public AnnotationControllerV1(AccumuloConnectionFactory factory, LookupService lookupService, AnnotationProperties annotationProperties,
                     TimestampTransformer timestampTransformer, VisibilityTransformer visibilityTransformer, AnnotationPublisher annotationPublisher,
@@ -119,6 +128,44 @@ public class AnnotationControllerV1 {
         this.visibilityTransformer = visibilityTransformer;
         this.annotationPublisher = annotationPublisher;
         this.federatedReadExecutorService = federatedReadExecutorService;
+    }
+
+    @PostConstruct
+    private void logResponseRewriterConfig() {
+        if (annotationResponseRewriter != null) {
+            log.info("ResponseRewriter configured: {}", annotationResponseRewriter.getClass().getName());
+        } else {
+            log.info("No annotation ResponseRewriter configured, responses will not be rewritten");
+        }
+    }
+
+    /**
+     * Apply the configured {@link ResponseRewriter}, if any, to a successful response. The request's Accumulo client is returned first so the client isn't held
+     * during any remote work performed by the rewriter.
+     *
+     * @param response
+     *            the response produced by the endpoint
+     * @param context
+     *            the request context, providing the principal, DN and proxy servers to the rewriter
+     * @return the rewritten response, the original response if no rewriter is configured or the response isn't a 200, or a generic error if the rewriter fails
+     */
+    private ResponseEntity<?> rewriteResponse(ResponseEntity<?> response, RequestContext context) {
+        if (!HttpStatus.OK.equals(response.getStatusCode()) || annotationResponseRewriter == null) {
+            return response;
+        }
+
+        context.returnAccumuloClient();
+        try {
+            ResponseEntity<?> rewritten = annotationResponseRewriter.rewriteResponse(response, context);
+            if (rewritten == null) {
+                log.error("Annotation ResponseRewriter returned null");
+                return jsonError("Internal server error");
+            }
+            return rewritten;
+        } catch (Exception e) {
+            log.error("Error applying annotation ResponseRewriter", e);
+            return jsonError("Internal server error");
+        }
     }
 
     @GetMapping("/source/{analyticHash}")
@@ -134,7 +181,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("No annotation source found for analyticHash: " + analyticHash);
             }
-            return jsonOk(results.get());
+            return rewriteResponse(jsonOk(results.get()), context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation source: %s", e.getMessage());
             log.error(message, e);
@@ -169,7 +216,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("annotation types", idType, id, metadata.toString(), null, null, null);
             }
-            return jsonOk(results);
+            return rewriteResponse(jsonOk(results), context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation: %s", e.getMessage());
             log.error(message, e);
@@ -204,7 +251,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("annotations", idType, id, metadata.toString(), null, null, null);
             }
-            return jsonOk(results);
+            return rewriteResponse(jsonOk(results), context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation: %s", e.getMessage());
             log.error(message, e);
@@ -240,7 +287,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("annotations of type", idType, id, metadata.toString(), annotationType, null, null);
             }
-            return jsonOk(results);
+            return rewriteResponse(jsonOk(results), context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation: %s", e.getMessage());
             log.error(message, e);
@@ -274,7 +321,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("annotations", idType, id, metadata.toString(), null, annotationId, null);
             }
-            return jsonOk(results);
+            return rewriteResponse(jsonOk(results), context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation: %s", e.getMessage());
             log.error(message, e);
@@ -343,7 +390,7 @@ public class AnnotationControllerV1 {
             Optional<Annotation> addResult = writeAnnotation(localizedAnnotation);
             if (addResult.isPresent()) {
                 log.debug("Successfully added annotation: {}", addResult.get());
-                return jsonOk(addResult.get());
+                return rewriteResponse(jsonOk(addResult.get()), context);
             }
 
             // if we make it here, there was a problem
@@ -434,7 +481,7 @@ public class AnnotationControllerV1 {
             Optional<Annotation> addResult = writeAnnotation(referencedAnnotation);
             if (addResult.isPresent()) {
                 log.debug("Successfully updated annotation: {}", addResult.get());
-                return jsonOk(addResult.get());
+                return rewriteResponse(jsonOk(addResult.get()), context);
             }
             // if we make it here, there was a problem
             String message = String.format(
@@ -496,7 +543,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("segments", idType, id, metadata.toString(), null, annotationId, segmentHash);
             }
-            return jsonOk(results);
+            return rewriteResponse(jsonOk(results), context);
         } catch (QueryException e) {
             final String message = String.format("Internal error fetching segment: %s", e.getMessage());
             log.error(message, e);
@@ -819,8 +866,8 @@ public class AnnotationControllerV1 {
         return ResponseEntity.status(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body(body);
     }
 
-    /** Per-request initialization code and related state */
-    protected static final class RequestContext {
+    /** Per-request initialization code and related state, also providing request-level information to response rewriters */
+    protected static final class RequestContext implements ResponseRewriterContext {
 
         public static final String QUERY_AUTHORIZATIONS = "auths";
 
@@ -838,6 +885,9 @@ public class AnnotationControllerV1 {
 
         /** proxy servers involved in this request */
         private final Collection<String> proxyServers;
+
+        /** the current user as a {@link DatawavePrincipal}, created on first use for response rewriters */
+        private DatawavePrincipal datawavePrincipal;
 
         private final String queryAuthorizations;
 
@@ -1029,6 +1079,24 @@ public class AnnotationControllerV1 {
          */
         public Optional<AnnotationSource> getAnnotationSource(String analyticHash) {
             return retrievedSourcesCache.computeIfAbsent(analyticHash, key -> annotationDataAccess.getAnnotationSource(analyticHash));
+        }
+
+        @Override
+        public DatawavePrincipal getDatawavePrincipal() {
+            if (datawavePrincipal == null) {
+                datawavePrincipal = new DatawavePrincipal(currentUser.getProxiedUsers(), currentUser.getCreationTime());
+            }
+            return datawavePrincipal;
+        }
+
+        @Override
+        public String getUserDn() {
+            return userDn;
+        }
+
+        @Override
+        public Collection<String> getProxyServers() {
+            return proxyServers;
         }
     }
 }
