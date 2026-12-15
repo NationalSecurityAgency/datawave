@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import javax.net.ssl.SSLContext;
@@ -23,6 +24,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.http.ResponseEntity;
 
 import datawave.core.common.connection.AccumuloConnectionFactory;
 import datawave.microservice.annotation.common.config.AccumuloConfiguration;
@@ -272,6 +274,11 @@ class AnnotationRoleConfigurationTest {
         @Bean
         AccumuloConnectionFactory connectionFactory() {
             return Mockito.mock(AccumuloConnectionFactory.class);
+        }
+
+        @Bean("annotationResponseRewriter")
+        UnaryOperator<ResponseEntity<?>> annotationResponseRewriter() {
+            return UnaryOperator.identity();
         }
 
         @Bean

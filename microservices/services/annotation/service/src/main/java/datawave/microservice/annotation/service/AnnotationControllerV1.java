@@ -12,6 +12,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
+import java.util.function.UnaryOperator;
+
+import javax.annotation.PostConstruct;
 
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.security.Authorizations;
@@ -108,6 +111,11 @@ public class AnnotationControllerV1 {
     @Qualifier("fileAnnotationWriter")
     private AnnotationWriter fileAnnotationWriter;
 
+    /** Response transformation; the rewriter instance is shared and must be thread-safe. */
+    @Autowired(required = false)
+    @Qualifier("annotationResponseRewriter")
+    private UnaryOperator<ResponseEntity<?>> annotationResponseRewriter;
+
     @Autowired
     public AnnotationControllerV1(AccumuloConnectionFactory factory, LookupService lookupService, AnnotationProperties annotationProperties,
                     TimestampTransformer timestampTransformer, VisibilityTransformer visibilityTransformer, AnnotationPublisher annotationPublisher,
@@ -119,6 +127,45 @@ public class AnnotationControllerV1 {
         this.visibilityTransformer = visibilityTransformer;
         this.annotationPublisher = annotationPublisher;
         this.federatedReadExecutorService = federatedReadExecutorService;
+    }
+
+    @PostConstruct
+    private void validateResponseRewriterConfig() {
+        if (annotationResponseRewriter == null) {
+            throw new IllegalStateException("An annotationResponseRewriter bean must be configured");
+        }
+        log.info("Annotation response rewriter configured: {}", annotationResponseRewriter.getClass().getName());
+    }
+
+    /**
+     * Apply the configured annotation response rewriter to a successful JSON response. The request's Accumulo client is returned first so the client isn't held
+     * during any remote work performed by the rewriter.
+     *
+     * @param body
+     *            the response body produced by the endpoint
+     * @param context
+     *            the request context whose Accumulo client is returned before rewriting
+     * @return the rewritten response, or a generic error if the rewriter fails
+     */
+    private ResponseEntity<?> jsonOk(Object body, RequestContext context) {
+        context.returnAccumuloClient();
+        try {
+            // @formatter:off
+            ResponseEntity<?> response = ResponseEntity
+                            .ok()
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(body);
+            // @formatter:on
+            ResponseEntity<?> rewritten = annotationResponseRewriter.apply(response);
+            if (rewritten == null) {
+                log.error("Annotation response rewriter returned null");
+                return jsonError("Internal server error");
+            }
+            return rewritten;
+        } catch (Exception e) {
+            log.error("Error applying annotation response rewriter", e);
+            return jsonError("Internal server error");
+        }
     }
 
     @GetMapping("/source/{analyticHash}")
@@ -134,7 +181,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("No annotation source found for analyticHash: " + analyticHash);
             }
-            return jsonOk(results.get());
+            return jsonOk(results.get(), context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation source: %s", e.getMessage());
             log.error(message, e);
@@ -169,7 +216,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("annotation types", idType, id, metadata.toString(), null, null, null);
             }
-            return jsonOk(results);
+            return jsonOk(results, context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation: %s", e.getMessage());
             log.error(message, e);
@@ -204,7 +251,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("annotations", idType, id, metadata.toString(), null, null, null);
             }
-            return jsonOk(results);
+            return jsonOk(results, context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation: %s", e.getMessage());
             log.error(message, e);
@@ -240,7 +287,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("annotations of type", idType, id, metadata.toString(), annotationType, null, null);
             }
-            return jsonOk(results);
+            return jsonOk(results, context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation: %s", e.getMessage());
             log.error(message, e);
@@ -274,7 +321,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("annotations", idType, id, metadata.toString(), null, annotationId, null);
             }
-            return jsonOk(results);
+            return jsonOk(results, context);
         } catch (Exception e) {
             final String message = String.format("Internal error fetching annotation: %s", e.getMessage());
             log.error(message, e);
@@ -343,7 +390,7 @@ public class AnnotationControllerV1 {
             Optional<Annotation> addResult = writeAnnotation(localizedAnnotation);
             if (addResult.isPresent()) {
                 log.debug("Successfully added annotation: {}", addResult.get());
-                return jsonOk(addResult.get());
+                return jsonOk(addResult.get(), context);
             }
 
             // if we make it here, there was a problem
@@ -434,7 +481,7 @@ public class AnnotationControllerV1 {
             Optional<Annotation> addResult = writeAnnotation(referencedAnnotation);
             if (addResult.isPresent()) {
                 log.debug("Successfully updated annotation: {}", addResult.get());
-                return jsonOk(addResult.get());
+                return jsonOk(addResult.get(), context);
             }
             // if we make it here, there was a problem
             String message = String.format(
@@ -496,7 +543,7 @@ public class AnnotationControllerV1 {
             if (results.isEmpty()) {
                 return jsonNotFound("segments", idType, id, metadata.toString(), null, annotationId, segmentHash);
             }
-            return jsonOk(results);
+            return jsonOk(results, context);
         } catch (QueryException e) {
             final String message = String.format("Internal error fetching segment: %s", e.getMessage());
             log.error(message, e);
@@ -819,7 +866,7 @@ public class AnnotationControllerV1 {
         return ResponseEntity.status(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body(body);
     }
 
-    /** Per-request initialization code and related state */
+    /** Per-request initialization code and related state, also providing request-level information to response rewriters */
     protected static final class RequestContext {
 
         public static final String QUERY_AUTHORIZATIONS = "auths";
