@@ -207,10 +207,10 @@ public class LimitFieldsTest {
         assertEquals(2, context.getGroupAndInstanceSet().size());
 
         assertTrue(context.containsFieldWithGrouping("FIELD_1.FIELD.5.3"));
-        assertTrue(context.hasGroupAndInstance(FieldName.of("FOO_3.FIELD.7.3").getGroupAndInstance()));
-        assertTrue(context.hasGroupAndInstance(FieldName.of("VAL_2.BAR.6.3").getGroupAndInstance()));
-        assertTrue(context.hasGroupAndInstance(FieldName.of("VAL_2.BAR.7.3").getGroupAndInstance()));
-        assertTrue(context.hasGroupAndInstance(FieldName.of("VAL_1.BAR.7.3").getGroupAndInstance()));
+        assertTrue(context.hasGroupAndInstance(LimitFieldsFieldName.of("FOO_3.FIELD.7.3").getGroupAndInstance()));
+        assertTrue(context.hasGroupAndInstance(LimitFieldsFieldName.of("VAL_2.BAR.6.3").getGroupAndInstance()));
+        assertTrue(context.hasGroupAndInstance(LimitFieldsFieldName.of("VAL_2.BAR.7.3").getGroupAndInstance()));
+        assertTrue(context.hasGroupAndInstance(LimitFieldsFieldName.of("VAL_1.BAR.7.3").getGroupAndInstance()));
         assertEquals(Set.of(attr1, attr2, attr3, attr4), Set.copyOf(context.getHitTermAttributes()));
     }
 
