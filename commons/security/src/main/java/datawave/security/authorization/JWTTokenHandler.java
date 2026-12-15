@@ -18,6 +18,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.CompressionCodecs;
 import io.jsonwebtoken.Jws;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.impl.DefaultJwtBuilder;
@@ -38,10 +39,11 @@ public class JWTTokenHandler {
 
     private final String issuer;
     private final Key signingKey;
-    private final Key signatureCheckKey;
     private final TtlMode ttlMode;
     private final long jwtTtl;
     private final ObjectMapper objectMapper;
+
+    private final JwtParser jwtParser;
 
     /**
      * Creates a new JWTTokenHandler.
@@ -88,6 +90,7 @@ public class JWTTokenHandler {
         this.ttlMode = ttlMode;
         this.jwtTtl = jwtTtlUnit.toMillis(jwtTtl);
         this.objectMapper = objectMapper;
+        Key signatureCheckKey;
         if (cert instanceof X509Certificate) {
             issuer = ((X509Certificate) cert).getSubjectDN().getName();
             signatureCheckKey = cert.getPublicKey();
@@ -95,19 +98,27 @@ public class JWTTokenHandler {
             issuer = "DATAWAVE";
             signatureCheckKey = signingKey;
         }
+        this.jwtParser = Jwts.parserBuilder().setSigningKey(signatureCheckKey).build();
     }
 
     public String createTokenFromUsers(String username, Collection<? extends DatawaveUser> users, String claimName, Date expirationDate) {
         logger.trace("Creating new JWT to expire at {} for users {}", expirationDate, users);
         // @formatter:off
-        return new CustomJWTBuilder(objectMapper)
+        return new DefaultJwtBuilder()
                 .setSubject(username)
                 .setAudience("DATAWAVE")
                 .setIssuer(issuer)
                 .setExpiration(expirationDate)
                 .claim(claimName, users)
-                .signWith(SignatureAlgorithm.RS512, signingKey)
+                .signWith(signingKey, SignatureAlgorithm.RS512)
                 .compressWith(CompressionCodecs.DEFLATE)
+                .serializeToJsonWith(map -> {
+                    try {
+                        return objectMapper.writeValueAsBytes(map);
+                    } catch (JsonProcessingException e) {
+                        throw new SerializationException(e.getMessage(), e);
+                    }
+                })
                 .compact();
         // @formatter:on
     }
@@ -127,7 +138,7 @@ public class JWTTokenHandler {
 
     public Collection<DatawaveUser> createUsersFromToken(String token, String claimName) {
         logger.trace("Attempting to parse JWT {}", token);
-        Jws<Claims> claimsJws = Jwts.parser().setSigningKey(signatureCheckKey).parseClaimsJws(token);
+        Jws<Claims> claimsJws = jwtParser.parseClaimsJws(token);
         Claims claims = claimsJws.getBody();
         logger.trace("Resulting claims: {}", claims);
         List<?> principalsClaim = claims.get(claimName, List.class);
@@ -135,22 +146,5 @@ public class JWTTokenHandler {
             throw new IllegalArgumentException("JWT for " + claims.getSubject() + " does not contain any proxied principals.");
         }
         return principalsClaim.stream().map(obj -> objectMapper.convertValue(obj, DatawaveUser.class)).collect(Collectors.toList());
-    }
-
-    private static class CustomJWTBuilder extends DefaultJwtBuilder {
-        private final ObjectMapper objectMapper;
-
-        private CustomJWTBuilder(ObjectMapper objectMapper) {
-            this.objectMapper = objectMapper;
-        }
-
-        @Override
-        protected byte[] toJson(Object object) throws SerializationException {
-            try {
-                return objectMapper.writeValueAsBytes(object);
-            } catch (JsonProcessingException e) {
-                throw new SerializationException(e.getMessage(), e);
-            }
-        }
     }
 }
