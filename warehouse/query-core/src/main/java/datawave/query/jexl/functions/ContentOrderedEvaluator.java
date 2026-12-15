@@ -189,29 +189,16 @@ public class ContentOrderedEvaluator extends ContentFunctionEvaluator {
      * @return alternatives or null if no alternatives exist
      */
     private List<NavigableSet<EvaluateTermPosition>> trimAlternatives(List<NavigableSet<EvaluateTermPosition>> offsets, int distance) {
-        List<NavigableSet<EvaluateTermPosition>> alternatives = new ArrayList<>(offsets.size());
-
-        alternatives.add(offsets.get(0));
-
         for (int i = 1; i < offsets.size(); i++) {
-            // strip the first offset for this term and make a copy
-            NavigableSet<EvaluateTermPosition> candidateSet = offsets.get(i).tailSet(offsets.get(i).first(), false);
+            NavigableSet<EvaluateTermPosition> positions = offsets.get(i);
+            EvaluateTermPosition first = positions.first();
+            EvaluateTermPosition candidate = positions.higher(first);
+            EvaluateTermPosition previous = offsets.get(i - 1).first();
 
-            // if the candidate set has something in it, and it is within the constraints of the distance this is a valid alternative
-            if (!candidateSet.isEmpty() && (alternatives.get(i - 1).first().isWithIn(candidateSet.first(), distance)
-                            && !alternatives.get(i - 1).first().isSameTerm(candidateSet.first()))) {
-                alternatives.add(candidateSet);
-
-                // once there is a new alternative, leave all other terms alone to test it fully
-                for (int j = i + 1; j < offsets.size(); j++) {
-                    alternatives.add(offsets.get(j));
-                }
-
-                // send these back for evaluation
+            if (candidate != null && previous.isWithIn(candidate, distance) && !previous.isSameTerm(candidate)) {
+                List<NavigableSet<EvaluateTermPosition>> alternatives = new ArrayList<>(offsets);
+                alternatives.set(i, positions.tailSet(first, false));
                 return alternatives;
-            } else {
-                // nothing to change for this term, add it as-is
-                alternatives.add(offsets.get(i));
             }
         }
 

@@ -258,6 +258,38 @@ public class ContentFunctionsTest {
     }
 
     @Test
+    public void testPhraseSelectsOffsetsWithinEachChildEvent() {
+        String firstChild = eventId + ".1";
+        String secondChild = eventId + ".2";
+        TreeMultimap<Zone,TermWeightPosition> firstTerm = TreeMultimap.create();
+        TreeMultimap<Zone,TermWeightPosition> secondTerm = TreeMultimap.create();
+
+        // The first child can match an explicitly queried field using non-expansion offsets.
+        firstTerm.put(new Zone("CONTENT.1", false, firstChild), getPosition(1));
+        secondTerm.put(new Zone("CONTENT.1", false, firstChild), getPosition(2));
+
+        // For the second child, expansion offsets take precedence over otherwise matching offsets.
+        firstTerm.put(new Zone("CONTENT.2", false, secondChild), getPosition(1));
+        firstTerm.put(new Zone("CONTENT.2", true, secondChild), getPosition(10));
+        secondTerm.put(new Zone("CONTENT.2", true, secondChild), getPosition(2));
+
+        // Individually these children have no phrase in CONTENT.3, even though their offsets can form one together.
+        firstTerm.put(new Zone("CONTENT.3", true, firstChild), getPosition(1));
+        secondTerm.put(new Zone("CONTENT.3", true, firstChild), getPosition(20));
+        firstTerm.put(new Zone("CONTENT.3", true, secondChild), getPosition(10));
+        secondTerm.put(new Zone("CONTENT.3", true, secondChild), getPosition(2));
+
+        firstTerm.put(new Zone("CONTENT.4", true, secondChild), getPosition(1));
+        secondTerm.put(new Zone("CONTENT.4", true, secondChild), getPosition(2));
+
+        termOffSetMap.putTermFrequencyList("cat", new TermFrequencyList(firstTerm));
+        termOffSetMap.putTermFrequencyList("mat", new TermFrequencyList(secondTerm));
+
+        assertEquals(Set.of("CONTENT.1", "CONTENT.4"), ContentFunctions.phrase("CONTENT", termOffSetMap, "cat", "mat"));
+        assertEquals(Set.of("CONTENT.4"), ContentFunctions.phrase(termOffSetMap, "cat", "mat"));
+    }
+
+    @Test
     public void forwardSharedTokenIndex() {
         String query = buildFunction(ContentFunctions.CONTENT_PHRASE_FUNCTION_NAME, Constants.TERM_OFFSET_MAP_JEXL_VARIABLE_NAME, "'c'", "'b'", "'a'");
         JexlExpression expr = engine.createExpression(query);

@@ -3,18 +3,21 @@ package datawave.query.jexl.functions;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.apache.log4j.Logger;
 
-import com.google.common.collect.LinkedListMultimap;
+import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Lists;
 
 import datawave.ingest.protobuf.TermWeightPosition;
 import datawave.query.jexl.JexlASTHelper;
+import datawave.query.jexl.functions.TermFrequencyList.Zone;
 import datawave.query.postprocessing.tf.TermOffsetMap;
 
 /**
@@ -164,45 +167,24 @@ public abstract class ContentFunctionEvaluator {
         if (computable()) {
 
             Set<String> hitFields = new HashSet<>();
+            Map<String,ListMultimap<String,Collection<TermWeightPosition>>> offsetsByEvent = groupOffsetsByEvent();
 
-            // now for each event, lets process the terms
             for (String eventId : eventIds) {
-                ListMultimap<String,List<TermWeightPosition>> offsetsByField = LinkedListMultimap.create();
-                for (String term : terms) {
-                    TermFrequencyList tfList = termOffsetMap.getTermFrequencyList(term);
-
-                    // Invert the map to take all the offsets for a term within a field
-                    // and group the lists together
-                    for (String field : tfList.fields()) {
-                        TermFrequencyList.Zone zone = new TermFrequencyList.Zone(field, true, eventId);
-                        Collection<TermWeightPosition> offsets = tfList.fetchOffsets().get(zone);
-                        // if no offsets, but we are explicitly looking for this field (i.e. not unfielded), then check for a non-content expansion zone
-                        // fields in the TF column may have a context hash which necessitates isRelevantField() to get a correct match
-                        if (offsets.isEmpty() && isRelevantField(field)) {
-                            zone = new TermFrequencyList.Zone(field, false, eventId);
-                            offsets = tfList.fetchOffsets().get(zone);
-                        }
-                        // not all field/event pairs will have offsets
-                        if (offsets != null && !offsets.isEmpty()) {
-                            offsetsByField.put(field, Lists.newArrayList(offsets));
-                        }
-                    }
-                }
-
-                // If we have no offset lists, we can't match anything for this event
-                // (shouldn't happen because we are using an intersection of event ids...but just in case)
-                if (offsetsByField.isEmpty()) {
+                ListMultimap<String,Collection<TermWeightPosition>> offsetsByField = offsetsByEvent.remove(eventId);
+                if (offsetsByField == null) {
                     continue;
                 }
 
-                // Iterate over each collection of offsets (grouped by field) and try to find one that satisfies the phrase/adjacency
                 for (String field : offsetsByField.keySet()) {
-                    if (!fields.isEmpty() && !isRelevantField(field)) {
+                    List<Collection<TermWeightPosition>> positions = offsetsByField.get(field);
+                    if (positions.size() < terms.length) {
                         continue;
                     }
-                    List<List<TermWeightPosition>> offsets = offsetsByField.get(field);
-                    if (offsets == null || offsets.isEmpty()) {
-                        continue;
+
+                    // Evaluators may modify their input lists.
+                    List<List<TermWeightPosition>> offsets = Lists.newArrayListWithCapacity(terms.length);
+                    for (Collection<TermWeightPosition> termPositions : positions) {
+                        offsets.add(Lists.newArrayList(termPositions));
                     }
 
                     String logPrefix = "";
@@ -222,11 +204,6 @@ public abstract class ContentFunctionEvaluator {
                         sb.append("]");
 
                         logPrefix = sb.toString();
-                    }
-
-                    // fail quick if we did not find enough offsets
-                    if (offsets.size() < terms.length) {
-                        continue;
                     }
 
                     // evaluate the offsets
@@ -249,6 +226,30 @@ public abstract class ContentFunctionEvaluator {
         }
 
         return Collections.emptySet();
+    }
+
+    private Map<String,ListMultimap<String,Collection<TermWeightPosition>>> groupOffsetsByEvent() {
+        Map<String,ListMultimap<String,Collection<TermWeightPosition>>> offsetsByEvent = new HashMap<>();
+        // Group in phrase order, including repeated terms.
+        for (String term : terms) {
+            Map<Zone,Collection<TermWeightPosition>> termOffsets = termOffsetMap.getTermFrequencyList(term).fetchOffsets().asMap();
+            for (Map.Entry<Zone,Collection<TermWeightPosition>> entry : termOffsets.entrySet()) {
+                Zone zone = entry.getKey();
+                String eventId = zone.getEventId();
+                String field = zone.getZone();
+                if (!eventIds.contains(eventId) || (!fields.isEmpty() && !isRelevantField(field))) {
+                    continue;
+                }
+
+                // Prefer expansion offsets. Explicit fields can use non-expansion offsets as a fallback.
+                if (!zone.isContentExpansionField() && (fields.isEmpty() || termOffsets.containsKey(new Zone(field, true, eventId)))) {
+                    continue;
+                }
+
+                offsetsByEvent.computeIfAbsent(eventId, ignored -> ArrayListMultimap.create(1, terms.length)).put(field, entry.getValue());
+            }
+        }
+        return offsetsByEvent;
     }
 
     /**
