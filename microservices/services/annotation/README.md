@@ -67,6 +67,120 @@ Users must possess the **AnnotationWriter** role to access the `POST` and `PUT` 
 
 * See [AnnotationControllerV1] class for details
 
+### Successful response rewriting
+
+API and combined deployments must provide one Spring bean qualified as `annotationResponseRewriter` with the JDK type
+`UnaryOperator<ResponseEntity<?>>`. It receives the complete controller response and returns the response to send.
+No request context or custom `ResponseRewriter` interface is required.
+
+Register a lambda or method reference in the consuming project's Spring configuration:
+
+```java
+import java.util.function.UnaryOperator;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.http.ResponseEntity;
+
+@Bean("annotationResponseRewriter")
+UnaryOperator<ResponseEntity<?>> annotationResponseRewriter(AnnotationResponseEncrypter encrypter) {
+    return encrypter::rewriteResponse;
+    // Equivalent lambda: return response -> encrypter.rewriteResponse(response);
+}
+```
+
+The encrypter's method must accept a `ResponseEntity<?>` and return a `ResponseEntity<?>`; it need not implement an
+interface. Only the consuming project needs the encryption library dependency.
+
+The plugin receives the complete controller response before Spring serializes it and may replace the body, status,
+and headers. It must be thread-safe because the bean is shared across requests; both the input and returned
+`ResponseEntity` must be non-null.
+
+The hook runs once for successful HTTP `200` responses from all six `GET` endpoints and the `POST` and `PUT` endpoints,
+after their Accumulo clients are returned. Non-`200` controller responses pass through unchanged. Authentication,
+authorization, routing, and other framework-generated responses do not pass through the hook. The controller is enabled
+only in `api` and `combined` roles; `writer`-only deployments are unaffected.
+
+The controller's `@PostConstruct` validation fails startup if no rewriter is configured. Ambiguous rewriter beans also
+prevent startup. Deployments that intentionally return unchanged responses must explicitly register a no-op rewriter
+instead of the encryption adapter:
+
+```java
+@Bean("annotationResponseRewriter")
+UnaryOperator<ResponseEntity<?>> annotationResponseRewriter() {
+    return UnaryOperator.identity();
+}
+```
+
+A rewriter exception or a null result produces a generic `500` response without the original body. The service requires
+an explicit rewriter but does not verify that it performs encryption; deployments that require encryption must configure
+and verify the appropriate implementation.
+For encrypted bodies, serialize using the application's configured `ObjectMapper`, including
+`AnnotationJsonConfiguration`, return the transformed bytes with an appropriate content type, and remove or recalculate
+any stale `Content-Length` header. The request must still satisfy the endpoint's JSON mapping and `consumes` rules.
+
+#### Example: transforming the serialized payload
+
+The example below (imports omitted) gets the response body as `byte[]`, reverses the bytes, and returns them in a new
+response. A real plugin would replace the reversal with its own transformation, such as encryption.
+
+```java
+@Component("annotationResponseRewriter")
+public class ReversingResponseRewriter implements UnaryOperator<ResponseEntity<?>> {
+    private final ObjectMapper objectMapper; // Spring's mapper, which includes AnnotationJsonConfiguration
+
+    public ReversingResponseRewriter(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
+
+    /** Reverses the serialized response body. */
+    @Override
+    public ResponseEntity<?> apply(ResponseEntity<?> response) {
+        byte[] payload = toBytes(response.getBody());
+
+        byte[] reversed = new byte[payload.length];
+        for (int i = 0; i < payload.length; i++) {
+            reversed[i] = payload[payload.length - 1 - i];
+        }
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.putAll(response.getHeaders());
+        headers.remove(HttpHeaders.CONTENT_LENGTH);
+        headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
+        return new ResponseEntity<>(reversed, headers, response.getStatusCode());
+    }
+
+    private byte[] toBytes(Object body) {
+        if (body == null) {
+            return new byte[0]; // no body
+        } else if (body instanceof byte[]) {
+            return (byte[]) body; // already raw bytes
+        } else if (body instanceof String) {
+            return ((String) body).getBytes(StandardCharsets.UTF_8); // plain text
+        } else {
+            try {
+                return objectMapper.writeValueAsBytes(body); // Annotation, AnnotationSource, List, Map, ...
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException("Unable to serialize response", e);
+            }
+        }
+    }
+}
+```
+
+Notes on the example:
+
+* Controller bodies are usually objects, such as an `AnnotationSource`, a `List<Annotation>`, or a `Map` of types.
+  Serialize them with the injected Spring `ObjectMapper`, not `new ObjectMapper()`. A plain mapper lacks the annotation
+  serializers and produces different JSON for protobuf-backed `Annotation`, `Segment`, and `AnnotationSource` values.
+* Because the new response sets a concrete `Content-Type`, Spring MVC writes the `byte[]` body unchanged instead of
+  serializing it again as JSON. Remove `Content-Length` so Spring recalculates it for the new body.
+* Any exception thrown from `apply` (for example, a serialization failure) or a `null` return produces a
+  generic `500` without the original body.
+
+If a configured plugin throws or returns `null`, the service returns a generic `500` response without the original body
+or plugin exception details. For `POST` and `PUT`, this response-rewriting failure does not undo a write already durably
+accepted by the broker or fallback writer; clients should account for that when deciding whether to retry.
+
 ### Architecture
 
 #### Read Path (Federated + Truthmark)
