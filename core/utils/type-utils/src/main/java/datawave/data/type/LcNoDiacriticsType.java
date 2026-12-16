@@ -1,5 +1,7 @@
 package datawave.data.type;
 
+import org.apache.datasketches.common.SuppressFBWarnings;
+
 import com.esotericsoftware.kryo.Kryo;
 import com.esotericsoftware.kryo.io.Input;
 import com.esotericsoftware.kryo.io.Output;
@@ -37,6 +39,7 @@ public class LcNoDiacriticsType extends BaseType<String> {
     }
 
     @Override
+    @SuppressFBWarnings(value = "ES_COMPARING_PARAMETER_STRING_WITH_EQ", justification = "Cache reuse requires the same String instance as the delegate")
     public void normalizeAndSetNormalizedValue(String valueToNormalize) {
         normalizedValueIsCurrent = false;
         super.normalizeAndSetNormalizedValue(valueToNormalize);
