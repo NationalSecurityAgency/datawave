@@ -1,6 +1,7 @@
 package datawave.query.transformer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.mockito.Mockito.mock;
 
 import java.io.StringReader;
@@ -16,6 +17,7 @@ import javax.xml.xpath.XPathFactory;
 
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Value;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -41,6 +43,15 @@ class TestContentQueryTransformer {
 
     private static final String CONTENT = "document content";
     private static final String IDENTIFIER = "ID:123";
+
+    @Test
+    void reportsMalformedIdentifierTermWithoutEchoingTheQuery() {
+        QueryImpl query = new QueryImpl();
+        query.setQuery("DOCUMENT:row/datatype/uid DOCUMENT:malformed!identifier");
+
+        assertThatIllegalArgumentException().isThrownBy(() -> ContentQueryTransformer.extractMetadadaIdMap(query))
+                        .withMessage("Each space-delimited term should be of the form 'DOCUMENT:shardId/datatype/eventUID!optionalIdentifier'.");
+    }
 
     @ParameterizedTest
     @CsvSource({"false, false, B&A, A&B", "false, true, B&A, A&B", "true, false, B&A, A&B", "true, true, B&A, A&B", "false, false, '', ''",

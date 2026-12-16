@@ -343,7 +343,7 @@ public abstract class BaseQueryLogic<T> implements QueryLogic<T> {
     }
 
     @Override
-    public final void validate(Map<String,List<String>> parameters) throws IllegalArgumentException {
+    public void validate(Map<String,List<String>> parameters) throws IllegalArgumentException {
         Set<String> requiredParams = getRequiredQueryParameters();
         for (String required : requiredParams) {
             List<String> values = parameters.get(required);
