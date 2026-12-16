@@ -51,6 +51,22 @@ public class TranslateIdProperties {
         this.uuidTypes = allowedTypes;
     }
 
+    /**
+     * @deprecated use {@link #getUuidTypes()}
+     */
+    @Deprecated
+    public Map<String,UUIDType> getTypes() {
+        return getUuidTypes();
+    }
+
+    /**
+     * @deprecated use {@link #setUuidTypes(Map)}
+     */
+    @Deprecated
+    public void setTypes(Map<String,UUIDType> types) {
+        setUuidTypes(types);
+    }
+
     public String getBeginDate() {
         return beginDate;
     }

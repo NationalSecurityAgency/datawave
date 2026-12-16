@@ -47,6 +47,22 @@ public class LookupProperties {
         this.uuidTypes = uuidTypes;
     }
 
+    /**
+     * @deprecated use {@link #getUuidTypes()}
+     */
+    @Deprecated
+    public Map<String,UUIDType> getTypes() {
+        return getUuidTypes();
+    }
+
+    /**
+     * @deprecated use {@link #setUuidTypes(Map)}
+     */
+    @Deprecated
+    public void setTypes(Map<String,UUIDType> types) {
+        setUuidTypes(types);
+    }
+
     public Map<String,String> getContentLookupTypes() {
         return contentLookupTypes;
     }
@@ -61,6 +77,22 @@ public class LookupProperties {
 
     public void setBatchLookupUpperLimit(int batchLookupUpperLimit) {
         this.batchLookupUpperLimit = batchLookupUpperLimit;
+    }
+
+    /**
+     * @deprecated use {@link #getBatchLookupUpperLimit()}
+     */
+    @Deprecated
+    public int getBatchLookupLimit() {
+        return getBatchLookupUpperLimit();
+    }
+
+    /**
+     * @deprecated use {@link #setBatchLookupUpperLimit(int)}
+     */
+    @Deprecated
+    public void setBatchLookupLimit(int batchLookupLimit) {
+        setBatchLookupUpperLimit(batchLookupLimit);
     }
 
     public int getTagCloudLookupUpperLimit() {
