@@ -125,8 +125,7 @@ public final class BulkIngestMapFileLoader implements Runnable {
         @Deprecated
         V1,
         /**
-         * Accumulo's 2.x bulk api will be used to import rfiles. All rfile-to-tablet mappings are determined from precomputed
-         * {@link org.apache.accumulo.core.data.LoadPlan} files created in {@link MultiRFileOutputFormatter}
+         * Accumulo's 2.x bulk API maps the file row ranges in the precomputed {@link LoadPlan} files to tablets at import time.
          */
         V2
     }
@@ -339,6 +338,10 @@ public final class BulkIngestMapFileLoader implements Runnable {
             }
         }
 
+        for (String[] s : properties) {
+            conf.set(s[0], s[1]);
+        }
+
         BULK_IMPORT_MODE = conf.getEnum(BULK_IMPORT_MODE_CONFIG, ImportMode.V1);
 
         log.info("Set sleep time to " + SLEEP_TIME + "ms");
@@ -354,10 +357,6 @@ public final class BulkIngestMapFileLoader implements Runnable {
         log.info("Using " + SHUTDOWN_PORT + " as the shutdown port");
         log.info("Using " + (FIFO ? "FIFO" : "LIFO") + " processing order");
         log.info("Using " + BULK_IMPORT_MODE + " bulk import mode");
-
-        for (String[] s : properties) {
-            conf.set(s[0], s[1]);
-        }
 
         TypeRegistry.getInstance(conf);
         if (TypeRegistry.getTypes().isEmpty()) {

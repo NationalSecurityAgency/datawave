@@ -210,11 +210,12 @@ public class BulkIngestMapFileLoaderTest {
         if (mode == ImportMode.V2) {
             var shardSplits = toRowSet(toRfileScanner(shardSrcString, conf));
             setTableSplits(SHARD_TABLE, shardSplits);
-            setLoadPlan(shardRfile, new Path(shardDest.toUri()), shardSplits, conf);
+            setLoadPlan(shardRfile, new Path(shardDest.toUri()), LoadPlan.compute(shardRfile), conf);
 
             var metaSplits = toRowSet(toRfileScanner(metaSrcString, conf));
             setTableSplits(METADATA_TABLE, metaSplits);
-            setLoadPlan(metadataRfile, new Path(metaDest.toUri()), metaSplits, conf);
+            // Also cover TABLE plans staged by older ingest jobs.
+            setLoadPlan(metadataRfile, new Path(metaDest.toUri()), LoadPlan.compute(metadataRfile, LoadPlan.SplitResolver.from(metaSplits)), conf);
         }
 
         // Create 'job.paths' marker and associated dummy input file...
@@ -257,8 +258,7 @@ public class BulkIngestMapFileLoaderTest {
         return rows;
     }
 
-    private static void setLoadPlan(URI rfileSrc, Path loadPlanDir, SortedSet<Text> tableSplits, Configuration config) throws IOException {
-        var loadPlan = LoadPlan.compute(rfileSrc, LoadPlan.SplitResolver.from(tableSplits));
+    private static void setLoadPlan(URI rfileSrc, Path loadPlanDir, LoadPlan loadPlan, Configuration config) throws IOException {
         var filename = getLoadPlanFilename(new Path(rfileSrc).getName());
         var path = new Path(String.format("%s/%s", loadPlanDir.toString(), filename));
         try (FSDataOutputStream out = FileSystem.getLocal(config).create(path)) {
@@ -881,6 +881,7 @@ public class BulkIngestMapFileLoaderTest {
 
         try {
 
+            systemProperties.add("-Dlog4j1.compatibility=true");
             List<String> cmdList = ProcessUtils.buildApplicationCommandLine(BulkIngestMapFileLoader.class.getName(), systemProperties, false);
 
             for (int counter = 0; counter < 6; counter++) {
@@ -916,6 +917,7 @@ public class BulkIngestMapFileLoaderTest {
             cmdList.add("0");
 
             cmdList.add("-property1=hello, world!");
+            cmdList.add("-ingest.bulk.import.mode=V2");
 
             String[] cmdArray = ProcessUtils.convertCommandLine(cmdList);
 
@@ -931,6 +933,7 @@ public class BulkIngestMapFileLoaderTest {
 
             List<String> stdOut = ProcessUtils.getStandardOutDumps(proc);
 
+            assertTrue(processOutputContains(stdOut, "Using V2 bulk import mode"));
             assertTrue(processOutputContains(stdOut, "Configured data types is empty"),
                             "BulkIngestMapLoader#main failed to generate the expected error message");
 

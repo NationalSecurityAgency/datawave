@@ -72,7 +72,6 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
     protected Map<String,SizeTrackingWriter> writers = null;
     protected boolean loadPlanningEnabled = false;
     protected Map<String,List<LoadPlan>> loadPlans = null;
-    protected List<CompletableFuture<Void>> loadPlanFutures = null;
     protected Map<String,Path> unusedWriterPaths = null;
     protected Map<String,Path> usedWriterPaths = null;
     protected Map<String,String> writerTableNames = null;
@@ -262,7 +261,7 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
         writers.put(key, writer);
         unusedWriterPaths.put(key, filename);
         writerTableNames.put(key, table);
-        if (shardedTableNames.contains(table)) {
+        if (generateMapFileRowKeys && shardedTableNames.contains(table)) {
             shardMapFileRowKeys.put(key, new HashSet<>());
             shardMapFiles.put(key, filename);
         }
@@ -270,19 +269,9 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
 
     protected SizeTrackingWriter openWriter(String filename, AccumuloConfiguration tableConf, String table) throws IOException {
         startWriteTime = System.currentTimeMillis();
-        // @formatter:off
-
+        // Let Accumulo track FILE bounds so planning never loads the table splits cache in the reducer.
         var builder = org.apache.accumulo.core.client.rfile.RFile.newWriter().to(filename).withFileSystem(fs).withTableProperties(tableConf);
-        if(this.loadPlanningEnabled) {
-            var splits = SplitsFile.getSplits(conf, table);
-            if(splits != null && !splits.isEmpty()) {
-                LoadPlan.SplitResolver splitResolver = row->findContainingSplits(row, splits);
-                builder = builder.withSplitResolver(splitResolver);
-            }
-        }
-
         return new SizeTrackingWriter(builder.build());
-        // @formatter:on
     }
 
     /**
@@ -319,18 +308,6 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
     }
 
     protected void commitLoadPlans(TaskAttemptContext context) {
-        loadPlanFutures.stream().forEach(f -> {
-            try {
-                f.get();
-            } catch (Exception e) {
-                log.error("Load planning failed", e);
-                throw new RuntimeException(e);
-            }
-        });
-        writeLoadPlans(context);
-    }
-
-    private void writeLoadPlans(TaskAttemptContext context) {
         log.debug("Writing bulk load plans to disk for all tables");
         // Consolidate all plans for a table into a single file
         List<CompletableFuture<Void>> futures = new LinkedList<>();
@@ -361,27 +338,6 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
             }
         });
         log.debug("Finished writing bulk load plans to disk");
-    }
-
-    /**
-     * Finds two contiguous table splits that contain the specified row should reside
-     *
-     * @param lookupRow
-     *            Row value to be mapped
-     * @param tableSplits
-     *            Splits for the table in question
-     * @return KeyExtent mapping for the given row
-     */
-    static LoadPlan.TableSplits findContainingSplits(Text lookupRow, List<Text> tableSplits) {
-        int position = Collections.binarySearch(tableSplits, lookupRow);
-        if (position < 0) {
-            position = -1 * (position + 1);
-        }
-
-        Text prevRow = position == 0 ? null : tableSplits.get(position - 1);
-        Text endRow = position == tableSplits.size() ? null : tableSplits.get(position);
-
-        return new LoadPlan.TableSplits(prevRow, endRow);
     }
 
     public static class SizeTrackingWriter {
@@ -561,7 +517,6 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
         loadPlanningEnabled = loadPlanningEnabled(conf);
         if (loadPlanningEnabled) {
             loadPlans = new ConcurrentHashMap<>();
-            loadPlanFutures = new LinkedList<>();
         }
 
         extension = conf.get(FILE_TYPE);
@@ -636,7 +591,7 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
                 String tableName = key.getTableName().toString();
                 SizeTrackingWriter writer;
                 try {
-                    writer = getOrCreateWriter(context, tableName, key.getKey().getRow());
+                    writer = getOrCreateWriter(context, tableName, key.getKey());
                 } catch (AccumuloException e1) {
                     throw new IOException("Unable to create writer", e1);
                 }
@@ -728,7 +683,7 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
                 }
             }
 
-            private SizeTrackingWriter getOrCreateWriter(TaskAttemptContext context, String tableName, Text rowKey) throws IOException, AccumuloException {
+            private SizeTrackingWriter getOrCreateWriter(TaskAttemptContext context, String tableName, Key key) throws IOException, AccumuloException {
                 SizeTrackingWriter writer;
                 if (shardedTableNames.contains(tableName)) {
                     if (!shardedTablesConfigured.contains(tableName)) {
@@ -739,12 +694,10 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
                     // produce one rfile per shard location (tserver) in order to be more efficient. However, when the number of tservers is large
                     // enough, the overhead of dealing with the large number of files over a large number of jobs may overwhelm HDFS, so we're better
                     // off having fewer files even though more tablets will end up referring to each file.
+                    Text rowKey = generateMapFilePerShardLocation || generateMapFileRowKeys ? key.getRow() : null;
                     String shardLocation = "shards";
                     if (generateMapFilePerShardLocation) {
-                        // Look up the shard location (tablet server serving shard ID rowKey)
-                        // If we don't have a location, then just use the rowKey itself.
-                        Map<Text,String> shardLocs = getShardLocations(tableName);
-                        shardLocation = shardLocs.containsKey(rowKey) ? shardLocs.get(rowKey) : null;
+                        shardLocation = getShardLocations(tableName).get(rowKey);
                         if (shardLocation == null) {
                             // in this case we have a shard id that has no split. Lets put this in one "extra" file
                             shardLocation = "extra";
@@ -765,7 +718,9 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
                         writer = getRegisteredWriter(writerKey);
                     }
 
-                    shardMapFileRowKeys.get(writerKey).add(rowKey);
+                    if (generateMapFileRowKeys) {
+                        shardMapFileRowKeys.get(writerKey).add(rowKey);
+                    }
                 } else {
                     writer = getRegisteredWriter(tableName);
                     if (writer == null) {
