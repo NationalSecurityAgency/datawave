@@ -101,8 +101,12 @@
     <name>ingest.bulk.import.mode</name>
     <value>V2</value>
     <description>
-        Must be one of [V1, V2]
-        (See BulkIngestMapFileLoader.ImportMode)
+        Choose V1, V2 or V1_V2_COMPARE for both ingest and the map file loader.
+        V1_V2_COMPARE is for testing only. Ingest writes identical RFiles to mapFiles/_compare-v1/&lt;table&gt;
+        and mapFiles/&lt;table&gt;. The loader imports both sets into the same table, V1 first and V2 second.
+        This doubles RFile output and can double counts and other aggregates.
+        The loader logs per-table import times in milliseconds. Positive v1MinusV2Ms means V2 was faster.
+        Plan reading is timed separately. A failed job may already have loaded data.
     </description>
 </property>
 

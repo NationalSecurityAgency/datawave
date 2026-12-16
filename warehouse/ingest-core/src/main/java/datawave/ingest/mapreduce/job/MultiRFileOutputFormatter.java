@@ -4,6 +4,7 @@ import static datawave.ingest.mapreduce.job.BulkIngestMapFileLoader.BULK_IMPORT_
 import static org.apache.accumulo.core.conf.Property.TABLE_CRYPTO_PREFIX;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +37,7 @@ import org.apache.accumulo.core.file.rfile.RFile;
 import org.apache.accumulo.core.spi.crypto.CryptoEnvironment;
 import org.apache.accumulo.core.spi.crypto.CryptoService;
 import org.apache.accumulo.core.spi.file.rfile.compression.NoCompression;
+import org.apache.commons.io.output.TeeOutputStream;
 import org.apache.commons.lang.mutable.MutableInt;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataOutputStream;
@@ -192,7 +194,7 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
     }
 
     public static boolean loadPlanningEnabled(Configuration conf) {
-        return conf.getEnum(BULK_IMPORT_MODE_CONFIG, ImportMode.V1).equals(ImportMode.V2);
+        return conf.getEnum(BULK_IMPORT_MODE_CONFIG, ImportMode.V1).usesLoadPlans();
     }
 
     /**
@@ -270,8 +272,34 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
     protected SizeTrackingWriter openWriter(String filename, AccumuloConfiguration tableConf, String table) throws IOException {
         startWriteTime = System.currentTimeMillis();
         // Let Accumulo track FILE bounds so planning never loads the table splits cache in the reducer.
-        var builder = org.apache.accumulo.core.client.rfile.RFile.newWriter().to(filename).withFileSystem(fs).withTableProperties(tableConf);
-        return new SizeTrackingWriter(builder.build());
+        return new SizeTrackingWriter(openRFile(fs, new Path(filename), tableConf, conf));
+    }
+
+    private static Path comparisonFile(Path file) {
+        return new Path(BulkIngestMapFileLoader.comparisonDirectory(file.getParent()), file.getName());
+    }
+
+    /** Both outputs belong to the same task attempt. Only the normal table directory needs a load plan. */
+    public static RFileWriter openRFile(FileSystem fs, Path file, Iterable<Entry<String,String>> properties, Configuration conf) throws IOException {
+        var writer = org.apache.accumulo.core.client.rfile.RFile.newWriter();
+        if (conf.getEnum(BULK_IMPORT_MODE_CONFIG, ImportMode.V1) != ImportMode.V1_V2_COMPARE) {
+            return writer.to(file.toString()).withFileSystem(fs).withTableProperties(properties).build();
+        }
+
+        // Tee the encoded bytes so both imports get identical compression, encryption and file boundaries.
+        OutputStream output = fs.create(file, false);
+        try {
+            output = new TeeOutputStream(output, fs.create(comparisonFile(file), false));
+            return writer.to(output).withTableProperties(properties).build();
+        } catch (IOException | RuntimeException e) {
+            // On success the RFile writer owns both streams.
+            try {
+                output.close();
+            } catch (IOException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
     }
 
     /**
@@ -666,6 +694,9 @@ public class MultiRFileOutputFormatter extends FileOutputFormat<BulkIngestKey,Va
                 for (Path path : unusedWriterPaths.values()) {
                     log.info("Nothing written to " + path + ".  Deleting from HDFS.");
                     fs.delete(path, true);
+                    if (conf.getEnum(BULK_IMPORT_MODE_CONFIG, ImportMode.V1) == ImportMode.V1_V2_COMPARE) {
+                        fs.delete(comparisonFile(path), false);
+                    }
                 }
                 if (generateMapFileRowKeys && !shardMapFileRowKeys.isEmpty()) {
                     log.info("Writing mapFileRowKeys");

@@ -1,6 +1,7 @@
 package datawave.ingest.mapreduce.job;
 
 import static datawave.ingest.mapreduce.job.BulkIngestMapFileLoader.BULK_IMPORT_MODE_CONFIG;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -200,12 +201,23 @@ public class MultiRFileOutputFormatterTest {
         assertTrue(Files.exists(first));
         assertTrue(Files.exists(second));
         assertFalse(Files.exists(work.resolve(TableName.SHARD_INDEX).resolve("accumulo-bulk-loadplan-r-00001.json")));
+        Path comparison = work.resolve("_compare-v1");
+        if (mode == ImportMode.V1_V2_COMPARE) {
+            for (Path file : List.of(first, second)) {
+                assertArrayEquals(Files.readAllBytes(file), Files.readAllBytes(comparison.resolve(TableName.SHARD).resolve(file.getFileName())));
+            }
+            try (var entries = Files.walk(comparison)) {
+                assertEquals(2, entries.filter(path -> path.toString().endsWith(".rf")).count());
+            }
+        } else {
+            assertFalse(Files.exists(comparison));
+        }
         Path plan = shard.resolve("accumulo-bulk-loadplan-r-00001.json");
-        if (mode == ImportMode.V2) {
+        if (mode == ImportMode.V1) {
+            assertFalse(Files.exists(plan));
+        } else {
             var expected = LoadPlan.builder().addPlan(LoadPlan.compute(first.toUri())).addPlan(LoadPlan.compute(second.toUri())).build();
             assertEquals(expected.toJson(), Files.readString(plan));
-        } else {
-            assertFalse(Files.exists(plan));
         }
     }
 
