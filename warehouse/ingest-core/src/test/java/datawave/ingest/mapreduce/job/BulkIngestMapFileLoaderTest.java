@@ -986,7 +986,7 @@ public class BulkIngestMapFileLoaderTest {
         var job = workPath.resolve(table);
         var dir = Files.createDirectories(job.resolve("mapFiles").resolve(table));
         var file = new Path(dir.resolve("data.rf").toUri());
-        var writer = MultiRFileOutputFormatter.openRFile(FileSystem.getLocal(conf), file, Map.<String,String>of().entrySet(), conf);
+        var writer = MultiRFileOutputFormatter.openRFile(FileSystem.getLocal(conf), file, Map.<String,String> of().entrySet(), conf);
         try (writer) {
             writer.append(new Key("a"), "1");
             writer.append(new Key("z"), "2");

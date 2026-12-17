@@ -364,7 +364,8 @@
             <dependency>
                 <groupId>gov.nsa.datawave</groupId>
                 <artifactId>datawave-query-core</artifactId>
-                <version>${version.datawave}</version>
+                <!-- The released query-core test fixtures migrated to JUnit 5 in 8.7.0. -->
+                <version>8.7.0</version>
                 <type>test-jar</type>
                 <scope>test</scope>
                 <exclusions>
