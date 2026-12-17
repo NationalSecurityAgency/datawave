@@ -119,12 +119,13 @@ public class QueryHeartbeatCache {
     }
 
     /**
-     * Return the set of query ID keys in the cache, or an empty set if this {@link QueryHeartbeatCache} has been closed.
+     * Return the set of query ID keys in the cache, or an empty set if this {@link QueryHeartbeatCache} has been closed. Modifications to the given set will
+     * not be reflected in this {@link QueryHeartbeatCache}.
      *
      * @return the query IDs
      */
     public Set<String> getQueryIds() {
-        return cache.asMap().keySet();
+        return new HashSet<>(cache.asMap().keySet());
     }
 
     /**
