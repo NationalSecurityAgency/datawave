@@ -1,13 +1,21 @@
 package datawave.core.common.zookeeper;
 
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.hadoop.conf.Configuration;
@@ -28,14 +36,32 @@ class FileContentReader {
     private final Configuration hadoopConfig;
 
     /**
+     * The thread-safe http client for downloading files from URLs.
+     */
+    private final HttpClient httpClient;
+
+    /**
+     * The timeout for download files.
+     */
+    private final Duration httpRequestTimeout;
+
+    /**
      * Create a new reader.
      *
      * @param hdfsConfigUrls
      *            a comma-delimited list of URLs for hadoop configuration files, required to read files from HDFS. May be null or blank.
+     * @param httpConnectionTimeout
+     *            the timeout for
      * @throws MalformedURLException
      *             if any of the URLs are invalid
      */
-    FileContentReader(String hdfsConfigUrls) throws MalformedURLException {
+    FileContentReader(String hdfsConfigUrls, long httpConnectionTimeout, TimeUnit httpConnectionTimeoutUnit, long httpRequestTimeout,
+                    TimeUnit httpRequestTimeoutUnit) throws MalformedURLException {
+        checkArgument(httpConnectionTimeout > 0, "http connection timeout must be greater than 0");
+        checkNotNull(httpConnectionTimeoutUnit, "http connection timeout unit cannot be null");
+        checkArgument(httpRequestTimeout > 0, "http request timeout must be greater than 0");
+        checkNotNull(httpRequestTimeoutUnit, "http request timeout unit cannot be null");
+
         if (hdfsConfigUrls != null && !hdfsConfigUrls.isBlank()) {
             log.debug("Loading hadoop configurations from URLs '{}'", hdfsConfigUrls);
             this.hadoopConfig = new Configuration();
@@ -46,6 +72,15 @@ class FileContentReader {
             log.debug("No hadoop configuration URLs provided, HDFS files will not be readable");
             this.hadoopConfig = null;
         }
+
+        this.httpRequestTimeout = Duration.of(httpRequestTimeout, httpRequestTimeoutUnit.toChronoUnit());
+
+        // @formatter:off
+        this.httpClient = HttpClient.newBuilder()
+                        .connectTimeout(Duration.of(httpConnectionTimeout, httpConnectionTimeoutUnit.toChronoUnit()))
+                        .followRedirects(HttpClient.Redirect.NORMAL)
+                        .build();
+        // @formatter:on
     }
 
     /**
@@ -67,7 +102,7 @@ class FileContentReader {
         String scheme = uri.getScheme();
         if (scheme != null) {
             if (scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https")) {
-                return readFromURL(path);
+                return readFromURL(uri);
             } else if (scheme.equalsIgnoreCase("hdfs")) {
                 return readFromHdfs(uri);
             } else if (scheme.equalsIgnoreCase("file")) {
@@ -83,11 +118,28 @@ class FileContentReader {
     /**
      * Return the contents of the file on the given URL.
      */
-    private byte[] readFromURL(String path) throws IOException {
-        log.debug("Attempting to read file from URL: {}", path);
-        URL url = new URL(path);
-        try (InputStream is = url.openStream()) {
-            return IOUtils.toByteArray(is);
+    private byte[] readFromURL(URI uri) throws IOException {
+        log.debug("Attempting to read file from URL: {}", uri);
+        // @formatter:off
+        HttpRequest request = HttpRequest.newBuilder()
+                        .uri(uri)
+                        .timeout(httpRequestTimeout)
+                        .GET()
+                        .build();
+        // @formatter:on
+
+        HttpResponse<byte[]> response;
+        try {
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Interrupted while downloading file");
+        }
+
+        if (response.statusCode() == 200) {
+            return response.body();
+        } else {
+            throw new IOException("Failed to download file. HTTP status code: " + response.statusCode());
         }
     }
 

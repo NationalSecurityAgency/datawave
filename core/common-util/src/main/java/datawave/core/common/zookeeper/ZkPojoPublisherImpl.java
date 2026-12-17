@@ -265,10 +265,11 @@ public class ZkPojoPublisherImpl<T> implements ZkPojoPublisher<T> {
      */
     private void initFileReader() {
         try {
-            this.fileReader = new FileContentReader(config.getHdfsConfigUrls());
+            this.fileReader = new FileContentReader(config.getHdfsConfigUrls(), this.config.getHttpConnectionTimeout(),
+                            this.config.getHttpConnectionTimeoutUnit(), this.config.getHttpRequestTimeout(), this.config.getHttpRequestTimeoutUnit());
         } catch (Exception e) {
-            log.error("Failed to load hadoop configurations from URLs '{}'", config.getHdfsConfigUrls(), e);
-            throw new RuntimeException("Failed to load hadoop configurations from URLS '" + config.getHdfsConfigUrls() + "'", e);
+            log.error("Failed to initialize file reader", e);
+            throw new RuntimeException("Failed to initialize file reader", e);
         }
     }
 

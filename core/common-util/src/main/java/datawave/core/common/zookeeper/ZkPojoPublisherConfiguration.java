@@ -53,6 +53,26 @@ public class ZkPojoPublisherConfiguration {
     private TimeUnit namespaceLockTimeoutUnit = TimeUnit.SECONDS;
 
     /**
+     * The timeout for establishing an HTTP connection when downloading a POJO file from a URL.
+     */
+    private long httpConnectionTimeout = 15;
+
+    /**
+     * The time unit for {@link #httpConnectionTimeout}.
+     */
+    private TimeUnit httpConnectionTimeoutUnit = TimeUnit.SECONDS;
+
+    /**
+     * The timeout for an http request to download a POJO file from a URL.
+     */
+    private long httpRequestTimeout = 15;
+
+    /**
+     * The time unit for {@link #httpRequestTimeout}.
+     */
+    private TimeUnit httpRequestTimeoutUnit = TimeUnit.SECONDS;
+
+    /**
      * Default constructor.
      */
     public ZkPojoPublisherConfiguration() {}
@@ -73,6 +93,10 @@ public class ZkPojoPublisherConfiguration {
         this.zkCacheInitializationTimeoutUnit = other.zkCacheInitializationTimeoutUnit;
         this.namespaceLockTimeout = other.namespaceLockTimeout;
         this.namespaceLockTimeoutUnit = other.namespaceLockTimeoutUnit;
+        this.httpConnectionTimeout = other.httpConnectionTimeout;
+        this.httpConnectionTimeoutUnit = other.httpConnectionTimeoutUnit;
+        this.httpRequestTimeout = other.httpRequestTimeout;
+        this.httpRequestTimeoutUnit = other.httpRequestTimeoutUnit;
     }
 
     public String getNamespace() {
@@ -147,6 +171,38 @@ public class ZkPojoPublisherConfiguration {
         this.namespaceLockTimeoutUnit = namespaceLockTimeoutUnit;
     }
 
+    public long getHttpConnectionTimeout() {
+        return httpConnectionTimeout;
+    }
+
+    public void setHttpConnectionTimeout(long httpConnectionTimeout) {
+        this.httpConnectionTimeout = httpConnectionTimeout;
+    }
+
+    public TimeUnit getHttpConnectionTimeoutUnit() {
+        return httpConnectionTimeoutUnit;
+    }
+
+    public void setHttpConnectionTimeoutUnit(TimeUnit httpConnectionTimeoutUnit) {
+        this.httpConnectionTimeoutUnit = httpConnectionTimeoutUnit;
+    }
+
+    public long getHttpRequestTimeout() {
+        return httpRequestTimeout;
+    }
+
+    public void setHttpRequestTimeout(long httpRequestTimeout) {
+        this.httpRequestTimeout = httpRequestTimeout;
+    }
+
+    public TimeUnit getHttpRequestTimeoutUnit() {
+        return httpRequestTimeoutUnit;
+    }
+
+    public void setHttpRequestTimeoutUnit(TimeUnit httpRequestTimeoutUnit) {
+        this.httpRequestTimeoutUnit = httpRequestTimeoutUnit;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (o == null || getClass() != o.getClass()) {
@@ -154,16 +210,20 @@ public class ZkPojoPublisherConfiguration {
         }
         ZkPojoPublisherConfiguration that = (ZkPojoPublisherConfiguration) o;
         return zkClientConnectTimeout == that.zkClientConnectTimeout && zkCacheInitializationTimeout == that.zkCacheInitializationTimeout
-                        && Objects.equals(namespace, that.namespace) && Objects.equals(zkClientBuilder, that.zkClientBuilder)
-                        && Objects.equals(hdfsConfigUrls, that.hdfsConfigUrls) && zkClientConnectTimeoutUnit == that.zkClientConnectTimeoutUnit
-                        && zkCacheInitializationTimeoutUnit == that.zkCacheInitializationTimeoutUnit && namespaceLockTimeout == that.namespaceLockTimeout
-                        && namespaceLockTimeoutUnit == that.namespaceLockTimeoutUnit;
+                        && namespaceLockTimeout == that.namespaceLockTimeout && httpConnectionTimeout == that.httpConnectionTimeout
+                        && httpRequestTimeout == that.httpRequestTimeout && Objects.equals(namespace, that.namespace)
+                        && Objects.equals(zkClientBuilder, that.zkClientBuilder) && Objects.equals(hdfsConfigUrls, that.hdfsConfigUrls)
+                        && zkClientConnectTimeoutUnit == that.zkClientConnectTimeoutUnit
+                        && zkCacheInitializationTimeoutUnit == that.zkCacheInitializationTimeoutUnit
+                        && namespaceLockTimeoutUnit == that.namespaceLockTimeoutUnit && httpConnectionTimeoutUnit == that.httpConnectionTimeoutUnit
+                        && httpRequestTimeoutUnit == that.httpRequestTimeoutUnit;
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(namespace, zkClientBuilder, hdfsConfigUrls, zkClientConnectTimeout, zkClientConnectTimeoutUnit, zkCacheInitializationTimeout,
-                        zkCacheInitializationTimeoutUnit, namespaceLockTimeout, namespaceLockTimeoutUnit);
+                        zkCacheInitializationTimeoutUnit, namespaceLockTimeout, namespaceLockTimeoutUnit, httpConnectionTimeout, httpConnectionTimeoutUnit,
+                        httpRequestTimeout, httpRequestTimeoutUnit);
     }
 
     @Override
@@ -173,6 +233,8 @@ public class ZkPojoPublisherConfiguration {
                         .add("zkClientConnectTimeout=" + zkClientConnectTimeout).add("zkClientConnectTimeoutUnit=" + zkClientConnectTimeoutUnit)
                         .add("zkCacheInitializationTimeout=" + zkCacheInitializationTimeout)
                         .add("zkCacheInitializationTimeoutUnit=" + zkCacheInitializationTimeoutUnit).add("namespaceLockTimeout=" + namespaceLockTimeout)
-                        .add("namespaceLockTimeoutUnit=" + namespaceLockTimeoutUnit).toString();
+                        .add("namespaceLockTimeoutUnit=" + namespaceLockTimeoutUnit).add("httpConnectionTimeout=" + httpConnectionTimeout)
+                        .add("httpConnectionTimeoutUnit=" + httpConnectionTimeoutUnit).add("httpReadTimeout=" + httpRequestTimeout)
+                        .add("httpReadTimeoutUnit=" + httpRequestTimeoutUnit).toString();
     }
 }

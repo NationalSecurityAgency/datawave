@@ -339,7 +339,7 @@ public class ZkPojoPublisherImplTest {
                 ZkPojoPublisherImpl<TestPojo> publisher = new ZkPojoPublisherImpl<>(TestPojo.class);
                 publisher.setConfiguration(config);
                 assertThatThrownBy(publisher::setup).hasMessage("Failed to set up publisher").getCause().isInstanceOf(RuntimeException.class)
-                                .hasMessage("Failed to load hadoop configurations from URLS 'not a url'").getCause().isInstanceOf(MalformedURLException.class);
+                                .hasMessage("Failed to initialize file reader").getCause().isInstanceOf(MalformedURLException.class);
             }
 
             @DisplayName("Zookeeper cannot be reached")

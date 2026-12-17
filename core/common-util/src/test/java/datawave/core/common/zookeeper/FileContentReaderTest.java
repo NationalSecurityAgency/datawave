@@ -10,11 +10,20 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -58,19 +67,51 @@ public class FileContentReaderTest {
         @NullAndEmptySource
         @ValueSource(strings = {"   "})
         void noHdfsConfigUrls(String hdfsConfigUrls) {
-            assertThatCode(() -> new FileContentReader(hdfsConfigUrls)).doesNotThrowAnyException();
+            assertThatCode(() -> new FileContentReader(hdfsConfigUrls, 15, TimeUnit.SECONDS, 15, TimeUnit.SECONDS)).doesNotThrowAnyException();
         }
 
         @DisplayName("accepts a comma-delimited list of Hadoop configuration URLs")
         @Test
         void multipleHdfsConfigUrls() {
-            assertThatCode(() -> new FileContentReader("file:///core-site.xml,file:///hdfs-site.xml")).doesNotThrowAnyException();
+            assertThatCode(() -> new FileContentReader("file:///core-site.xml,file:///hdfs-site.xml", 15, TimeUnit.SECONDS, 15, TimeUnit.SECONDS))
+                            .doesNotThrowAnyException();
         }
 
         @DisplayName("throws an exception when a Hadoop configuration URL is malformed")
         @Test
         void malformedHdfsConfigUrl() {
-            assertThatThrownBy(() -> new FileContentReader("file:///core-site.xml,not a url")).isInstanceOf(MalformedURLException.class);
+            assertThatThrownBy(() -> new FileContentReader("file:///core-site.xml,not a url", 15, TimeUnit.SECONDS, 15, TimeUnit.SECONDS))
+                            .isInstanceOf(MalformedURLException.class);
+        }
+
+        @DisplayName("throws an IllegalArgumentException when the http connection timeout is not positive")
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(longs = {0, -1})
+        void nonPositiveHttpConnectionTimeout(long timeout) {
+            assertThatThrownBy(() -> new FileContentReader(null, timeout, TimeUnit.SECONDS, 15, TimeUnit.SECONDS)).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("http connection timeout must be greater than 0");
+        }
+
+        @DisplayName("throws a NullPointerException when the http connection timeout unit is null")
+        @Test
+        void nullHttpConnectionTimeoutUnit() {
+            assertThatThrownBy(() -> new FileContentReader(null, 15, null, 15, TimeUnit.SECONDS)).isInstanceOf(NullPointerException.class)
+                            .hasMessage("http connection timeout unit cannot be null");
+        }
+
+        @DisplayName("throws an IllegalArgumentException when the http request timeout is not positive")
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(longs = {0, -1})
+        void nonPositiveHttpRequestTimeout(long timeout) {
+            assertThatThrownBy(() -> new FileContentReader(null, 15, TimeUnit.SECONDS, timeout, TimeUnit.SECONDS)).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("http request timeout must be greater than 0");
+        }
+
+        @DisplayName("throws a NullPointerException when the http request timeout unit is null")
+        @Test
+        void nullHttpRequestTimeoutUnit() {
+            assertThatThrownBy(() -> new FileContentReader(null, 15, TimeUnit.SECONDS, 15, null)).isInstanceOf(NullPointerException.class)
+                            .hasMessage("http request timeout unit cannot be null");
         }
     }
 
@@ -82,7 +123,7 @@ public class FileContentReaderTest {
 
         @BeforeEach
         void setUp() throws MalformedURLException {
-            reader = new FileContentReader(null);
+            reader = new FileContentReader(null, 15, TimeUnit.SECONDS, 15, TimeUnit.SECONDS);
         }
 
         @DisplayName("returns the contents of a file with no scheme")
@@ -113,21 +154,29 @@ public class FileContentReaderTest {
         private FileContentReader reader;
         private HttpServer httpServer;
         private String baseUrl;
+        private CountDownLatch releaseSlowResponse;
 
         @BeforeEach
         void setUp() throws IOException {
-            reader = new FileContentReader(null);
+            reader = new FileContentReader(null, 15, TimeUnit.SECONDS, 15, TimeUnit.SECONDS);
+            releaseSlowResponse = new CountDownLatch(1);
 
-            // Serve /valid.json with the contents of the valid JSON file, and respond with 404 for any other path.
+            // Serve /valid.json with the contents of the valid JSON file, hold /slow.json until the test ends, and respond with 404 for any other path.
             httpServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
             httpServer.createContext("/", exchange -> {
                 try {
                     if (exchange.getRequestURI().getPath().equals("/valid.json")) {
                         exchange.sendResponseHeaders(200, validJsonContents.length);
                         exchange.getResponseBody().write(validJsonContents);
+                    } else if (exchange.getRequestURI().getPath().equals("/slow.json")) {
+                        releaseSlowResponse.await(15, TimeUnit.SECONDS);
+                        exchange.sendResponseHeaders(200, validJsonContents.length);
+                        exchange.getResponseBody().write(validJsonContents);
                     } else {
                         exchange.sendResponseHeaders(404, -1);
                     }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 } finally {
                     exchange.close();
                 }
@@ -138,6 +187,7 @@ public class FileContentReaderTest {
 
         @AfterEach
         void tearDown() {
+            releaseSlowResponse.countDown();
             httpServer.stop(0);
         }
 
@@ -148,11 +198,45 @@ public class FileContentReaderTest {
             assertThat(reader.read(scheme + baseUrl + "/valid.json")).isEqualTo(validJsonContents);
         }
 
-        @DisplayName("throws a FileNotFoundException when the file does not exist")
+        @DisplayName("throws an IOException when the file does not exist")
         @Test
         void nonExistentFile() {
             String url = "http://" + baseUrl + "/i/do/not/exist.json";
-            assertThatThrownBy(() -> reader.read(url)).isInstanceOf(FileNotFoundException.class).hasMessage(url);
+            assertThatThrownBy(() -> reader.read(url)).isInstanceOf(IOException.class).hasMessage("Failed to download file. HTTP status code: 404");
+        }
+
+        @DisplayName("throws an HttpTimeoutException when the server does not respond within the http request timeout")
+        @Test
+        void requestTimeout() throws MalformedURLException {
+            FileContentReader shortTimeoutReader = new FileContentReader(null, 15, TimeUnit.SECONDS, 100, TimeUnit.MILLISECONDS);
+            assertThatThrownBy(() -> shortTimeoutReader.read("http://" + baseUrl + "/slow.json")).isInstanceOf(HttpTimeoutException.class);
+        }
+
+        @DisplayName("throws an HttpConnectTimeoutException when a connection cannot be established within the http connection timeout")
+        @Test
+        void connectionTimeout() throws IOException {
+            FileContentReader shortTimeoutReader = new FileContentReader(null, 100, TimeUnit.MILLISECONDS, 15, TimeUnit.SECONDS);
+            List<Socket> backlogSockets = new ArrayList<>();
+            // A server socket that never accepts connections. Once its backlog is full, further connection attempts are left pending.
+            try (ServerSocket serverSocket = new ServerSocket(0, 1, null)) {
+                InetSocketAddress address = new InetSocketAddress("localhost", serverSocket.getLocalPort());
+                // Fill the backlog until a connection attempt times out.
+                while (true) {
+                    Socket socket = new Socket();
+                    backlogSockets.add(socket);
+                    try {
+                        socket.connect(address, 100);
+                    } catch (SocketTimeoutException e) {
+                        break;
+                    }
+                }
+                assertThatThrownBy(() -> shortTimeoutReader.read("http://localhost:" + serverSocket.getLocalPort() + "/valid.json"))
+                                .isInstanceOf(HttpConnectTimeoutException.class);
+            } finally {
+                for (Socket socket : backlogSockets) {
+                    socket.close();
+                }
+            }
         }
     }
 
@@ -185,7 +269,7 @@ public class FileContentReaderTest {
             try (OutputStream out = Files.newOutputStream(configFile)) {
                 hdfsCluster.getConfiguration(0).writeXml(out);
             }
-            reader = new FileContentReader(configFile.toUri().toURL().toString());
+            reader = new FileContentReader(configFile.toUri().toURL().toString(), 15, TimeUnit.SECONDS, 15, TimeUnit.SECONDS);
         }
 
         @AfterAll
@@ -229,7 +313,7 @@ public class FileContentReaderTest {
         @DisplayName("throws an IOException when no Hadoop configuration URLs were given")
         @Test
         void noHdfsConfigUrls() throws MalformedURLException {
-            FileContentReader readerWithoutConfig = new FileContentReader(null);
+            FileContentReader readerWithoutConfig = new FileContentReader(null, 15, TimeUnit.SECONDS, 15, TimeUnit.SECONDS);
             assertThatThrownBy(() -> readerWithoutConfig.read(hdfsUri + HDFS_VALID_JSON_FILE)).isInstanceOf(IOException.class)
                             .hasMessage("HDFS file paths require hdfsConfigUrls to be configured");
         }
@@ -238,7 +322,7 @@ public class FileContentReaderTest {
     @DisplayName("Throws an IOException when the path has an unsupported scheme")
     @Test
     void unsupportedScheme() throws MalformedURLException {
-        FileContentReader reader = new FileContentReader(null);
+        FileContentReader reader = new FileContentReader(null, 15, TimeUnit.SECONDS, 15, TimeUnit.SECONDS);
         assertThatThrownBy(() -> reader.read("ftp://i/do/not/exist")).isInstanceOf(IOException.class).hasMessage("Unsupported URI scheme: ftp");
     }
 }
