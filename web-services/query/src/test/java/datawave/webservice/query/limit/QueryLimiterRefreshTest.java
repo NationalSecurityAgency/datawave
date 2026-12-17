@@ -2,6 +2,7 @@ package datawave.webservice.query.limit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -9,6 +10,7 @@ import static org.mockito.Mockito.mock;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -100,7 +102,7 @@ class QueryLimiterRefreshTest {
         QueryHeartbeat heartbeat = cache.get("query");
 
         // Verify we meet a limit based on the user limit.
-        assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+        awaitLimitMet();
         assertThat(listener.isClosed()).isFalse();
 
         // Refresh the limiter with new limits.
@@ -126,8 +128,7 @@ class QueryLimiterRefreshTest {
 
         // Refresh again with a smaller system limit. Verify we now meet the system limit.
         refresh(QueryLimiterMode.ENFORCE, 10, 1);
-        QueryLimiterResponse response = limiter.checkLimits("user", "system", "logic");
-        assertThat(response.metLimit()).isTrue();
+        QueryLimiterResponse response = awaitLimitMet();
         assertThat(response.getMessage()).contains("System 'system'");
         assertThat(limiter.getActiveQueries()).containsExactly("query");
     }
@@ -177,7 +178,7 @@ class QueryLimiterRefreshTest {
         assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STARTED);
 
         // We should meet a limit if the new mode is ENFORCE.
-        assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isEqualTo(refreshedMode == QueryLimiterMode.ENFORCE);
+        assertLimitMet(refreshedMode == QueryLimiterMode.ENFORCE);
 
         // After tracking a new query, we should get back both the new query and the query created before the refresh.
         limiter.markActive("another-query", "user", "system", "logic");
@@ -219,7 +220,7 @@ class QueryLimiterRefreshTest {
         // Verify that when we get back the active queries, we do NOT have the query that was tracked when the limiter was disabled.
         assertThat(limiter.getActiveQueries()).containsExactly("tracked-query");
         // We should meet a limit if the new mode is ENFORCE.
-        assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isEqualTo(mode == QueryLimiterMode.ENFORCE);
+        assertLimitMet(mode == QueryLimiterMode.ENFORCE);
     }
 
     @DisplayName("Re-enables tracking when mode changes from")
@@ -237,7 +238,7 @@ class QueryLimiterRefreshTest {
         CloseableListener listener = listener();
         ActiveQueryTracker tracker = tracker();
         QueryHeartbeat heartbeat = cache.get("query");
-        ScheduledExecutorService executor = (ScheduledExecutorService) ReflectionTestUtils.getField(cache, "executor");
+        ScheduledExecutorService executor = (ScheduledExecutorService) ReflectionTestUtils.getField(cache, "cleanupExecutor");
 
         // Refresh the limiter, now with a DISABLED mode.
         refresh(QueryLimiterMode.DISABLED, 1, 10);
@@ -329,7 +330,7 @@ class QueryLimiterRefreshTest {
         assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
 
         // Verify that the original query will meet the user limit.
-        assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+        awaitLimitMet();
     }
 
     @DisplayName("Retains tracked queries after failed refresh due to null mode")
@@ -364,7 +365,7 @@ class QueryLimiterRefreshTest {
         assertThat(client()).isSameAs(client);
 
         // Verify the original query counts against limits.
-        assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+        awaitLimitMet();
     }
 
     @DisplayName("External Spring Bean mutations do not affect limiter configurations")
@@ -383,7 +384,7 @@ class QueryLimiterRefreshTest {
         springConfig.getLimitConfiguration().setDefaultUserQueryLimit(10);
 
         // Verify that limiter's internal configurations were not modified.
-        assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+        awaitLimitMet();
         assertThat(limiter.getActiveQueries()).containsExactly("query");
     }
 
@@ -469,6 +470,27 @@ class QueryLimiterRefreshTest {
         assertThat(observer.getParameters()[0].isAnnotationPresent(Observes.class)).isTrue();
         assertThat(QueryLimiterImpl.class.isAnnotationPresent(LocalBean.class)).isTrue();
         assertThat(QueryLimiterImpl.class.getAnnotation(Local.class).value()).contains(QueryLimiter.class);
+    }
+
+    /**
+     * Wait for the limiter to report that a limit was met, since the query counts cache is updated asynchronously when query nodes change or limits are
+     * refreshed.
+     *
+     * @return the response that met the limit
+     */
+    private QueryLimiterResponse awaitLimitMet() throws Exception {
+        return await("Limit met").atMost(Duration.ofSeconds(10)).until(() -> limiter.checkLimits("user", "system", "logic"), QueryLimiterResponse::metLimit);
+    }
+
+    /**
+     * If a limit is expected to be met, wait for the limiter to report it. Otherwise, verify that no limit is met.
+     */
+    private void assertLimitMet(boolean expected) throws Exception {
+        if (expected) {
+            awaitLimitMet();
+        } else {
+            assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+        }
     }
 
     @SuppressWarnings("unchecked")

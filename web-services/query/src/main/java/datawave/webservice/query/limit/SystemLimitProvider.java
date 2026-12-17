@@ -72,7 +72,7 @@ class SystemLimitProvider {
 
             // Verify that the pattern compiles if it is not simply a * as is occasionally used as a wildcard in configurations.
             try {
-                if (!systemPattern.equals(QueryLimiterUtils.ASTERISK)) {
+                if (!systemPattern.equals(QueryLimiterUtils.SIMPLE_WILDCARD)) {
                     Pattern.compile(systemPattern);
                 }
             } catch (PatternSyntaxException e) {
@@ -125,7 +125,7 @@ class SystemLimitProvider {
                         throw new IllegalArgumentException(
                                         "User group query limit configuration given with blank group pattern for system pattern '" + systemPattern + "'");
                     }
-                    if (!groupPattern.equals(QueryLimiterUtils.ASTERISK)) {
+                    if (!groupPattern.equals(QueryLimiterUtils.SIMPLE_WILDCARD)) {
                         try {
                             Pattern.compile(groupPattern);
                         } catch (PatternSyntaxException e) {

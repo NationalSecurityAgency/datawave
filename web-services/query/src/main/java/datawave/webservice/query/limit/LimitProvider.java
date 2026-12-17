@@ -12,17 +12,39 @@ class LimitProvider {
     private final UserLimitProvider userLimitProvider;
     private final SystemLimitProvider systemLimitProvider;
 
-    public LimitProvider(QueryLimitConfiguration config) {
+    public static LimitProvider of(QueryLimitConfiguration config) {
         Preconditions.checkNotNull(config, "Query limit configuration cannot be null");
         Preconditions.checkArgument(config.getDefaultUserQueryLimit() > 0, "Default user query limit must be greater than 0");
         Preconditions.checkArgument(config.getDefaultSystemQueryLimit() != 0, "Default system query limit must not be 0");
         Preconditions.checkArgument(config.getInternalCacheMaxSize() > 0, "Internal max cache size must be greater than 0");
 
-        this.queryLogicGroupLimitProvider = new QueryLogicGroupLimitProvider(config.getInternalCacheMaxSize(), config.getQueryLogicGroupConfigs());
-        this.userLimitProvider = new UserLimitProvider(config.getDefaultUserQueryLimit(), config.getInternalCacheMaxSize(), config.getUserConfigs(),
-                        queryLogicGroupLimitProvider);
-        this.systemLimitProvider = new SystemLimitProvider(config.getDefaultSystemQueryLimit(), config.getInternalCacheMaxSize(), config.getSystemConfigs(),
-                        queryLogicGroupLimitProvider);
+        QueryLogicGroupLimitProvider queryLogicGroupLimitProvider = new QueryLogicGroupLimitProvider(config.getInternalCacheMaxSize(),
+                        config.getQueryLogicGroupConfigs());
+        UserLimitProvider userLimitProvider = new UserLimitProvider(config.getDefaultUserQueryLimit(), config.getInternalCacheMaxSize(),
+                        config.getUserConfigs(), queryLogicGroupLimitProvider);
+        SystemLimitProvider systemLimitProvider = new SystemLimitProvider(config.getDefaultSystemQueryLimit(), config.getInternalCacheMaxSize(),
+                        config.getSystemConfigs(), queryLogicGroupLimitProvider);
+        return new LimitProvider(queryLogicGroupLimitProvider, userLimitProvider, systemLimitProvider);
+    }
+
+    /**
+     * Create a new {@link LimitProvider} from the given providers.
+     *
+     * @param queryLogicGroupLimitProvider
+     *            the query logic group limit provider
+     * @param userLimitProvider
+     *            the user limit provider
+     * @param systemLimitProvider
+     *            the system limit provider
+     */
+    LimitProvider(QueryLogicGroupLimitProvider queryLogicGroupLimitProvider, UserLimitProvider userLimitProvider, SystemLimitProvider systemLimitProvider) {
+        this.queryLogicGroupLimitProvider = queryLogicGroupLimitProvider;
+        this.userLimitProvider = userLimitProvider;
+        this.systemLimitProvider = systemLimitProvider;
+    }
+
+    public SystemLimitProvider getSystemLimitProvider() {
+        return systemLimitProvider;
     }
 
     public boolean userHasCustomLimits(String userDn) {
@@ -35,10 +57,6 @@ class LimitProvider {
 
     public UserLimits getUserLimits(String userDn) {
         return userLimitProvider.getCustomLimits(userDn);
-    }
-
-    public boolean systemCountsAgainstUserLimit(String system) {
-        return systemLimitProvider.countsAgainstUserLimit(system);
     }
 
     public int getDefaultSystemQueryLimit() {
@@ -55,5 +73,17 @@ class LimitProvider {
 
     public Map<String,Matcher> getGroupMatchers(Set<String> groups) {
         return queryLogicGroupLimitProvider.getGroupMatchers(groups);
+    }
+
+    public Set<String> getQueryLogicsForGroup(String group) {
+        return queryLogicGroupLimitProvider.getQueryLogicsForGroup(group);
+    }
+
+    public void listenForQueryLogicUpdates(QueryLogicCache cache) {
+        queryLogicGroupLimitProvider.initializeFrom(cache);
+    }
+
+    public void stopListeningForQueryLogicUpdates(QueryLogicCache cache) {
+        queryLogicGroupLimitProvider.stopListeningTo(cache);
     }
 }

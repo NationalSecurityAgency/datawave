@@ -3,16 +3,23 @@ package datawave.webservice.query.limit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedSet;
+import java.util.function.Consumer;
 
 import org.assertj.core.data.MapEntry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class QueryLogicGroupLimitProviderTest {
 
@@ -444,6 +451,41 @@ class QueryLogicGroupLimitProviderTest {
                                             tuple("GROUP_C_1", 10),
                                             tuple("GROUP_C_2", 10));
             // @formatter:on
+        }
+    }
+
+    /**
+     * Tests for {@link QueryLogicGroupLimitProvider#initializeFrom(QueryLogicCache)}.
+     */
+    @Nested
+    class InitializeFromTests {
+
+        /**
+         * Verify that the provider is initialized from the query logics the cache passes when adding its listener, and then follows the listener's updates.
+         */
+        @Test
+        @SuppressWarnings("unchecked")
+        void testInitializesFromCacheSnapshotThenFollowsUpdates() {
+            givenConfig("TLD", "TLD.*", 50);
+            initProvider();
+            QueryLogicCache cache = mock(QueryLogicCache.class);
+
+            provider.initializeFrom(cache);
+
+            // The listener is added together with the initial query logics, rather than separately.
+            ArgumentCaptor<QueryLogicsUpdateListener> listener = ArgumentCaptor.forClass(QueryLogicsUpdateListener.class);
+            ArgumentCaptor<Consumer<Set<String>>> initializer = ArgumentCaptor.forClass(Consumer.class);
+            verify(cache).addListener(listener.capture(), initializer.capture());
+            verify(cache, never()).addListener(any());
+
+            initializer.getValue().accept(Set.of("TLDQueryLogic", "EventQueryLogic"));
+            assertThat(provider.getQueryLogicsForGroup("TLD")).containsExactly("TLDQueryLogic");
+
+            listener.getValue().forCreate("TLDEventQueryLogic");
+            assertThat(provider.getQueryLogicsForGroup("TLD")).containsExactlyInAnyOrder("TLDQueryLogic", "TLDEventQueryLogic");
+
+            listener.getValue().forDelete("TLDQueryLogic");
+            assertThat(provider.getQueryLogicsForGroup("TLD")).containsExactly("TLDEventQueryLogic");
         }
     }
 

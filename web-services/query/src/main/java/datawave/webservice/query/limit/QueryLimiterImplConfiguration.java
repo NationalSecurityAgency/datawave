@@ -64,6 +64,26 @@ public class QueryLimiterImplConfiguration {
     private TimeUnit nodeCreationTimeoutUnit = TimeUnit.SECONDS;
 
     /**
+     * The timeout for the query logic cache to reach a healthy state during setup.
+     */
+    private long queryLogicCacheTimeout = 30;
+
+    /**
+     * The time unit for {@link #queryLogicCacheTimeout}.
+     */
+    private TimeUnit queryLogicCacheTimeoutUnit = TimeUnit.SECONDS;
+
+    /**
+     * The timeout for the query counts cache to reach a healthy state during setup.
+     */
+    private long queryCountsCacheTimeout = 30;
+
+    /**
+     * The time unit for {@link #queryCountsCacheTimeout}.
+     */
+    private TimeUnit queryCountsCacheTimeoutUnit = TimeUnit.SECONDS;
+
+    /**
      * Default constructor.
      */
     public QueryLimiterImplConfiguration() {}
@@ -86,6 +106,10 @@ public class QueryLimiterImplConfiguration {
         this.zkClientConnectTimeoutUnit = other.zkClientConnectTimeoutUnit;
         this.nodeCreationTimeout = other.nodeCreationTimeout;
         this.nodeCreationTimeoutUnit = other.nodeCreationTimeoutUnit;
+        this.queryLogicCacheTimeout = other.queryLogicCacheTimeout;
+        this.queryLogicCacheTimeoutUnit = other.queryLogicCacheTimeoutUnit;
+        this.queryCountsCacheTimeout = other.queryCountsCacheTimeout;
+        this.queryCountsCacheTimeoutUnit = other.queryCountsCacheTimeoutUnit;
     }
 
     public QueryLimiterMode getMode() {
@@ -168,6 +192,38 @@ public class QueryLimiterImplConfiguration {
         this.nodeCreationTimeoutUnit = nodeCreationTimeoutUnit;
     }
 
+    public long getQueryLogicCacheTimeout() {
+        return queryLogicCacheTimeout;
+    }
+
+    public void setQueryLogicCacheTimeout(long queryLogicCacheTimeout) {
+        this.queryLogicCacheTimeout = queryLogicCacheTimeout;
+    }
+
+    public TimeUnit getQueryLogicCacheTimeoutUnit() {
+        return queryLogicCacheTimeoutUnit;
+    }
+
+    public void setQueryLogicCacheTimeoutUnit(TimeUnit queryLogicCacheTimeoutUnit) {
+        this.queryLogicCacheTimeoutUnit = queryLogicCacheTimeoutUnit;
+    }
+
+    public long getQueryCountsCacheTimeout() {
+        return queryCountsCacheTimeout;
+    }
+
+    public void setQueryCountsCacheTimeout(long queryCountsCacheTimeout) {
+        this.queryCountsCacheTimeout = queryCountsCacheTimeout;
+    }
+
+    public TimeUnit getQueryCountsCacheTimeoutUnit() {
+        return queryCountsCacheTimeoutUnit;
+    }
+
+    public void setQueryCountsCacheTimeoutUnit(TimeUnit queryCountsCacheTimeoutUnit) {
+        this.queryCountsCacheTimeoutUnit = queryCountsCacheTimeoutUnit;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (o == null || getClass() != o.getClass()) {
@@ -175,17 +231,20 @@ public class QueryLimiterImplConfiguration {
         }
         QueryLimiterImplConfiguration that = (QueryLimiterImplConfiguration) o;
         return heartbeatCleanupInterval == that.heartbeatCleanupInterval && zkClientConnectTimeout == that.zkClientConnectTimeout
-                        && nodeCreationTimeout == that.nodeCreationTimeout && mode == that.mode && Objects.equals(zkClientBuilder, that.zkClientBuilder)
+                        && nodeCreationTimeout == that.nodeCreationTimeout && queryLogicCacheTimeout == that.queryLogicCacheTimeout
+                        && queryCountsCacheTimeout == that.queryCountsCacheTimeout && mode == that.mode && Objects.equals(zkClientBuilder, that.zkClientBuilder)
                         && Objects.equals(limitConfiguration, that.limitConfiguration)
                         && Objects.equals(limitConfigPublisherConfiguration, that.limitConfigPublisherConfiguration)
                         && heartbeatCleanupIntervalUnit == that.heartbeatCleanupIntervalUnit && zkClientConnectTimeoutUnit == that.zkClientConnectTimeoutUnit
-                        && nodeCreationTimeoutUnit == that.nodeCreationTimeoutUnit;
+                        && nodeCreationTimeoutUnit == that.nodeCreationTimeoutUnit && queryLogicCacheTimeoutUnit == that.queryLogicCacheTimeoutUnit
+                        && queryCountsCacheTimeoutUnit == that.queryCountsCacheTimeoutUnit;
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(mode, zkClientBuilder, limitConfiguration, limitConfigPublisherConfiguration, heartbeatCleanupInterval,
-                        heartbeatCleanupIntervalUnit, zkClientConnectTimeout, zkClientConnectTimeoutUnit, nodeCreationTimeout, nodeCreationTimeoutUnit);
+                        heartbeatCleanupIntervalUnit, zkClientConnectTimeout, zkClientConnectTimeoutUnit, nodeCreationTimeout, nodeCreationTimeoutUnit,
+                        queryLogicCacheTimeout, queryLogicCacheTimeoutUnit, queryCountsCacheTimeout, queryCountsCacheTimeoutUnit);
     }
 
     @Override
@@ -195,6 +254,8 @@ public class QueryLimiterImplConfiguration {
                         .add("limitConfigPublisherConfiguration=" + limitConfigPublisherConfiguration)
                         .add("heartbeatCleanupInterval=" + heartbeatCleanupInterval).add("heartbeatCleanupIntervalUnit=" + heartbeatCleanupIntervalUnit)
                         .add("zkClientConnectTimeout=" + zkClientConnectTimeout).add("zkClientConnectTimeoutUnit=" + zkClientConnectTimeoutUnit)
-                        .add("nodeCreationTimeout=" + nodeCreationTimeout).add("nodeCreationTimeoutUnit=" + nodeCreationTimeoutUnit).toString();
+                        .add("nodeCreationTimeout=" + nodeCreationTimeout).add("nodeCreationTimeoutUnit=" + nodeCreationTimeoutUnit)
+                        .add("queryLogicCacheTimeout=" + queryLogicCacheTimeout).add("queryLogicCacheTimeoutUnit=" + queryLogicCacheTimeoutUnit)
+                        .add("queryCountsCacheTimeout=" + queryCountsCacheTimeout).add("queryCountsCacheTimeoutUnit=" + queryCountsCacheTimeoutUnit).toString();
     }
 }

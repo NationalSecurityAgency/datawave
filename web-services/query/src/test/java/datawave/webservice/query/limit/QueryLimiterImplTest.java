@@ -6,10 +6,12 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -24,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -31,7 +34,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -48,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedConstruction;
 import org.springframework.context.ApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -56,6 +59,7 @@ import datawave.core.common.zookeeper.CloseableListener;
 import datawave.core.common.zookeeper.ZkClientBuilder;
 import datawave.core.common.zookeeper.ZkPojoPublisherConfiguration;
 import datawave.core.common.zookeeper.ZkPojoPublisherImpl;
+import datawave.core.common.zookeeper.ZkUtils;
 
 /**
  * Tests for {@link QueryLimiterImpl} that tests checking query limits and tracking/untracking queries with a working Zookeeper instance.
@@ -403,7 +407,7 @@ class QueryLimiterImplTest {
                         assertThatThrownBy(limiter::setup).hasRootCauseInstanceOf(IllegalArgumentException.class)
                                         .hasRootCauseMessage("nodeCreationTimeout must be greater than 0");
 
-                        ScheduledExecutorService executor = getField(allocatedCache.get(), ScheduledExecutorService.class, "executor");
+                        ScheduledExecutorService executor = getField(allocatedCache.get(), ScheduledExecutorService.class, "cleanupExecutor");
                         assertThat(executor.isShutdown()).isTrue();
                         assertThat(executor.isTerminated()).isTrue();
                         assertThat(allocatedClient.get().getState()).isEqualTo(CuratorFrameworkState.STOPPED);
@@ -468,7 +472,7 @@ class QueryLimiterImplTest {
                     limiter.markActive("existing-query", "user", "system", "logic");
                     CuratorFramework client = getZookeeperClient(limiter);
                     QueryHeartbeatCache cache = getHeartbeatCache(limiter);
-                    ScheduledExecutorService executor = getField(cache, ScheduledExecutorService.class, "executor");
+                    ScheduledExecutorService executor = getField(cache, ScheduledExecutorService.class, "cleanupExecutor");
                     QueryHeartbeat heartbeat = cache.get("existing-query");
 
                     QueryLimiterImplConfiguration badConfig = createConfig(QueryLimiterMode.ENFORCE);
@@ -705,7 +709,7 @@ class QueryLimiterImplTest {
                                 .hasMessage("Failed to initialize Zookeeper client")
                                 .getCause()
                                 .isInstanceOf(TimeoutException.class)
-                                .hasMessage("Failed to connect to zookeeper within timeout of 10 MILLISECONDS");
+                                .hasMessage("Failed to connect to Zookeeper within timeout of 10 MILLISECONDS");
                 // @formatter:on
 
                 // Verify that the Zookeeper client was cleaned up and null
@@ -730,21 +734,79 @@ class QueryLimiterImplTest {
                 assertFieldIsSameAfterSecondSuccessfulSetup(QueryLimiterImplTest.this::getActiveQueryTracker);
             }
 
+            @DisplayName("makes the active query tracker consult the current query logic cache rather than the one present when it was created")
+            @Test
+            void activeQueryTrackerUsesCurrentQueryLogicCache() throws Exception {
+                QueryLimiterImpl limiter = new QueryLimiterImpl();
+                limiter.setConfiguration(createConfig(QueryLimiterMode.ENFORCE));
+                limiter.setup();
+                QueryLogicCache originalCache = getField(limiter, QueryLogicCache.class, "queryLogicCache");
+                ActiveQueryTracker tracker = getActiveQueryTracker(limiter);
+                try {
+                    // Replace the query logic cache with one that reports a query logic as already tracked.
+                    QueryLogicCache replacementCache = mock(QueryLogicCache.class);
+                    when(replacementCache.contains("ReplacedCacheLogic")).thenReturn(true);
+                    ReflectionTestUtils.setField(limiter, "queryLogicCache", replacementCache);
+                    originalCache.close();
+
+                    limiter.markActive("query-1", "user", "system", "ReplacedCacheLogic");
+                    limiter.markActive("query-2", "user", "system", "OtherLogic");
+
+                    // The same tracker skipped creating the node for the query logic the replacement cache contains, and created the other.
+                    assertThat(getActiveQueryTracker(limiter)).isSameAs(tracker);
+                    CuratorFramework client = getZookeeperClient(limiter);
+                    assertThat(client.checkExists().forPath("/queryLogics/ReplacedCacheLogic")).isNull();
+                    assertThat(client.checkExists().forPath("/queryLogics/OtherLogic")).isNotNull();
+                } finally {
+                    limiter.close();
+                }
+            }
+
+            @DisplayName("stops counting a query marked inactive by another caller as soon as its heartbeat is stored")
+            @Test
+            void markInactiveRightAfterHeartbeatIsStored() throws Exception {
+                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                config.getLimitConfiguration().setDefaultUserQueryLimit(1);
+                QueryLimiterImpl limiter = new QueryLimiterImpl();
+                limiter.setConfiguration(config);
+                limiter.setup();
+                try {
+                    // As soon as the heartbeat is stored, mark the query inactive, as the active query synchronizer may do for a query not yet in the query
+                    // cache, and let the query's create and delete events be handled before markActive() continues.
+                    QueryCountsCache countsCache = getField(limiter, QueryCountsCache.class, "queryCountsCache");
+                    Map<?,?> countedQueries = (Map<?,?>) ReflectionTestUtils.getField(countsCache, "countedQueries");
+                    Set<?> unconfirmedDeletes = (Set<?>) ReflectionTestUtils.getField(countsCache, "unconfirmedDeletes");
+                    String path = ActiveQueryTracker.getQueryIdPath("query-1");
+                    QueryHeartbeatCache heartbeatCache = spy(getHeartbeatCache(limiter));
+                    doAnswer(invocation -> {
+                        invocation.callRealMethod();
+                        await().atMost(Duration.ofSeconds(5)).until(() -> countedQueries.containsKey(path));
+                        limiter.markInactive("query-1");
+                        await().atMost(Duration.ofSeconds(5)).until(() -> !countedQueries.containsKey(path) && unconfirmedDeletes.isEmpty());
+                        return null;
+                    }).when(heartbeatCache).put(any());
+                    ReflectionTestUtils.setField(limiter, "heartbeatCache", heartbeatCache);
+
+                    limiter.markActive("query-1", "user", "system", "logic");
+
+                    // The query is not counted, and nothing is left waiting for Zookeeper events that will never arrive.
+                    await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                        assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
+                        assertThat((Map<?,?>) ReflectionTestUtils.getField(countsCache, "unconfirmedCreates")).isEmpty();
+                        assertThat((Set<?>) ReflectionTestUtils.getField(countsCache, "unconfirmedDeletes")).isEmpty();
+                    });
+                    assertThat(limiter.getActiveQueries()).isEmpty();
+                } finally {
+                    limiter.close();
+                }
+            }
+
             private <T> void assertFieldIsSameAfterSecondSuccessfulSetup(Function<QueryLimiterImpl,T> fieldFunction) {
                 assertFieldIsSameBetweenCallsToSetup(fieldFunction, queryLimiter -> {
                     QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
                     config.getLimitConfiguration().setDefaultUserQueryLimit(500);
                     queryLimiter.setConfiguration(config);
                     queryLimiter.setup();
-                });
-            }
-
-            private <T> void assertFieldIsSameAfterSecondFailingSetup(Function<QueryLimiterImpl,T> fieldFunction) {
-                assertFieldIsSameBetweenCallsToSetup(fieldFunction, queryLimiter -> {
-                    QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
-                    config.setLimitConfiguration(null);
-                    queryLimiter.setConfiguration(config);
-                    assertThatThrownBy(queryLimiter::setup).isInstanceOf(RuntimeException.class);
                 });
             }
 
@@ -995,6 +1057,37 @@ class QueryLimiterImplTest {
             assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STOPPED);
             assertThat(getHeartbeatCache(limiter)).isNull();
             assertThat(getActiveQueryTracker(limiter)).isNull();
+        }
+
+        @DisplayName("enforces query logic group limits after a refresh that reuses the query logic cache")
+        @Test
+        void queryLogicGroupLimitsEnforcedAfterRefresh() throws Exception {
+            QueryLogicCache queryLogicCache = getField(limiter, QueryLogicCache.class, "queryLogicCache");
+
+            // Refresh twice with a query logic group limit of 1, so that the query logic cache is reused by each new limit provider.
+            for (int i = 0; i < 2; i++) {
+                QueryLimiterImplConfiguration refreshedConfig = createConfigWithPublisher(QueryLimiterMode.ENFORCE);
+                QueryLogicGroupLimitConfiguration groupConfig = new QueryLogicGroupLimitConfiguration();
+                groupConfig.setGroupName("TLD");
+                groupConfig.setQueryLogicPattern("TLDQueryLogic");
+                groupConfig.setQueryLimit(1);
+                refreshedConfig.getLimitConfiguration().setQueryLogicGroupConfigs(List.of(groupConfig));
+                givenRefreshedBeans(refreshedConfig, mockPublisher());
+
+                limiter.onRefresh(RefreshLifecycle.COMPLETE);
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+            }
+
+            // The query logic cache was reused, and only the current limit provider listens to it.
+            assertThat(getField(limiter, QueryLogicCache.class, "queryLogicCache")).isSameAs(queryLogicCache);
+            assertThat(getField(queryLogicCache, List.class, "listeners")).hasSize(1);
+
+            // Start a query that meets the group limit.
+            limiter.markActive("query", "user", "system", "TLDQueryLogic");
+
+            QueryLimiterResponse response = limiter.checkLimits("user", "system", "TLDQueryLogic");
+            assertThat(response.metLimit()).isTrue();
+            assertThat(response.getMessage()).isEqualTo("User 'user' has reached limit of 1 running queries for query logic group 'TLD'");
         }
 
         /**
@@ -1528,7 +1621,8 @@ class QueryLimiterImplTest {
             void waitsForCheckLimits() throws Exception {
                 givenReadyLimiterWithUserLimit(1);
                 limiter.markActive("query", "user", "system", "logic");
-                blockRequestsInTracker();
+                assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+                blockRequestsInCountsCache();
 
                 // Start a limit check that holds the read lock until released.
                 CompletableFuture<QueryLimiterResponse> check = CompletableFuture.supplyAsync(() -> {
@@ -1611,6 +1705,21 @@ class QueryLimiterImplTest {
                     return invocation.callRealMethod();
                 }));
                 ReflectionTestUtils.setField(limiter, "activeQueryTracker", blockingTracker);
+            }
+
+            /**
+             * Replace the limiter's query counts cache with a spy that blocks calls to {@link QueryCountsCache#getTotalUserQueries(String)} until
+             * {@link #releaseRequest} is counted down. {@link QueryLimiterImpl#checkLimits(String, String, String)} makes this call while holding the limiter's
+             * read lock.
+             */
+            private void blockRequestsInCountsCache() {
+                QueryCountsCache blockingCache = spy(getField(limiter, QueryCountsCache.class, "queryCountsCache"));
+                doAnswer(invocation -> {
+                    requestEntered.countDown();
+                    assertThat(releaseRequest.await(30, TimeUnit.SECONDS)).isTrue();
+                    return invocation.callRealMethod();
+                }).when(blockingCache).getTotalUserQueries(anyString());
+                ReflectionTestUtils.setField(limiter, "queryCountsCache", blockingCache);
             }
 
             private void assertUpdateWaitsForRequest(CompletableFuture<Void> update) {
@@ -1840,6 +1949,11 @@ class QueryLimiterImplTest {
             private static final int CONNECT_TIMEOUT_SECONDS = 3;
 
             /**
+             * The timeout for a Zookeeper cache that never becomes healthy. The other thread's calls are checked for a shorter period than this.
+             */
+            private static final int CACHE_TIMEOUT_SECONDS = 5;
+
+            /**
              * The maximum time a call from another thread may take while a client is connecting. This is well below {@link #CONNECT_TIMEOUT_SECONDS}.
              */
             private final Duration unblockedTimeout = Duration.ofSeconds(1);
@@ -1862,6 +1976,40 @@ class QueryLimiterImplTest {
                 // Setup fails once the connect timeout elapses.
                 assertThatThrownBy(setup::join).hasRootCauseInstanceOf(TimeoutException.class);
                 assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+            }
+
+            @DisplayName("setup() while waiting for the query logic cache to become healthy")
+            @Test
+            void setupWaitingForCaches() {
+                QueryLimiterImplConfiguration config = createConfig(QueryLimiterMode.ENFORCE);
+                config.setQueryLogicCacheTimeout(CACHE_TIMEOUT_SECONDS);
+                config.setQueryLogicCacheTimeoutUnit(TimeUnit.SECONDS);
+                limiter = new QueryLimiterImpl();
+                limiter.setConfiguration(config);
+
+                // Query logic caches created on this thread never become healthy, so setup() waits for the full cache timeout. Construction mocking only
+                // applies to the thread that enables it, so setup() runs on this thread, and another thread checks that it is not blocked.
+                CountDownLatch cacheCreated = new CountDownLatch(1);
+                CompletableFuture<Void> otherThread = CompletableFuture.runAsync(() -> {
+                    try {
+                        assertThat(cacheCreated.await(30, TimeUnit.SECONDS)).isTrue();
+                        long deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+                        while (System.nanoTime() < deadline) {
+                            assertTimeout(unblockedTimeout, () -> assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.UNINITIALIZED));
+                            Thread.sleep(100);
+                        }
+                    } catch (InterruptedException e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+                try (MockedConstruction<QueryLogicCache> ignored = mockConstruction(QueryLogicCache.class, (cache, context) -> cacheCreated.countDown())) {
+                    // Setup fails once the cache timeout elapses.
+                    assertThatThrownBy(limiter::setup).hasRootCauseInstanceOf(TimeoutException.class).hasStackTraceContaining("query logic cache");
+                }
+
+                otherThread.join();
+                assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
+                assertThat(getZookeeperClient(limiter)).isNull();
             }
 
             @DisplayName("onRefresh()")
@@ -2003,8 +2151,9 @@ class QueryLimiterImplTest {
             limiter.markInactive("query-1");
             givenServerRestarted();
 
-            // The query's nodes are deleted in the background once Zookeeper is reachable, after which the query no longer counts towards limits.
-            await().atMost(Duration.ofSeconds(60)).until(() -> !limiter.checkLimits("user", "system", "logic").metLimit());
+            // The query's nodes are deleted in the background once Zookeeper is reachable, but the query no longer counts towards limits on this server even
+            // before then.
+            assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isFalse();
         }
 
         private void givenReadyLimiter(QueryLimiterMode mode) {
@@ -2034,10 +2183,13 @@ class QueryLimiterImplTest {
         private void givenServerRestarted() throws Exception {
             server.restart();
             await().atMost(Duration.ofSeconds(30)).until(() -> isZkConnected(limiter));
+            // Wait for the query counts cache to be rebuilt after reconnecting, so that limit checks are not skipped.
+            QueryCountsCache countsCache = getField(limiter, QueryCountsCache.class, "queryCountsCache");
+            await().atMost(Duration.ofSeconds(30)).until(countsCache::isHealthy);
         }
 
         private boolean isZkConnected(QueryLimiterImpl limiter) {
-            return getField(limiter, AtomicBoolean.class, "zkConnected").get();
+            return ZkUtils.isConnected(getZookeeperClient(limiter));
         }
     }
 
@@ -2058,6 +2210,11 @@ class QueryLimiterImplTest {
         private final Map<String,QueryLimiterImpl> systemToLimiter = new HashMap<>();
         private QueryLimitConfiguration limitConfig;
         private QueryLimiterMode mode;
+
+        @BeforeEach
+        void setUp() {
+            mode = QueryLimiterMode.ENFORCE;
+        }
 
         @AfterEach
         void tearDown() {
@@ -2090,6 +2247,361 @@ class QueryLimiterImplTest {
                 // Verify limits are not enforced, and we get a response indicating no limit met.
                 assertLimitNotMet(userA, system1, tldQueryLogic);
             }
+
+            @DisplayName("when no queries are active")
+            @Test
+            void noActiveQueries() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(1);
+                config.setDefaultUserQueryLimit(1);
+                givenConfig(config);
+
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+            }
+
+            @DisplayName("when no default system limit is configured")
+            @Test
+            void noDefaultSystemLimit() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultUserQueryLimit(5);
+                givenConfig(config);
+
+                // Start queries for several users on the same system, none of which meet the default user query limit.
+                startQueries(4, userA, system1, tldQueryLogic);
+                startQueries(4, userB, system1, eventQueryLogic);
+
+                // Verify that no system limit is enforced.
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+                assertLimitNotMet(userB, system1, eventQueryLogic);
+            }
+        }
+
+        @DisplayName("identifies when a limit is met for")
+        @Nested
+        class LimitsMet {
+
+            @DisplayName("the default max user query limit")
+            @Test
+            void defaultUserQueryLimitMet() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(5);
+                givenConfig(config);
+
+                startQueries(1, userA, system1, tldQueryLogic);
+                startQueries(1, userA, system1, eventQueryLogic);
+                startQueries(1, userA, system2, tldQueryLogic);
+                startQueries(1, userA, system2, eventQueryLogic);
+
+                // Verify that four active queries for the same user do not meet a limit.
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+
+                startQueries(1, userA, system2, tldQueryLogic);
+
+                // Verify that after we've created five queries for the same user (across different servers and query logics), we have met a limit.
+                assertLimitMet(userA, system1, tldQueryLogic, "User 'cn=testusera, c=us' has reached limit of 5 running queries");
+            }
+
+            @DisplayName("the default system query limit")
+            @Test
+            void defaultSystemQueryLimitMet() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(8);
+                config.setDefaultUserQueryLimit(5);
+                givenConfig(config);
+
+                startQueries(2, userA, system1, tldQueryLogic);
+                startQueries(2, userA, system1, eventQueryLogic);
+                startQueries(3, userB, system1, tldQueryLogic);
+
+                // Verify that seven active queries for the same system do not meet a limit.
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+
+                startQueries(1, userB, system1, tldQueryLogic);
+
+                // Verify that after we've created eight queries for the same system (across different users and query logics), we have met a limit.
+                assertLimitMet(userA, system1, tldQueryLogic, "System 'SYSTEM-01' has reached limit of 8 running queries");
+            }
+
+            @DisplayName("the default query logic group limit")
+            @Test
+            void defaultQueryLogicGroupLimit() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(10);
+                // Set a default limit of 3 TLDQueryLogic queries per user.
+                config.setQueryLogicGroupConfigs(List.of(tldGroup(3)));
+                givenConfig(config);
+
+                startQueries(1, userA, system1, tldQueryLogic);
+                startQueries(1, userA, system2, tldQueryLogic);
+
+                // Verify that two active TLDQueryLogics queries for userA do not meet a limit.
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+
+                startQueries(1, userA, system2, tldQueryLogic);
+
+                // Verify that after we've created three queries for userA (across different servers), we have met a limit.
+                assertLimitMet(userA, system1, tldQueryLogic, "User 'cn=testusera, c=us' has reached limit of 3 running queries for query logic group 'TLD'");
+
+                // Verify that the user could still create queries for the EventQueryLogic.
+                assertLimitNotMet(userA, system1, eventQueryLogic);
+            }
+
+            @DisplayName("a custom user query limit")
+            @Test
+            void customUserQueryLimitMet() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(5);
+
+                // Set a custom limit of 8 queries for userA.
+                UserLimitConfiguration userConfig = new UserLimitConfiguration();
+                userConfig.setUserDn(userA);
+                userConfig.setQueryLimit(8);
+                config.setUserConfigs(List.of(userConfig));
+                givenConfig(config);
+
+                startQueries(3, userA, system1, tldQueryLogic);
+                startQueries(4, userA, system2, eventQueryLogic);
+
+                // Verify that seven active queries for userA do not meet a limit.
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+
+                startQueries(1, userA, system2, tldQueryLogic);
+
+                // Verify that after we've created eight queries for userA (across different servers), we have met a limit.
+                assertLimitMet(userA, system1, tldQueryLogic, "User 'cn=testusera, c=us' has reached limit of 8 running queries");
+
+                startQueries(5, userB, system1, eventQueryLogic);
+
+                // Verify that userB, who has no custom limit, may not have more than 5 queries.
+                assertLimitMet(userB, system1, tldQueryLogic, "User 'cn=testuserb, c=us' has reached limit of 5 running queries");
+            }
+
+            @DisplayName("a custom user query logic group limit")
+            @Test
+            void customUserQueryLogicGroupLimitMet() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(10);
+                // Set a default limit of 5 TLDQueryLogic queries per user.
+                config.setQueryLogicGroupConfigs(List.of(tldGroup(5)));
+
+                // Set a custom limit of 3 TLDQueryLogic queries for userA.
+                UserLimitConfiguration userConfig = new UserLimitConfiguration();
+                userConfig.setUserDn(userA);
+                userConfig.setQueryLogicGroupLimits(Map.of("TLD", 3));
+                config.setUserConfigs(List.of(userConfig));
+                givenConfig(config);
+
+                startQueries(1, userA, system1, tldQueryLogic);
+                startQueries(1, userA, system2, tldQueryLogic);
+
+                // Verify that two active TLDQueryLogic queries for userA do not meet a limit.
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+
+                startQueries(1, userA, system2, tldQueryLogic);
+
+                // Verify that after we've created three TLDQueryLogic queries for userA (across different servers), we have met a limit.
+                assertLimitMet(userA, system1, tldQueryLogic, "User 'cn=testusera, c=us' has reached limit of 3 running queries for query logic group 'TLD'");
+
+                // Verify that userB, who has no custom limit, may have up to 5 TLDQueryLogic queries.
+                startQueries(4, userB, system1, tldQueryLogic);
+                assertLimitNotMet(userB, system1, tldQueryLogic);
+
+                startQueries(1, userB, system1, tldQueryLogic);
+                assertLimitMet(userB, system1, tldQueryLogic, "User 'cn=testuserb, c=us' has reached limit of 5 running queries for query logic group 'TLD'");
+            }
+
+            @DisplayName("a custom system query limit")
+            @Test
+            void customSystemQueryLimit() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(25);
+
+                // Set a limit of 10 queries for system2.
+                SystemLimitConfiguration systemConfig = new SystemLimitConfiguration();
+                systemConfig.setSystemPattern(system2);
+                systemConfig.setQueryLimit(10);
+                config.setSystemConfigs(List.of(systemConfig));
+                givenConfig(config);
+
+                startQueries(4, userA, system2, tldQueryLogic);
+                startQueries(5, userB, system2, eventQueryLogic);
+
+                // Verify that the nine active queries on system2 do not meet a limit.
+                assertLimitNotMet(userA, system2, tldQueryLogic);
+
+                startQueries(1, userA, system2, eventQueryLogic);
+
+                // Verify that after we've created ten queries for system2 (across different users), we have met a limit.
+                assertLimitMet(userA, system2, tldQueryLogic, "System 'SYSTEM-02' has reached limit of 10 running queries");
+
+                // Verify that system1 is not bound to the same limit as system2.
+                startQueries(15, userB, system1, eventQueryLogic);
+                assertLimitNotMet(userB, system1, tldQueryLogic);
+            }
+
+            @DisplayName("a custom system query logic group limit")
+            @Test
+            void customSystemQueryLogicGroupLimit() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(50);
+                // Set a default limit of 20 TLDQueryLogic queries per user.
+                config.setQueryLogicGroupConfigs(List.of(tldGroup(20)));
+
+                // Set a limit of 10 TLDQueryLogic queries for system2.
+                SystemLimitConfiguration systemConfig = new SystemLimitConfiguration();
+                systemConfig.setSystemPattern(system2);
+                systemConfig.setQueryLogicGroupLimits(Map.of("TLD", 10));
+                config.setSystemConfigs(List.of(systemConfig));
+                givenConfig(config);
+
+                startQueries(4, userA, system2, tldQueryLogic);
+                startQueries(5, userB, system2, tldQueryLogic);
+
+                // Verify that nine active TLDQueryLogic queries for system2 do not meet a limit.
+                assertLimitNotMet(userA, system2, tldQueryLogic);
+
+                startQueries(1, userA, system2, tldQueryLogic);
+
+                // Verify that after we've created ten TLDQueryLogic queries on system2 (across different users), we have met a limit.
+                assertLimitMet(userA, system2, tldQueryLogic, "System 'SYSTEM-02' has reached limit of 10 running queries for query logic group 'TLD'");
+
+                // Verify that system1, which has no custom limit, will not enforce any system-wide limits for TLDQueryLogic queries. TLDQueryLogic query limits
+                // outside system2 only apply to individual users. Create enough queries for userA and userB to reach their individual limits.
+                startQueries(15, userA, system1, tldQueryLogic);
+                startQueries(15, userB, system1, tldQueryLogic);
+
+                assertLimitMet(userA, system1, tldQueryLogic, "User 'cn=testusera, c=us' has reached limit of 20 running queries for query logic group 'TLD'");
+                assertLimitMet(userB, system1, tldQueryLogic, "User 'cn=testuserb, c=us' has reached limit of 20 running queries for query logic group 'TLD'");
+            }
+
+            /**
+             * Verify that even if a system does not count against the user query limit, the system meeting a custom query limit results in a met limit
+             * response.
+             */
+            @DisplayName("a custom system (that does not count against user limits) query limit")
+            @Test
+            void customSystemQueryLimitWhereSystemDoesNotCountAgainstUserLimit() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(25);
+
+                // Set a limit of 10 queries for system2.
+                SystemLimitConfiguration systemConfig = new SystemLimitConfiguration();
+                systemConfig.setSystemPattern(system2);
+                systemConfig.setQueryLimit(10);
+                systemConfig.setCountsAgainstUserLimit(false);
+                config.setSystemConfigs(List.of(systemConfig));
+                givenConfig(config);
+
+                startQueries(4, userA, system2, tldQueryLogic);
+                startQueries(5, userB, system2, eventQueryLogic);
+
+                // Verify that the nine active queries on system2 do not meet a limit.
+                assertLimitNotMet(userA, system2, tldQueryLogic);
+
+                startQueries(1, userA, system2, eventQueryLogic);
+
+                // Verify that after we've created ten queries for system2 (across different users), we have met a limit.
+                assertLimitMet(userA, system2, tldQueryLogic, "System 'SYSTEM-02' has reached limit of 10 running queries");
+
+                // Verify that system1 is not bound to the same limit as system2.
+                startQueries(15, userB, system1, eventQueryLogic);
+                assertLimitNotMet(userB, system1, tldQueryLogic);
+            }
+
+            /**
+             * Verify that even if a system does not count against the user query limit, the system meeting a custom query logic group limit results in a met
+             * limit response.
+             */
+            @DisplayName("a custom system (that does not count against user limits) query logic group limit")
+            @Test
+            void customSystemQueryLogicGroupLimitWhereSystemDoesNotCountAgainstUserLimit() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(50);
+                // Set a default limit of 20 TLDQueryLogic queries per user.
+                config.setQueryLogicGroupConfigs(List.of(tldGroup(20)));
+
+                // Set a limit of 10 TLDQueryLogic queries for system2.
+                SystemLimitConfiguration systemConfig = new SystemLimitConfiguration();
+                systemConfig.setSystemPattern(system2);
+                systemConfig.setCountsAgainstUserLimit(false);
+                systemConfig.setQueryLogicGroupLimits(Map.of("TLD", 10));
+                config.setSystemConfigs(List.of(systemConfig));
+                givenConfig(config);
+
+                startQueries(4, userA, system2, tldQueryLogic);
+                startQueries(5, userB, system2, tldQueryLogic);
+
+                // Verify that nine active TLDQueryLogic queries for system2 do not meet a limit.
+                assertLimitNotMet(userA, system2, tldQueryLogic);
+
+                startQueries(1, userA, system2, tldQueryLogic);
+
+                // Verify that after we've created ten TLDQueryLogic queries on system2 (across different users), we have met a limit.
+                assertLimitMet(userA, system2, tldQueryLogic, "System 'SYSTEM-02' has reached limit of 10 running queries for query logic group 'TLD'");
+
+                // Create 19 queries on system1 for each user. We should still be under the TLDQueryLogic limit since the system2 queries do not count against
+                // the user limit.
+                startQueries(19, userA, system1, tldQueryLogic);
+                startQueries(19, userB, system1, tldQueryLogic);
+
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+                assertLimitNotMet(userB, system1, tldQueryLogic);
+
+                // Create the 20th TLDQueryLogic query for each user on system1. This should meet the limit.
+                startQueries(1, userA, system1, tldQueryLogic);
+                startQueries(1, userB, system1, tldQueryLogic);
+
+                assertLimitMet(userA, system1, tldQueryLogic, "User 'cn=testusera, c=us' has reached limit of 20 running queries for query logic group 'TLD'");
+                assertLimitMet(userB, system1, tldQueryLogic, "User 'cn=testuserb, c=us' has reached limit of 20 running queries for query logic group 'TLD'");
+            }
+
+            /**
+             * Verify that if a system does not count against the user query limit, it does not count towards any limits other than the query limit and any
+             * custom query logic group limits specified for the system.
+             */
+            @DisplayName("a system that does not count towards user limits")
+            @Test
+            void systemThatDoesNotCountAgainstUserLimit() throws Exception {
+                QueryLimitConfiguration config = new QueryLimitConfiguration();
+                config.setDefaultSystemQueryLimit(100);
+                config.setDefaultUserQueryLimit(20);
+                // Set a default limit of 10 TLDQueryLogic queries per user.
+                config.setQueryLogicGroupConfigs(List.of(tldGroup(10)));
+
+                // Establish that system2 does not count against the user query limit.
+                SystemLimitConfiguration systemConfig = new SystemLimitConfiguration();
+                systemConfig.setSystemPattern(system2);
+                systemConfig.setCountsAgainstUserLimit(false);
+                config.setSystemConfigs(List.of(systemConfig));
+                givenConfig(config);
+
+                // Verify that after creating 25 TLDQueryLogic queries on system2, we do not meet any limits since system2 does not count towards user limits.
+                startQueries(25, userA, system2, tldQueryLogic);
+
+                assertLimitNotMet(userA, system1, tldQueryLogic);
+                assertLimitNotMet(userA, system2, tldQueryLogic);
+
+                // Verify that after creating 10 TLDQueryLogic queries on system1 for userA, we meet the TLDQueryLogic limit.
+                startQueries(10, userA, system1, tldQueryLogic);
+
+                assertLimitMet(userA, system1, tldQueryLogic, "User 'cn=testusera, c=us' has reached limit of 10 running queries for query logic group 'TLD'");
+            }
+        }
+
+        private QueryLogicGroupLimitConfiguration tldGroup(int limit) {
+            QueryLogicGroupLimitConfiguration groupLimitConfig = new QueryLogicGroupLimitConfiguration();
+            groupLimitConfig.setGroupName("TLD");
+            groupLimitConfig.setQueryLogicPattern("TLDQueryLogic");
+            groupLimitConfig.setQueryLimit(limit);
+            return groupLimitConfig;
         }
 
         private QueryLimiterImpl getLimiter(String system) {
@@ -2116,6 +2628,16 @@ class QueryLimiterImplTest {
                 String queryId = UUID.randomUUID().toString();
                 limiter.markActive(queryId, userDn, system, queryLogic);
                 queryIds.add(queryId);
+            }
+            // The limiter that started the queries reflects them immediately. Each other limiter acts as a separate server, and only learns of the queries
+            // from Zookeeper events, so wait for them to reflect the queries too. The query counts cache is null when the limiter is disabled.
+            QueryCountsCache countsCache = getField(limiter, QueryCountsCache.class, "queryCountsCache");
+            if (countsCache != null) {
+                int expectedSystemQueries = countsCache.getTotalSystemQueries(system);
+                for (QueryLimiterImpl otherLimiter : systemToLimiter.values()) {
+                    QueryCountsCache otherCountsCache = getField(otherLimiter, QueryCountsCache.class, "queryCountsCache");
+                    await().atMost(Duration.ofSeconds(10)).until(() -> otherCountsCache.getTotalSystemQueries(system) == expectedSystemQueries);
+                }
             }
             return queryIds;
         }

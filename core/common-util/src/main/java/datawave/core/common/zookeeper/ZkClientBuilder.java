@@ -220,11 +220,7 @@ public class ZkClientBuilder {
         Preconditions.checkNotNull(timeUnit, "timeUnit must not be null");
         CuratorFramework client = build();
         try {
-            client.start();
-            boolean connected = client.blockUntilConnected(maxWaitTime, timeUnit);
-            if (!connected) {
-                throw new TimeoutException("Failed to connect to zookeeper within timeout of " + maxWaitTime + " " + timeUnit);
-            }
+            ZkUtils.start(client, maxWaitTime, timeUnit);
             return client;
         } catch (Exception e1) {
             try {

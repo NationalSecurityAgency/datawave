@@ -1,7 +1,10 @@
 package datawave.core.common.zookeeper;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -11,10 +14,26 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
+import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.CuratorFrameworkFactory;
+import org.apache.curator.framework.imps.CuratorFrameworkState;
+import org.apache.curator.framework.state.ConnectionState;
+import org.apache.curator.retry.RetryNTimes;
+import org.apache.curator.test.InstanceSpec;
+import org.apache.curator.test.TestingCluster;
+import org.apache.curator.test.TestingServer;
 import org.apache.zookeeper.server.quorum.QuorumPeer;
+import org.awaitility.Awaitility;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junitpioneer.jupiter.SetSystemProperty;
 
@@ -23,154 +42,148 @@ class ZkUtilsTest {
     /**
      * Tests for {@link ZkUtils#getConnectString(String)}.
      */
+    @DisplayName("Method getConnectString()")
     @Nested
-    class GetQuorumPeerConfigTests {
+    class GetConnectStringTests {
 
         @TempDir
         Path tempDir;
 
-        /**
-         * Verify a null config results in an exception.
-         */
-        @Test
-        void testNullConfig() {
-            assertThatThrownBy(() -> ZkUtils.getConnectString(null)).isInstanceOf(IllegalArgumentException.class)
-                            .hasMessageContaining("config must not be null or blank");
+        @DisplayName("throws an exception when")
+        @Nested
+        class ExceptionTests {
+
+            @DisplayName("the config string is null")
+            @Test
+            void testNullConfig() {
+                assertThatThrownBy(() -> ZkUtils.getConnectString(null)).isInstanceOf(IllegalArgumentException.class)
+                                .hasMessageContaining("config must not be null or blank");
+            }
+
+            @DisplayName("the config string is blank")
+            @Test
+            void testBlankConfig() {
+                assertThatThrownBy(() -> ZkUtils.getConnectString("  ")).isInstanceOf(IllegalArgumentException.class)
+                                .hasMessageContaining("config must not be null or blank");
+            }
+
+            @DisplayName("the config string points to an invalid Zookeeper config file ")
+            @Test
+            void testInvalidConfigFileContents() throws IOException {
+                Properties properties = new Properties();
+                properties.put("tickTime", "2000");
+
+                String path = createZookeeperCfgFile(properties);
+
+                assertThatThrownBy(() -> ZkUtils.getConnectString(path)).isInstanceOf(IllegalArgumentException.class)
+                                .hasMessageContaining("Unable to parse quorum peer config");
+            }
         }
 
-        /**
-         * Verify a blank config results in an exception.
-         */
-        @Test
-        void testBlankConfig() {
-            assertThatThrownBy(() -> ZkUtils.getConnectString("  ")).isInstanceOf(IllegalArgumentException.class)
-                            .hasMessageContaining("config must not be null or blank");
+        @DisplayName("returns the original value when given")
+        @Nested
+        class OriginalValueTest {
+
+            @DisplayName("a plain connect string")
+            @Test
+            void testPlainConnectStringIsReturnedAsIs() {
+                assertEquals("localhost:2181", ZkUtils.getConnectString("localhost:2181"));
+            }
+
+            @DisplayName("a non-existent filepath")
+            @Test
+            void testNonExistentFilePath() {
+                String config = tempDir.resolve("non-existent.cfg").toString();
+                assertEquals(config, ZkUtils.getConnectString(config));
+            }
+
+            @DisplayName("a directory path")
+            @Test
+            void testDirectoryPath() {
+                String config = tempDir.toString();
+                assertEquals(config, ZkUtils.getConnectString(config));
+            }
+
+            @DisplayName("invalid URI syntax")
+            @Test
+            void testInvalidURISyntax() {
+                String config = "not a valid : uri string";
+                assertEquals(config, ZkUtils.getConnectString(config));
+            }
         }
 
-        /**
-         * Verify that given a non-filepath argument, the original argument is returned.
-         */
-        @Test
-        void testPlainConnectStringIsReturnedAsIs() {
-            assertEquals("localhost:2181", ZkUtils.getConnectString("localhost:2181"));
-        }
+        @DisplayName("given a config filepath")
+        @Nested
+        class ConfigFileTests {
 
-        /**
-         * Verify that given a filepath that does not point to an existing file, the original argument is returned.
-         */
-        @Test
-        void testNonExistentFilePath() {
-            String config = tempDir.resolve("non-existent.cfg").toString();
-            assertEquals(config, ZkUtils.getConnectString(config));
-        }
+            @DisplayName("will accept the URI scheme file://")
+            @Test
+            void testFileSchemePointingToConfigFile() throws IOException {
+                Properties properties = new Properties();
+                properties.put("tickTime", "2000");
+                properties.put("dataDir", "/var/zookeeper");
+                properties.put("initLimit", "2");
+                properties.put("syncLimit", "5");
+                properties.put("clientPort", "2181");
 
-        /**
-         * Verify that given a directory path, the original argument is returned.
-         */
-        @Test
-        void testDirectoryPath() {
-            String config = tempDir.toString();
-            assertEquals(config, ZkUtils.getConnectString(config));
-        }
+                String path = createZookeeperCfgFile(properties);
+                assertEquals("0.0.0.0:2181", ZkUtils.getConnectString("file://" + path));
+            }
 
-        /**
-         * Verify that given invalid URI syntax, the original argument is returned.
-         */
-        @Test
-        void testInvalidURISyntax() {
-            String config = "not a valid : uri string";
-            assertEquals(config, ZkUtils.getConnectString(config));
-        }
+            @DisplayName("without a client port address will return the default address 0.0.0.0")
+            @Test
+            void testConfigFileWithoutClientPortAddressReturnsDefaultClientPortAddress() throws IOException {
+                Properties properties = new Properties();
+                properties.put("tickTime", "2000");
+                properties.put("dataDir", "/var/zookeeper");
+                properties.put("initLimit", "2");
+                properties.put("syncLimit", "5");
+                properties.put("clientPort", "2181");
 
-        /**
-         * Verify that given invalid zookeeper config file with invalid contents, an exception is thrown.
-         */
-        @Test
-        void testInvalidConfigFileContents() throws IOException {
-            Properties properties = new Properties();
-            properties.put("tickTime", "2000");
+                String path = createZookeeperCfgFile(properties);
+                assertEquals("0.0.0.0:2181", ZkUtils.getConnectString(path));
+            }
 
-            String path = createZookeeperCfgFile(properties);
+            @DisplayName("without servers will return the client port address")
+            @Test
+            void testConfigFileWithoutServersReturnsDefaultClientPortAddress() throws IOException {
+                Properties properties = new Properties();
+                properties.put("tickTime", "2000");
+                properties.put("dataDir", "/var/zookeeper");
+                properties.put("initLimit", "2");
+                properties.put("syncLimit", "5");
+                properties.put("clientPort", "2181");
+                properties.put("clientPortAddress", "192.168.1.50");
 
-            assertThatThrownBy(() -> ZkUtils.getConnectString(path)).isInstanceOf(IllegalArgumentException.class)
-                            .hasMessageContaining("Unable to parse quorum peer config");
-        }
+                String path = createZookeeperCfgFile(properties);
+                InetSocketAddress clientSocketAddress = new InetSocketAddress(InetAddress.getByName("192.168.1.50"), 2181);
+                String expected = clientSocketAddress.getHostName() + ":2181";
 
-        /**
-         * Verify that given a valid zookeeper config path with the URI scheme {@code file://}, the file is parsed.
-         */
-        @Test
-        void testFileSchemePointingToConfigFile() throws IOException {
-            Properties properties = new Properties();
-            properties.put("tickTime", "2000");
-            properties.put("dataDir", "/var/zookeeper");
-            properties.put("initLimit", "2");
-            properties.put("syncLimit", "5");
-            properties.put("clientPort", "2181");
+                assertEquals(expected, ZkUtils.getConnectString(path));
+            }
 
-            String path = createZookeeperCfgFile(properties);
-            assertEquals("0.0.0.0:2181", ZkUtils.getConnectString("file://" + path));
-        }
+            @DisplayName("with servers will return the server port addresses")
+            @SetSystemProperty(key = QuorumPeer.CONFIG_KEY_MULTI_ADDRESS_ENABLED, value = "true")
+            @Test
+            void testConfigFileWithServersReturnsServerClientPortAddresses() throws IOException {
+                // In order to not trigger a QuorumPeer exception, we need to create a myid file with one of the server IDs in it.
+                Path myidPath = tempDir.resolve("myid");
+                Files.write(myidPath, "1".getBytes(StandardCharsets.UTF_8));
 
-        /**
-         * Verify that given a valid zookeeper config without a client port address, the default client port address {@code 0.0.0.0} is returned.
-         */
-        @Test
-        void testConfigFileWithoutClientPortAddressReturnsDefaultClientPortAddress() throws IOException {
-            Properties properties = new Properties();
-            properties.put("tickTime", "2000");
-            properties.put("dataDir", "/var/zookeeper");
-            properties.put("initLimit", "2");
-            properties.put("syncLimit", "5");
-            properties.put("clientPort", "2181");
+                // Make the dataDir property point to the temp dir so that QuorumPeer can find the myid file.
+                Properties properties = new Properties();
+                properties.put("tickTime", "2000");
+                properties.put("dataDir", "/var/zookeeper");
+                properties.put("initLimit", "2");
+                properties.put("syncLimit", "5");
+                properties.put("clientPort", "2181");
+                properties.put("server.1", "zoo1:2888:3888|client1:2888:3888");
+                properties.put("server.2", "zoo2:2888:3888|client2:2888:3888");
+                properties.setProperty("dataDir", tempDir.toString());
 
-            String path = createZookeeperCfgFile(properties);
-            assertEquals("0.0.0.0:2181", ZkUtils.getConnectString(path));
-        }
-
-        /**
-         * Verify that given a valid zookeeper config without servers, the default client port address is returned.
-         */
-        @Test
-        void testConfigFileWithoutServersReturnsDefaultClientPortAddress() throws IOException {
-            Properties properties = new Properties();
-            properties.put("tickTime", "2000");
-            properties.put("dataDir", "/var/zookeeper");
-            properties.put("initLimit", "2");
-            properties.put("syncLimit", "5");
-            properties.put("clientPort", "2181");
-            properties.put("clientPortAddress", "192.168.1.50");
-
-            String path = createZookeeperCfgFile(properties);
-            InetSocketAddress clientSocketAddress = new InetSocketAddress(InetAddress.getByName("192.168.1.50"), 2181);
-            String expected = clientSocketAddress.getHostName() + ":2181";
-
-            assertEquals(expected, ZkUtils.getConnectString(path));
-        }
-
-        /**
-         * Verify given a valid zookeeper config with servers, a comma-delimited list of the server client port addresses are returned.
-         */
-        @SetSystemProperty(key = QuorumPeer.CONFIG_KEY_MULTI_ADDRESS_ENABLED, value = "true")
-        @Test
-        void testConfigFileWithServersReturnsServerClientPortAddresses() throws IOException {
-            // In order to not trigger a QuorumPeer exception, we need to create a myid file with one of the server IDs in it.
-            Path myidPath = tempDir.resolve("myid");
-            Files.write(myidPath, "1".getBytes(StandardCharsets.UTF_8));
-
-            // Make the dataDir property point to the temp dir so that QuorumPeer can find the myid file.
-            Properties properties = new Properties();
-            properties.put("tickTime", "2000");
-            properties.put("dataDir", "/var/zookeeper");
-            properties.put("initLimit", "2");
-            properties.put("syncLimit", "5");
-            properties.put("clientPort", "2181");
-            properties.put("server.1", "zoo1:2888:3888|client1:2888:3888");
-            properties.put("server.2", "zoo2:2888:3888|client2:2888:3888");
-            properties.setProperty("dataDir", tempDir.toString());
-
-            String path = createZookeeperCfgFile(properties);
-            assertEquals("client1:2181,client2:2181", ZkUtils.getConnectString(path));
+                String path = createZookeeperCfgFile(properties);
+                assertEquals("client1:2181,client2:2181", ZkUtils.getConnectString(path));
+            }
         }
 
         private String createZookeeperCfgFile(Properties properties) throws IOException {
@@ -181,65 +194,294 @@ class ZkUtilsTest {
     }
 
     /**
-     * Tests for {@link ZkUtils#normalizePath(String)}.
+     * Tests for {@link ZkUtils#isConnected(CuratorFramework)}.
      */
+    @DisplayName("Method isConnected()")
     @Nested
-    class NormalizePathTests {
+    class IsConnectedTests {
 
-        /**
-         * Verify that an empty string is returned given a null path.
-         */
-        @Test
-        void nullPathReturnsEmptyString() {
-            assertEquals("", ZkUtils.normalizePath(null));
+        private TestingServer server;
+        private CuratorFramework client;
+
+        @BeforeEach
+        void setUp() throws Exception {
+            server = new TestingServer(true);
+            // @formatter:off
+            client = CuratorFrameworkFactory.builder()
+                    .connectString(server.getConnectString())
+                    .sessionTimeoutMs(300000)
+                    .connectionTimeoutMs(60000)
+                    .retryPolicy(new RetryNTimes(10, 1000))
+                    .build();
+            // @formatter:on
         }
 
-        /**
-         * Verify that an empty string is returned given a blank path.
-         */
-        @Test
-        void blankPathReturnsEmptyString() {
-            assertEquals("", ZkUtils.normalizePath("   "));
+        @AfterEach
+        void tearDown() throws IOException {
+            client.close();
+            server.close();
         }
 
-        /**
-         * Verify that an empty string is returned given a path consisting only of slashes.
-         */
+        @DisplayName("returns false given null")
         @Test
-        void slashOnlyPathReturnsEmptyString() {
-            assertEquals("", ZkUtils.normalizePath("///"));
+        void nullClientReturnsFalse() {
+            assertFalse(ZkUtils.isConnected(null));
         }
 
-        /**
-         * Verify that the path is trimmed.
-         */
+        @DisplayName("returns false given a client that has not been started")
         @Test
-        void pathIsTrimmed() {
-            assertEquals("/foo/bar", ZkUtils.normalizePath(" /foo/bar "));
+        void unstartedClientReturnsFalse() {
+            assertFalse(ZkUtils.isConnected(client));
         }
 
-        /**
-         * Verify that a leading slash is added if missing.
-         */
+        @DisplayName("returns true given a client that is connected")
         @Test
-        void leadingSlashIsAdded() {
-            assertEquals("/foo/bar", ZkUtils.normalizePath("foo/bar"));
+        void connectedClientReturnsTrue() throws InterruptedException {
+            startAndAwaitConnection();
+            assertTrue(ZkUtils.isConnected(client));
         }
 
-        /**
-         * Verify that trailing slashes are removed.
-         */
+        @DisplayName("returns false given a client that has lost its connection")
         @Test
-        void trailingSlashIsRemoved() {
-            assertEquals("/foo/bar", ZkUtils.normalizePath("foo/bar/"));
+        void disconnectedClientReturnsFalse() throws Exception {
+            startAndAwaitConnection();
+
+            server.stop();
+            Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> !ZkUtils.isConnected(client));
         }
 
-        /**
-         * Verify that consecutive slashes are collapsed.
-         */
+        @DisplayName("returns true given a client that has reconnected")
         @Test
-        void consecutiveSlashesAreCollapsed() {
-            assertEquals("/foo/bar", ZkUtils.normalizePath("///foo////bar///"));
+        void reconnectedClientReturnsTrue() throws Exception {
+            startAndAwaitConnection();
+
+            server.stop();
+            Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> !ZkUtils.isConnected(client));
+
+            server.restart();
+            Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> ZkUtils.isConnected(client));
+        }
+
+        @DisplayName("returns false given a client that has been closed")
+        @Test
+        void closedClientReturnsFalse() throws InterruptedException {
+            startAndAwaitConnection();
+
+            client.close();
+            assertFalse(ZkUtils.isConnected(client));
+        }
+
+        @DisplayName("returns true given a client that is connected in read-only mode")
+        @SetSystemProperty(key = "readonlymode.enabled", value = "true")
+        @Test
+        void readOnlyClientReturnsTrue() throws Exception {
+            // Use a two-server cluster so that stopping one server leaves the other without a quorum, causing it to serve read-only connections.
+            try (TestingCluster cluster = new TestingCluster(2)) {
+                cluster.start();
+                // @formatter:off
+                try (CuratorFramework readOnlyClient = CuratorFrameworkFactory.builder()
+                                .connectString(cluster.getConnectString())
+                                .canBeReadOnly(true)
+                                .sessionTimeoutMs(300000)
+                                .connectionTimeoutMs(60000)
+                                .retryPolicy(new RetryNTimes(10, 1000))
+                                .build()) {
+                    // @formatter:on
+                    CountDownLatch readOnlyLatch = new CountDownLatch(1);
+                    readOnlyClient.getConnectionStateListenable().addListener((c, newState) -> {
+                        if (newState == ConnectionState.READ_ONLY) {
+                            readOnlyLatch.countDown();
+                        }
+                    });
+                    readOnlyClient.start();
+                    assertTrue(readOnlyClient.blockUntilConnected(30, TimeUnit.SECONDS));
+
+                    cluster.killServer(cluster.getInstances().iterator().next());
+
+                    assertTrue(readOnlyLatch.await(60, TimeUnit.SECONDS));
+                    assertTrue(ZkUtils.isConnected(readOnlyClient));
+                }
+            }
+        }
+
+        private void startAndAwaitConnection() throws InterruptedException {
+            client.start();
+            assertTrue(client.blockUntilConnected(30, TimeUnit.SECONDS));
+        }
+    }
+
+    /**
+     * Tests for {@link ZkUtils#checkConnected(CuratorFramework)}.
+     */
+    @DisplayName("Method checkConnected()")
+    @Nested
+    class CheckConnectedTests {
+
+        private TestingServer server;
+        private CuratorFramework client;
+
+        @BeforeEach
+        void setUp() throws Exception {
+            server = new TestingServer(true);
+            // @formatter:off
+            client = CuratorFrameworkFactory.builder()
+                    .connectString(server.getConnectString())
+                    .sessionTimeoutMs(300000)
+                    .connectionTimeoutMs(60000)
+                    .retryPolicy(new RetryNTimes(10, 1000))
+                    .build();
+            // @formatter:on
+        }
+
+        @AfterEach
+        void tearDown() throws IOException {
+            client.close();
+            server.close();
+        }
+
+        @DisplayName("throws a NullPointerException given null")
+        @Test
+        void nullClientThrows() {
+            assertThatThrownBy(() -> ZkUtils.checkConnected(null)).isInstanceOf(NullPointerException.class).hasMessage("client must not be null");
+        }
+
+        @DisplayName("throws an IllegalStateException given a client that has not been started")
+        @Test
+        void unstartedClientThrows() {
+            assertThatThrownBy(() -> ZkUtils.checkConnected(client)).isInstanceOf(IllegalStateException.class)
+                            .hasMessage("client must be connected to Zookeeper");
+        }
+
+        @DisplayName("does not throw given a client that is connected")
+        @Test
+        void connectedClientDoesNotThrow() throws InterruptedException {
+            client.start();
+            assertTrue(client.blockUntilConnected(30, TimeUnit.SECONDS));
+
+            assertThatCode(() -> ZkUtils.checkConnected(client)).doesNotThrowAnyException();
+        }
+
+        @DisplayName("throws an IllegalStateException given a client that has lost its connection")
+        @Test
+        void disconnectedClientThrows() throws Exception {
+            client.start();
+            assertTrue(client.blockUntilConnected(30, TimeUnit.SECONDS));
+
+            server.stop();
+            Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> !ZkUtils.isConnected(client));
+
+            assertThatThrownBy(() -> ZkUtils.checkConnected(client)).isInstanceOf(IllegalStateException.class)
+                            .hasMessage("client must be connected to Zookeeper");
+        }
+    }
+
+    /**
+     * Tests for {@link ZkUtils#start(CuratorFramework, int, TimeUnit)}.
+     */
+    @DisplayName("Method start()")
+    @Nested
+    class StartTests {
+
+        private TestingServer server;
+        private CuratorFramework client;
+
+        @BeforeEach
+        void setUp() throws Exception {
+            server = new TestingServer(true);
+            client = createClient(server.getConnectString());
+        }
+
+        @AfterEach
+        void tearDown() throws IOException {
+            client.close();
+            server.close();
+        }
+
+        @DisplayName("throws an exception when")
+        @Nested
+        class ExceptionTests {
+
+            @DisplayName("the client is null")
+            @Test
+            void testNullClient() {
+                assertThatThrownBy(() -> ZkUtils.start(null, 30, TimeUnit.SECONDS)).isInstanceOf(NullPointerException.class)
+                                .hasMessageContaining("client must not be null");
+            }
+
+            @DisplayName("the max wait time is zero")
+            @Test
+            void testZeroMaxWaitTime() {
+                assertThatThrownBy(() -> ZkUtils.start(client, 0, TimeUnit.SECONDS)).isInstanceOf(IllegalArgumentException.class)
+                                .hasMessageContaining("maxWaitTime must be greater than 0");
+            }
+
+            @DisplayName("the max wait time is negative")
+            @Test
+            void testNegativeMaxWaitTime() {
+                assertThatThrownBy(() -> ZkUtils.start(client, -1, TimeUnit.SECONDS)).isInstanceOf(IllegalArgumentException.class)
+                                .hasMessageContaining("maxWaitTime must be greater than 0");
+            }
+
+            @DisplayName("the time unit is null")
+            @Test
+            void testNullTimeUnit() {
+                assertThatThrownBy(() -> ZkUtils.start(client, 30, null)).isInstanceOf(NullPointerException.class)
+                                .hasMessageContaining("timeUnit must not be null");
+            }
+
+            @DisplayName("the client does not connect within the timeout")
+            @Timeout(30)
+            @Test
+            void testConnectionTimeout() {
+                // Point the client at a port that no server is listening on.
+                try (CuratorFramework unreachableClient = createClient("localhost:" + InstanceSpec.getRandomPort())) {
+                    assertThatThrownBy(() -> ZkUtils.start(unreachableClient, 1, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class)
+                                    .hasMessageContaining("Failed to connect to Zookeeper within timeout of 1 SECONDS");
+                }
+            }
+
+            @DisplayName("the thread is interrupted while waiting for a connection")
+            @Timeout(30)
+            @Test
+            void testInterrupted() {
+                try (CuratorFramework unreachableClient = createClient("localhost:" + InstanceSpec.getRandomPort())) {
+                    Thread.currentThread().interrupt();
+                    try {
+                        assertThatThrownBy(() -> ZkUtils.start(unreachableClient, 30, TimeUnit.SECONDS)).isInstanceOf(InterruptedException.class);
+                    } finally {
+                        // Clear the interrupted flag so that it does not affect other tests.
+                        // noinspection ResultOfMethodCallIgnored
+                        Thread.interrupted();
+                    }
+                }
+            }
+        }
+
+        @DisplayName("does not start the client when the arguments are invalid")
+        @Test
+        void testClientNotStartedGivenInvalidArguments() {
+            assertThatThrownBy(() -> ZkUtils.start(client, 0, TimeUnit.SECONDS)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ZkUtils.start(client, 30, null)).isInstanceOf(NullPointerException.class);
+            assertEquals(CuratorFrameworkState.LATENT, client.getState());
+        }
+
+        @DisplayName("starts the client and waits for it to connect")
+        @Test
+        void testClientIsStartedAndConnected() throws Exception {
+            ZkUtils.start(client, 30, TimeUnit.SECONDS);
+            assertEquals(CuratorFrameworkState.STARTED, client.getState());
+            assertTrue(ZkUtils.isConnected(client));
+        }
+
+        private CuratorFramework createClient(String connectString) {
+            // @formatter:off
+            return CuratorFrameworkFactory.builder()
+                    .connectString(connectString)
+                    .sessionTimeoutMs(300000)
+                    .connectionTimeoutMs(60000)
+                    .retryPolicy(new RetryNTimes(10, 1000))
+                    .build();
+            // @formatter:on
         }
     }
 }

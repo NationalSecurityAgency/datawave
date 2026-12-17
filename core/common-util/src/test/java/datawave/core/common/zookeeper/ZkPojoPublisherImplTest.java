@@ -355,7 +355,7 @@ public class ZkPojoPublisherImplTest {
                 publisher.setConfiguration(config);
                 assertThatThrownBy(publisher::setup).hasMessage("Failed to set up publisher").getCause().isInstanceOf(RuntimeException.class)
                                 .hasMessage("Failed to initialize Zookeeper client").getCause().isInstanceOf(TimeoutException.class)
-                                .hasMessage("Failed to connect to zookeeper within timeout of 1 SECONDS");
+                                .hasMessage("Failed to connect to Zookeeper within timeout of 1 SECONDS");
             }
 
             @DisplayName("the Zookeeper caches do not initialize within the timeout")

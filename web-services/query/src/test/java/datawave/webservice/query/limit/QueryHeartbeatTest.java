@@ -5,19 +5,21 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.framework.recipes.nodes.PersistentNode;
+import org.apache.curator.framework.state.ConnectionState;
 import org.apache.curator.retry.RetryOneTime;
 import org.apache.curator.test.TestingServer;
 import org.apache.zookeeper.CreateMode;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,16 +27,22 @@ import org.junit.jupiter.api.Test;
 class QueryHeartbeatTest {
 
     private TestingServer server;
+    private CuratorFramework client;
 
     @BeforeEach
     void setUp() throws Exception {
         server = new TestingServer();
+        client = CuratorFrameworkFactory.newClient(server.getConnectString(), new RetryOneTime(10));
+        client.start();
     }
 
     @AfterEach
     void tearDown() throws IOException {
         if (server != null) {
             server.close();
+        }
+        if (this.client != null) {
+            this.client.close();
         }
     }
 
@@ -163,12 +171,55 @@ class QueryHeartbeatTest {
     }
 
     /**
+     * Verify that when {@link QueryHeartbeat#stopWithoutNotifyingListener()} is called before the node has been created, the node is still closed, so that it
+     * cannot be created later.
+     */
+    @Test
+    void testStopWithoutNotifyingListenerClosesNodeNotYetCreated() throws Exception {
+        PersistentNode node = mock(PersistentNode.class);
+        when(node.getActualPath()).thenReturn(null);
+        QueryHeartbeat heartbeat = new QueryHeartbeat("queryId", node);
+
+        heartbeat.stopWithoutNotifyingListener();
+
+        verify(node).close();
+        assertThat(heartbeat.isStopped()).isTrue();
+    }
+
+    /**
+     * Verify that a heartbeat stopped while its node could not be created, because Zookeeper was unavailable, does not create the node once the client
+     * reconnects.
+     */
+    @Test
+    void testStoppedHeartbeatDoesNotCreateNodeAfterReconnect() throws Exception {
+        client.blockUntilConnected(5, TimeUnit.SECONDS);
+        AtomicReference<ConnectionState> lastState = new AtomicReference<>();
+        client.getConnectionStateListenable().addListener((c, newState) -> lastState.set(newState));
+
+        // Start the node while Zookeeper is unavailable, so that its initial create cannot complete.
+        server.stop();
+        Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> lastState.get() == ConnectionState.SUSPENDED);
+        PersistentNode node = new PersistentNode(client, CreateMode.EPHEMERAL, false, "/path", new byte[0], false);
+        node.start();
+        QueryHeartbeat heartbeat = new QueryHeartbeat("queryId", node);
+        assertThat(node.getActualPath()).isNull();
+
+        heartbeat.stopWithoutNotifyingListener();
+
+        // Once reconnected, the node is never created.
+        server.restart();
+        Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> lastState.get() == ConnectionState.RECONNECTED);
+        Awaitility.await().during(1, TimeUnit.SECONDS).atMost(3, TimeUnit.SECONDS).until(() -> client.checkExists().forPath("/path") == null);
+    }
+
+    /**
      * Verify that {@link QueryHeartbeat#isStopped()} returns false for a non-stopped heartbeat, and true for a stopped heartbeat.
      */
     @Test
     void testIsStopped() throws InterruptedException, IOException {
         QueryHeartbeat heartbeat = createHeartbeat();
-        assertThat(heartbeat.isStopped()).isFalse();
+
+        Awaitility.await("Awaiting node creation").atMost(5, TimeUnit.SECONDS).until(() -> !heartbeat.isStopped());
 
         heartbeat.stop();
 
@@ -176,36 +227,17 @@ class QueryHeartbeatTest {
     }
 
     private QueryHeartbeat createHeartbeat() throws InterruptedException {
-        CuratorFramework client = getClient();
-
-        List<PersistentNode> nodes = new ArrayList<>();
-        nodes.add(createNode(client, "/path1"));
-        nodes.add(createNode(client, "/path2"));
-        nodes.add(createNode(client, "/path3"));
-
-        return new QueryHeartbeat("queryId", nodes);
-    }
-
-    private CuratorFramework getClient() {
-        CuratorFramework client = CuratorFrameworkFactory.newClient(server.getConnectString(), new RetryOneTime(1));
-        client.start();
-        return client;
-    }
-
-    private PersistentNode createNode(CuratorFramework client, String path) throws InterruptedException {
-        PersistentNode node = new PersistentNode(client, CreateMode.EPHEMERAL, false, path, new byte[0], false);
+        PersistentNode node = new PersistentNode(client, CreateMode.EPHEMERAL, false, "/path", new byte[0], false);
         node.start();
         node.waitForInitialCreate(1, TimeUnit.SECONDS);
-        return node;
+        return new QueryHeartbeat("queryId", node);
     }
 
     private void assertNodesStarted(QueryHeartbeat heartbeat) {
-        // Verify that all the nodes are started.
-        heartbeat.getNodes().forEach(node -> assertThat(node.getActualPath()).isNotNull());
+        assertThat(heartbeat.getNode().getActualPath()).isNotNull();
     }
 
     private void assertNodesStopped(QueryHeartbeat heartbeat) {
-        // Verify that all the nodes are started.
-        heartbeat.getNodes().forEach(node -> assertThat(node.getActualPath()).isNull());
+        assertThat(heartbeat.getNode().getActualPath()).isNull();
     }
 }

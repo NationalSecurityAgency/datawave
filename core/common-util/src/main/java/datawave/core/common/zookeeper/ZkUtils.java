@@ -5,8 +5,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
+import org.apache.curator.framework.CuratorFramework;
 import org.apache.zookeeper.server.quorum.QuorumPeer;
 import org.apache.zookeeper.server.quorum.QuorumPeerConfig;
 
@@ -115,31 +118,58 @@ public final class ZkUtils {
     }
 
     /**
-     * Normalizes the given path. Returns an empty string if the path is null or blank. The following changes will be applied:
-     * <ul>
-     * <li>The path will be trimmed.</li>
-     * <li>Consecutive slashes will be collapsed.</li>
-     * <li>A leading slash will be added if one is not present.</li>
-     * <li>Trailing slashes will be removed.</li>
-     * </ul>
+     * Returns whether the given client is connected to Zookeeper.
      *
-     * @param path
-     *            the path to normalize
-     * @return the normalized path
+     * @param client
+     *            the client
+     * @return true if the client is connected to Zookeeper or false otherwise
      */
-    public static String normalizePath(String path) {
-        if (path == null || path.isEmpty()) {
-            return "";
+    public static boolean isConnected(CuratorFramework client) {
+        return client != null && client.getZookeeperClient().isConnected();
+    }
+
+    /**
+     * Checks that the given client is non-null and is connected to Zookeeper.
+     *
+     * @param client
+     *            the Zookeeper client
+     * @throws NullPointerException
+     *             if the client is null
+     * @throws IllegalStateException
+     *             if the client is not connected to Zookeeper
+     */
+    public static void checkConnected(CuratorFramework client) {
+        Preconditions.checkNotNull(client, "client must not be null");
+        Preconditions.checkState(isConnected(client), "client must be connected to Zookeeper");
+    }
+
+    /**
+     * Starts the given client and waits for it to be connected, throwing an exception if the client does not connect within the timeout
+     *
+     * @param client
+     *            the client to start
+     * @param maxWaitTime
+     *            the max wait time
+     * @param timeUnit
+     *            the max wait time unit
+     * @throws InterruptedException
+     *             if the thread is interrupted
+     * @throws TimeoutException
+     *             if the client fails to connect within the timeout
+     * @throws NullPointerException
+     *             if the client or timeUnit is null
+     * @throws IllegalArgumentException
+     *             if maxWaitTime is not greater than 0
+     */
+    public static void start(CuratorFramework client, int maxWaitTime, TimeUnit timeUnit) throws InterruptedException, TimeoutException {
+        Preconditions.checkNotNull(client, "client must not be null");
+        Preconditions.checkArgument(maxWaitTime > 0, "maxWaitTime must be greater than 0");
+        Preconditions.checkNotNull(timeUnit, "timeUnit must not be null");
+        client.start();
+        boolean connected = client.blockUntilConnected(maxWaitTime, timeUnit);
+        if (!connected) {
+            throw new TimeoutException("Failed to connect to Zookeeper within timeout of " + maxWaitTime + " " + timeUnit);
         }
-        path = path.trim();
-        path = CONSECUTIVE_SLASH_REGEX.matcher(path).replaceAll("/");
-        if (!path.startsWith("/")) {
-            path = "/" + path;
-        }
-        if (path.endsWith("/")) {
-            path = path.substring(0, path.length() - 1);
-        }
-        return path;
     }
 
     /**

@@ -2,10 +2,13 @@ package datawave.webservice.query.limit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -15,8 +18,9 @@ import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.apache.curator.CuratorZookeeperClient;
+import org.apache.curator.framework.CuratorFramework;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -24,11 +28,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * General-purpose tests for {@link QueryLimiterImpl} that only require mocked interactions.
@@ -42,9 +45,16 @@ class QueryLimiterImplMockTest {
     @Mock
     private QueryLimiterImplConfiguration limiterConfig;
 
+    @Mock
+    private CuratorFramework zkClient;
+
+    @Mock
+    private CuratorZookeeperClient zookeeperClient;
+
     @BeforeEach
     void setUp() {
-        // There is no Zookeeper client to report connection state changes, so mark the limiter as connected by default.
+        // Mark the limiter as connected to Zookeeper by default. Stubs are lenient since not every test reaches the connection check.
+        lenient().when(zkClient.getZookeeperClient()).thenReturn(zookeeperClient);
         setZkConnected(true);
     }
 
@@ -59,6 +69,12 @@ class QueryLimiterImplMockTest {
 
     @Mock
     private QueryHeartbeatCache heartbeatCache;
+
+    @Mock
+    private QueryCountsCache queryCountsCache;
+
+    @Mock
+    private QueryLogicCache queryLogicCache;
 
     /**
      * Tests for {@link QueryLimiterImpl#checkLimits(String, String, String)}.
@@ -116,12 +132,12 @@ class QueryLimiterImplMockTest {
         @Nested
         class BasicFunctionality {
 
-            @DisplayName("does not enforce limits when not connected to Zookeeper")
+            @DisplayName("does not enforce limits when query counts cache is unhealthy")
             @Test
             void limitsNotEnforcedWhenNotConnected() throws Exception {
                 setLimiterState(QueryLimiterImpl.State.READY);
                 when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
-                setZkConnected(false);
+                when(queryCountsCache.isHealthy()).thenReturn(false);
 
                 QueryLimiterResponse response = limiter.checkLimits("userA", "SYSTEM-01", "EventQueryLogic");
 
@@ -216,7 +232,7 @@ class QueryLimiterImplMockTest {
                 setLimiterState(QueryLimiterImpl.State.READY);
                 when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
                 QueryHeartbeat heartbeat = mock(QueryHeartbeat.class);
-                when(activeQueryTracker.trackQuery(eq("1234"), eq("usera"), eq("SYSTEM-01"), eq("EventQueryLogic"), anyBoolean())).thenReturn(heartbeat);
+                when(activeQueryTracker.trackQuery(eq("1234"), eq("usera"), eq("SYSTEM-01"), eq("EventQueryLogic"))).thenReturn(heartbeat);
                 RuntimeException putException = new RuntimeException("put failed");
                 doThrow(putException).when(heartbeatCache).put(heartbeat);
 
@@ -232,6 +248,12 @@ class QueryLimiterImplMockTest {
 
                 verify(heartbeatCache).stopAndRemove("1234");
                 verify(heartbeat).stopWithoutNotifyingListener();
+
+                // The query was counted locally before the heartbeat was stored, and stops counting once storing it fails.
+                InOrder inOrder = inOrder(queryCountsCache, heartbeatCache);
+                inOrder.verify(queryCountsCache).applyLocalCreate("1234", "usera", "SYSTEM-01", "EventQueryLogic");
+                inOrder.verify(heartbeatCache).put(heartbeat);
+                inOrder.verify(queryCountsCache).applyLocalDelete("1234");
             }
 
             @DisplayName("the heartbeat cannot be added to the heartbeat cache, with any error while stopping the heartbeat suppressed")
@@ -240,7 +262,7 @@ class QueryLimiterImplMockTest {
                 setLimiterState(QueryLimiterImpl.State.READY);
                 when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
                 QueryHeartbeat heartbeat = mock(QueryHeartbeat.class);
-                when(activeQueryTracker.trackQuery(eq("1234"), eq("usera"), eq("SYSTEM-01"), eq("EventQueryLogic"), anyBoolean())).thenReturn(heartbeat);
+                when(activeQueryTracker.trackQuery(eq("1234"), eq("usera"), eq("SYSTEM-01"), eq("EventQueryLogic"))).thenReturn(heartbeat);
                 RuntimeException putException = new RuntimeException("put failed");
                 RuntimeException cleanupException = new RuntimeException("cleanup failed");
                 doThrow(putException).when(heartbeatCache).put(heartbeat);
@@ -255,6 +277,8 @@ class QueryLimiterImplMockTest {
                                 .hasCause(putException);
                 // @formatter:on
                 assertThat(putException.getSuppressed()).containsExactly(cleanupException);
+                // The query stops counting locally even though cleanup failed.
+                verify(queryCountsCache).applyLocalDelete("1234");
             }
         }
 
@@ -282,7 +306,7 @@ class QueryLimiterImplMockTest {
                 when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
 
                 limiter.markActive(" queryId ", " CN=UserA ", " Artemis-01 ", " TLDQueryLogic ");
-                verify(activeQueryTracker).trackQuery(eq("queryId"), eq("cn=usera"), eq("Artemis-01"), eq("TLDQueryLogic"), anyBoolean());
+                verify(activeQueryTracker).trackQuery(eq("queryId"), eq("cn=usera"), eq("Artemis-01"), eq("TLDQueryLogic"));
             }
 
             @DisplayName("uses EMPTY_SYSTEM_FROM if the system is null")
@@ -293,7 +317,7 @@ class QueryLimiterImplMockTest {
 
                 limiter.markActive("queryId", " CN=UserA ", null, " TLDQueryLogic ");
 
-                verify(activeQueryTracker).trackQuery(eq("queryId"), eq("cn=usera"), eq("EMPTY_SYSTEM_FROM"), eq("TLDQueryLogic"), anyBoolean());
+                verify(activeQueryTracker).trackQuery(eq("queryId"), eq("cn=usera"), eq("EMPTY_SYSTEM_FROM"), eq("TLDQueryLogic"));
             }
 
             @DisplayName("uses EMPTY_SYSTEM_FROM if the system is blank")
@@ -304,20 +328,7 @@ class QueryLimiterImplMockTest {
 
                 limiter.markActive("queryId", " CN=UserA ", "  ", " TLDQueryLogic ");
 
-                verify(activeQueryTracker).trackQuery(eq("queryId"), eq("cn=usera"), eq("EMPTY_SYSTEM_FROM"), eq("TLDQueryLogic"), anyBoolean());
-            }
-
-            @DisplayName("tells the tracker whether the system counts against user limits when")
-            @ParameterizedTest(name = "{0}")
-            @ValueSource(booleans = {true, false})
-            void passesWhetherSystemCountsAgainstUserLimit(boolean systemCountsAgainstUserLimit) throws Exception {
-                setLimiterState(QueryLimiterImpl.State.READY);
-                when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
-                when(limitProvider.systemCountsAgainstUserLimit("SYSTEM-01")).thenReturn(systemCountsAgainstUserLimit);
-
-                limiter.markActive("1234", "cn=userA", "SYSTEM-01", "EventQueryLogic");
-
-                verify(activeQueryTracker).trackQuery("1234", "cn=usera", "SYSTEM-01", "EventQueryLogic", systemCountsAgainstUserLimit);
+                verify(activeQueryTracker).trackQuery(eq("queryId"), eq("cn=usera"), eq("EMPTY_SYSTEM_FROM"), eq("TLDQueryLogic"));
             }
 
             @DisplayName("does not track the query when the query limiter mode is")
@@ -341,7 +352,10 @@ class QueryLimiterImplMockTest {
 
                 limiter.markActive("1234", "cn=userA", "SYSTEM-01", "EventQueryLogic");
 
-                verify(activeQueryTracker).trackQuery(eq("1234"), eq("cn=usera"), eq("SYSTEM-01"), eq("EventQueryLogic"), anyBoolean());
+                verify(activeQueryTracker).trackQuery(eq("1234"), eq("cn=usera"), eq("SYSTEM-01"), eq("EventQueryLogic"));
+                // The query is reflected in the local caches immediately.
+                verify(queryLogicCache).applyLocalCreate("EventQueryLogic");
+                verify(queryCountsCache).applyLocalCreate("1234", "cn=usera", "SYSTEM-01", "EventQueryLogic");
             }
         }
     }
@@ -491,6 +505,19 @@ class QueryLimiterImplMockTest {
 
                 verifyNoInteractions(heartbeatCache);
             }
+
+            @DisplayName("stops counting only queries tracked by this server in the local query counts cache")
+            @Test
+            void appliesLocalDeleteForTrackedQueries() throws InvocationTargetException, NoSuchMethodException, IllegalAccessException {
+                setLimiterState(QueryLimiterImpl.State.READY);
+                when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
+                when(heartbeatCache.stopAndRemove(Set.of("tracked", "untracked"))).thenReturn(Set.of("tracked"));
+
+                limiter.markInactive(Set.of("tracked", "untracked"));
+
+                verify(queryCountsCache).applyLocalDelete("tracked");
+                verify(queryCountsCache, never()).applyLocalDelete("untracked");
+            }
         }
     }
 
@@ -567,11 +594,35 @@ class QueryLimiterImplMockTest {
 
                 verifyNoInteractions(heartbeatCache);
             }
+
+            @DisplayName("stops counting the query in the local query counts cache if it is tracked by this server")
+            @Test
+            void appliesLocalDeleteForTrackedQuery() throws InvocationTargetException, NoSuchMethodException, IllegalAccessException {
+                setLimiterState(QueryLimiterImpl.State.READY);
+                when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
+                when(heartbeatCache.stopAndRemove("1234")).thenReturn(true);
+
+                limiter.markInactive("1234");
+
+                verify(queryCountsCache).applyLocalDelete("1234");
+            }
+
+            @DisplayName("does not change the local query counts cache if the query is not tracked by this server")
+            @Test
+            void skipsLocalDeleteForUntrackedQuery() throws InvocationTargetException, NoSuchMethodException, IllegalAccessException {
+                setLimiterState(QueryLimiterImpl.State.READY);
+                when(limiterConfig.getMode()).thenReturn(QueryLimiterMode.ENFORCE);
+                when(heartbeatCache.stopAndRemove("1234")).thenReturn(false);
+
+                limiter.markInactive("1234");
+
+                verify(queryCountsCache, never()).applyLocalDelete(anyString());
+            }
         }
     }
 
     private void setZkConnected(boolean connected) {
-        ((AtomicBoolean) ReflectionTestUtils.getField(limiter, "zkConnected")).set(connected);
+        lenient().when(zookeeperClient.isConnected()).thenReturn(connected);
     }
 
     private void setLimiterState(QueryLimiterImpl.State state) throws NoSuchMethodException, InvocationTargetException, IllegalAccessException {
