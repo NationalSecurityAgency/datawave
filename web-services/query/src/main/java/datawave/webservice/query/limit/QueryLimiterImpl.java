@@ -81,7 +81,8 @@ import datawave.core.common.zookeeper.ZkPojoPublisherImpl;
  * <li>Creates the Zookeeper client, {@link QueryHeartbeatCache}, and {@link ActiveQueryTracker} only if they do not exist yet. They are kept across later
  * activations so that tracked queries survive configuration changes.</li>
  * <li>Replaces the limit configuration publisher only if its configuration changed. If the namespace is unchanged, the current publisher is shut down before
- * its replacement is set up, since only one publisher per server may use a namespace. Updates published in between are not received.</li>
+ * its replacement is set up, since only one publisher per server may use a namespace. Updates published in between are not received. If the publisher cannot be
+ * set up while queries are tracked, the error is logged and activation continues without a publisher.</li>
  * </ul>
  * If an activation fails, the limiter becomes {@link State#FAILED}. Zookeeper-dependent resources are closed only if no queries are tracked, so that tracked
  * queries keep counting towards limits until a later activation succeeds.
@@ -364,7 +365,8 @@ public class QueryLimiterImpl implements QueryLimiter {
     /**
      * Initialize the limit configuration publisher if one is configured, and listen for updates from it. If the publisher configuration changed, the current
      * publisher is retired first, so that a failure to set up the new publisher leaves no publisher behind. If no publisher is configured, creation of the
-     * publisher is skipped.
+     * publisher is skipped. If setting up the publisher fails while heartbeats are tracked, the error is logged and activation continues without a publisher,
+     * so that the tracked queries remain subject to limits. Otherwise, the error is thrown.
      *
      * @param preparedPublisher
      *            a publisher set up before obtaining the write lock, or the error that occurred while setting it up. May be null, in which case a new publisher
@@ -375,6 +377,11 @@ public class QueryLimiterImpl implements QueryLimiter {
         try {
             limitConfigPublisherManager.update(this.config.getLimitConfigPublisherConfiguration(), preparedPublisher, this::applyPublishedLimits);
         } catch (Exception e) {
+            // Heartbeats can only be added to the cache via methods guarded by the read lock, so the cache's status cannot change while the write lock is held.
+            if (this.heartbeatCache != null && !this.heartbeatCache.isEmpty()) {
+                log.error("Failed to initialize limit configuration publisher, continuing activation without it since heartbeats are currently tracked", e);
+                return;
+            }
             log.error("Failed to initialize limit configuration publisher", e);
             throw new QueryLimitException("Failed to initialize limit configuration publisher", e);
         } finally {

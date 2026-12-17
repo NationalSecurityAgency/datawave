@@ -33,7 +33,7 @@ By default, the query limiter will start the mode `DISABLED`. In this mode:
 
 This can be changed by setting the `mode` property of the configured `QueryLimiterImplConfiguration`. See [QueryLimiterMode](QueryLimiterMode.java) for all options.
 
-### Configuration Refresh
+### Spring/CDI Configuration Refresh
 
 After updating configuration, call `Common/Configuration/refresh` to apply the new mode and limits. The limiter applies them together after the Spring context and refreshable CDI scope have finished refreshing.
 
@@ -43,6 +43,9 @@ Switching to `DISABLED` closes tracking resources and clears this server's track
 
 ZooKeeper connection settings, heartbeat cleanup settings, and node creation timeouts are used when tracking resources are initialized. Changing these settings requires restarting the application or disabling and re-enabling the limiter.
 
+The query limit config publisher is replaced only if its configuration changed. If the namespace is unchanged, the current publisher is shut down before the new one is created. Updates published between will not be received. 
+
+:bangbang: **Note**: A configuration refresh will always use the `QueryLimitConfiguration` in the configured `QueryLimiterConfiguration`. This will override any limits that were previously set via the query limit publisher. Trigger the publisher again after a refresh or restart to apply the published limits.
 
 ### Limit Configuration
 
@@ -73,9 +76,10 @@ When using regex patterns in the configurations above, there is the possibility 
 
 ## Dynamic Configuration Updates
 
-The `QueryLimitConfiguration` for the `QueryLimiter` may be updated dynamically through Zookeeper. When the `QueryLimiterImplConfiguration` has a non-null `limitConfigPublisherConfiguration`, the `QueryLimiter` will create a [ZkPojoPublisherImpl](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/ZkPojoPublisherImpl.java) from it when activated, and subscribe to updates from that publisher. If the publisher cannot be set up, the `QueryLimiter` will enter a `FAILED` state. If no publisher configuration is supplied, no publisher is created, and the limits can only be changed via a Spring CDI refresh. A Spring CDI refresh replaces the publisher only if its configuration changed. If the namespace is unchanged, the current publisher is shut down before the new one is set up, since only one publisher per server can use a namespace at a time. Updates published in between are not received. When the publisher receives a triggering event, it will attempt to load a new `QueryLimitConfiguration` from the configured file. See the [ZkPojoPublisher README](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/README.md) for more details. 
-
-Published limits are not retained across application restarts or Spring CDI refreshes. After either, the `QueryLimiter` will use the `QueryLimitConfiguration` from its Spring configuration until the publisher is triggered again. The publisher only publishes when triggered, and does not publish the configuration already present in Zookeeper when it starts. Trigger the publisher again after a restart or refresh to re-apply the published limits.
+The `QueryLimitConfiguration` for the `QueryLimiter` may be updated dynamically through Zookeeper. When the `QueryLimiterImplConfiguration` has a configuration for the publisher, the `QueryLimiter` will create a [ZkPojoPublisherImpl](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/ZkPojoPublisherImpl.java) from it when activated, and subscribe to updates from that publisher. See the [ZkPojoPublisher README](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/README.md) for more details.
+- If no publisher configuration is supplied, no publisher will be created.
+- If an error occurs while setting up the publisher, and the `QueryLimiter` has no actively tracked queries, the limiter will enter a `FAILED` state. Otherwise, the error will be logged, and activation for the limiter will be continued. The publisher configuration can only be updated via a restart or Spring/CDI refresh.
+- If a valid `LimitProvider` cannot be created from the published `QueryLimitConfiguration`, no update will be applied to the `QueryLimiter`.
 
 ## Implementation
 

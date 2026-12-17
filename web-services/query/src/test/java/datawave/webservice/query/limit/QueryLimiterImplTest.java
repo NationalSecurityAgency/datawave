@@ -918,21 +918,17 @@ class QueryLimiterImplTest {
             limiter.markActive("query", "user", "system", "logic");
             CuratorFramework client = getZookeeperClient(limiter);
 
-            // Refresh with a changed publisher configuration, for which the new publisher cannot be set up.
-            ZkPojoPublisherImpl<QueryLimitConfiguration> failingPublisher = mockPublisher();
-            RuntimeException setupException = new RuntimeException("cannot set up publisher");
-            doThrow(setupException).when(failingPublisher).setup();
-            givenRefreshedBeans(createConfigWithPublisher(QueryLimiterMode.ENFORCE, "failing"), failingPublisher);
+            // Refresh with invalid limits and an unchanged publisher configuration.
+            QueryLimiterImplConfiguration invalidConfig = createConfigWithPublisher(QueryLimiterMode.ENFORCE);
+            invalidConfig.getLimitConfiguration().setDefaultUserQueryLimit(0);
+            givenRefreshedBeans(invalidConfig, mockPublisher());
 
-            assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).hasMessage("Failed to activate limiter").hasRootCause(setupException);
+            assertThatThrownBy(() -> limiter.onRefresh(RefreshLifecycle.COMPLETE)).hasMessage("Failed to activate limiter")
+                            .hasRootCauseMessage("Default user query limit must be greater than 0");
 
-            // The limiter is FAILED, the original listener was closed and its publisher shut down, and the tracked query and its Zookeeper client were
-            // retained.
+            // The limiter is FAILED, the original publisher was kept, and the tracked query and its Zookeeper client were retained.
             assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.FAILED);
-            verify(listener).close();
-            verify(publisher).shutdown();
-            assertThat(getLimitConfigPublisher(limiter)).isNull();
-            assertThat(getLimitConfigUpdateListener(limiter)).isNull();
+            assertThat(getLimitConfigPublisher(limiter)).isSameAs(publisher);
             assertThat(getLimitProvider(limiter)).isNull();
             assertThat(getZookeeperClient(limiter)).isSameAs(client);
             assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STARTED);
@@ -952,6 +948,35 @@ class QueryLimiterImplTest {
             assertThat(getZookeeperClient(limiter)).isSameAs(client);
             assertThat(getLimitConfigPublisher(limiter)).isSameAs(refreshedPublisher);
             assertThat(getLimitConfigUpdateListener(limiter)).isSameAs(refreshedListener);
+            assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
+        }
+
+        @DisplayName("continues activation without a publisher when the publisher cannot be set up while queries are tracked")
+        @Test
+        void publisherSetupFailsWithTrackedQueries() throws Exception {
+            limiter.markActive("query", "user", "system", "logic");
+            CuratorFramework client = getZookeeperClient(limiter);
+
+            // Refresh with a changed publisher configuration, for which the new publisher cannot be set up.
+            QueryLimiterImplConfiguration refreshedConfig = createConfigWithPublisher(QueryLimiterMode.ENFORCE, "failing");
+            refreshedConfig.getLimitConfiguration().setDefaultUserQueryLimit(1);
+            ZkPojoPublisherImpl<QueryLimitConfiguration> failingPublisher = mockPublisher();
+            doThrow(new RuntimeException("cannot set up publisher")).when(failingPublisher).setup();
+            givenRefreshedBeans(refreshedConfig, failingPublisher);
+
+            limiter.onRefresh(RefreshLifecycle.COMPLETE);
+
+            // The limiter is READY without a publisher, the original listener was closed and its publisher shut down, and the tracked query and its
+            // Zookeeper client were retained and counted.
+            assertThat(limiter.getState()).isEqualTo(QueryLimiterImpl.State.READY);
+            verify(listener).close();
+            verify(publisher).shutdown();
+            assertThat(getLimitConfigPublisher(limiter)).isNull();
+            assertThat(getLimitConfigUpdateListener(limiter)).isNull();
+            assertThat(getLimitProvider(limiter)).isNotNull();
+            assertThat(getZookeeperClient(limiter)).isSameAs(client);
+            assertThat(client.getState()).isEqualTo(CuratorFrameworkState.STARTED);
+            assertThat(getHeartbeatCache(limiter).get("query")).isNotNull();
             assertThat(limiter.checkLimits("user", "system", "logic").metLimit()).isTrue();
         }
 
