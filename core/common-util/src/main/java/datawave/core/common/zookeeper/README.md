@@ -58,12 +58,15 @@ A ZkPojoPublisher will attempt to reload and publish a new instance of its confi
 * The node `/<namespace>/path` is created or modified with non-empty data.
 * The node `/<namespace>/trigger` is created, modified, or deleted.
 
-Upon receiving a trigger event, the publisher will attempt to read and deserialize an instance of the configured class from the filepath stored in the data of the node `/<namespace>/path`. The filepath is expected to point to an XML, JSON, or YAML file, and must conform to one of the following URI schemes:
-* A URL: `http://path/to/file` or `https://path/to/file`
-* An HDFS file: `hdfs://path/to/file`
-* A local file: `file://path/to/file` or `/path/to/file`
- 
-Note: in order for HDFS files to be supported, `hdfsConfigUrls` must be set with valid URLs. The host and port in the URIs will be used.
+Upon receiving a trigger event, the publisher will attempt to read and deserialize an instance of the configured class from the filepath stored in the data of the node `/<namespace>/path`. The file can be XML, JSON, or YAML. Use one of the following locations:
+* HTTP(S): `https://config.example.org/query-limits.yaml`
+* HDFS: `hdfs://namenode:8020/config/query-limits.yaml`
+* Local file on each query server: `file:///config/query-limits.yaml` or `/config/query-limits.yaml`
+
+Start YAML files with the document marker `---` on the first line so the publisher can detect the format.
+Set `hdfsConfigUrls` to the Hadoop configuration URLs when using HDFS. The publisher uses the NameNode host and port or the HA nameservice in the HDFS URI.
+
+The publisher reads the source file. It writes the attempt status to ZooKeeper. After replacing a file at the same location, update `/<namespace>/trigger` to reload it.
 
 If an instance of the class is successfully deserialized from the file, it will be published to all non-closed listeners that have been registered to the publisher via `ZkPojoPublisher.createListener(Consumer<T>)`. The status of any triggered attempt will be recorded under the node `/<namespace>/attempts/<serverIpAddress>/latest`, which will always reflect the latest reload attempt. The data of the node will be JSON serialized from an instance of [PublishAttempt](PublishAttempt.java):
 ```js
