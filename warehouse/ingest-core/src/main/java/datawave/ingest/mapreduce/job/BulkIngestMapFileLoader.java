@@ -17,9 +17,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Observer;
+import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -100,6 +103,12 @@ public final class BulkIngestMapFileLoader implements Runnable {
     public static final String INPUT_FILES_MARKER = "job.paths";
     public static final String BULK_IMPORT_MODE_CONFIG = "ingest.bulk.import.mode";
 
+    private static final String COMPARE_V1_DIR = "_compare-v1";
+
+    static Path comparisonDirectory(Path tableDir) {
+        return new Path(new Path(tableDir.getParent(), COMPARE_V1_DIR), tableDir.getName());
+    }
+
     private Path workDir;
     private String jobDirPattern;
     private AccumuloClient accumuloClient;
@@ -125,10 +134,17 @@ public final class BulkIngestMapFileLoader implements Runnable {
         @Deprecated
         V1,
         /**
-         * Accumulo's 2.x bulk api will be used to import rfiles. All rfile-to-tablet mappings are determined from precomputed
-         * {@link org.apache.accumulo.core.data.LoadPlan} files created in {@link MultiRFileOutputFormatter}
+         * Accumulo's 2.x bulk API maps the file row ranges in the precomputed {@link LoadPlan} files to tablets at import time.
          */
-        V2
+        V2,
+        /**
+         * Test only. Imports the same data twice into the destination table and logs the two API timings.
+         */
+        V1_V2_COMPARE;
+
+        public boolean usesLoadPlans() {
+            return this == V2 || this == V1_V2_COMPARE;
+        }
     }
 
     public static void main(String[] args) throws AccumuloSecurityException, IOException, NoSuchMethodException {
@@ -339,6 +355,10 @@ public final class BulkIngestMapFileLoader implements Runnable {
             }
         }
 
+        for (String[] s : properties) {
+            conf.set(s[0], s[1]);
+        }
+
         BULK_IMPORT_MODE = conf.getEnum(BULK_IMPORT_MODE_CONFIG, ImportMode.V1);
 
         log.info("Set sleep time to " + SLEEP_TIME + "ms");
@@ -354,10 +374,6 @@ public final class BulkIngestMapFileLoader implements Runnable {
         log.info("Using " + SHUTDOWN_PORT + " as the shutdown port");
         log.info("Using " + (FIFO ? "FIFO" : "LIFO") + " processing order");
         log.info("Using " + BULK_IMPORT_MODE + " bulk import mode");
-
-        for (String[] s : properties) {
-            conf.set(s[0], s[1]);
-        }
 
         TypeRegistry.getInstance(conf);
         if (TypeRegistry.getTypes().isEmpty()) {
@@ -823,6 +839,12 @@ public final class BulkIngestMapFileLoader implements Runnable {
         Map<String,String> tableIds = accumuloClient.tableOperations().tableIdMap();
         FileStatus[] tableDirs = fs.globStatus(new Path(mapFilesDir, "*"));
 
+        // Never let a normal loader consume half of a comparison job.
+        boolean hasComparison = Arrays.stream(tableDirs).anyMatch(dir -> COMPARE_V1_DIR.equals(dir.getPath().getName()));
+        if (hasComparison && importMode != ImportMode.V1_V2_COMPARE) {
+            throw new IOException("Comparison output requires V1_V2_COMPARE for " + mapFilesDir);
+        }
+
         // sort the table dirs in priority order based on the configuration
         Arrays.sort(tableDirs, (o1, o2) -> {
             Integer p1 = tablePriorities.get(o1.getPath().getName());
@@ -962,40 +984,25 @@ public final class BulkIngestMapFileLoader implements Runnable {
 
         public void run() {
             try {
-                // Ensure all of the files put just under tableDir....
-                collapseDirectory();
-
-                // import the directory
+                FileSystem fs = getFileSystem(destHdfs);
+                collapseDirectory(fs, tableDir);
                 log.info("Bringing Map Files online for " + tableName);
-
-                // @formatter:off
                 switch (importMode) {
                     case V1:
-                        // create the failures directory
-                        String failuresDir = mapFilesDir + "/failures/" + tableName;
-                        Path failuresPath = new Path(failuresDir);
-                        FileSystem fileSystem = FileSystem.get(srcHdfs, new Configuration());
-                        if (fileSystem.exists(failuresPath)) {
-                            log.fatal("Cannot bring map files online because a failures directory already exists: " + failuresDir);
-                            throw new IOException("Cannot bring map files online because a failures directory already exists: " + failuresDir);
-                        }
-                        fileSystem.mkdirs(failuresPath);
-                        accumuloClient.tableOperations()
-                           .importDirectory(tableName, tableDir.toString(), failuresDir, false);
+                        importV1(tableDir, createFailuresDir(fs));
+                        validateComplete(fs, tableDir);
                         break;
                     case V2:
-                        accumuloClient.tableOperations().importDirectory(tableDir.toString())
-                           .to(tableName)
-                           .plan(getLoadPlan())
-                           .ignoreEmptyDir(true)
-                           .tableTime(false).load();
+                        importV2(getLoadPlan(fs));
+                        validateComplete(fs, tableDir);
+                        break;
+                    case V1_V2_COMPARE:
+                        compareImports(fs);
                         break;
                     default:
                         throw new RuntimeException("Unsupported import mode " + importMode);
                 }
-                // @formatter:on
                 log.info("Completed bringing map files online for " + tableName);
-                validateComplete();
             } catch (Exception e) {
                 log.error("Error importing files into table " + tableName + " from directory " + mapFilesDir, e);
                 this.exception = e;
@@ -1007,8 +1014,76 @@ public final class BulkIngestMapFileLoader implements Runnable {
             }
         }
 
-        private LoadPlan getLoadPlan() throws IOException {
-            FileSystem fs = FileSystem.get(srcHdfs, new Configuration());
+        private Path createFailuresDir(FileSystem fs) throws IOException {
+            Path failures = new Path(mapFilesDir, "failures/" + tableName);
+            if (fs.exists(failures)) {
+                throw new IOException("Cannot bring map files online because a failures directory already exists: " + failures);
+            }
+            if (!fs.mkdirs(failures)) {
+                throw new IOException("Unable to create failures directory " + failures);
+            }
+            return failures;
+        }
+
+        private void importV1(Path source, Path failures) throws TableNotFoundException, IOException, AccumuloException, AccumuloSecurityException {
+            accumuloClient.tableOperations().importDirectory(tableName, source.toString(), failures.toString(), false);
+        }
+
+        private void importV2(LoadPlan plan) throws TableNotFoundException, IOException, AccumuloException, AccumuloSecurityException {
+            accumuloClient.tableOperations().importDirectory(tableDir.toString()).to(tableName).plan(plan).ignoreEmptyDir(true).tableTime(false).load();
+        }
+
+        private void compareImports(FileSystem fs) throws TableNotFoundException, IOException, AccumuloException, AccumuloSecurityException {
+            FileStatus[] files = fs.globStatus(new Path(tableDir, "*.rf"));
+            long start = System.nanoTime();
+            LoadPlan plan = getLoadPlan(fs);
+            long planNanos = System.nanoTime() - start;
+
+            // Verify both inputs and the plan before either import can move files into Accumulo.
+            Path copies = comparisonDirectory(tableDir);
+            Map<String,Long> v1Files = new HashMap<>();
+            for (FileStatus file : fs.globStatus(new Path(copies, "*.rf"))) {
+                v1Files.put(file.getPath().getName(), file.getLen());
+            }
+            Set<String> planned = new HashSet<>();
+            plan.getDestinations().forEach(destination -> planned.add(destination.getFileName()));
+            long bytes = 0;
+            for (FileStatus file : files) {
+                String name = file.getPath().getName();
+                if (!file.isFile() || !planned.remove(name) || !Long.valueOf(file.getLen()).equals(v1Files.remove(name))) {
+                    throw new IOException("Missing or mismatched V1_V2_COMPARE input or plan for " + file.getPath());
+                }
+                bytes += file.getLen();
+            }
+            if (!planned.isEmpty() || !v1Files.isEmpty()) {
+                throw new IOException("V1_V2_COMPARE inputs or plan reference missing RFiles in " + tableDir);
+            }
+            if (files.length == 0) {
+                log.info("Skipping V1_V2_COMPARE for empty directory " + tableDir);
+                return;
+            }
+
+            log.warn("V1_V2_COMPARE will import " + tableDir + " twice into " + tableName + ". Duplicate data may affect aggregates.");
+            Path failures = createFailuresDir(fs);
+            start = System.nanoTime();
+            importV1(copies, failures);
+            long v1Nanos = System.nanoTime() - start;
+            validateComplete(fs, copies);
+            if (fs.listStatus(failures).length != 0) {
+                throw new IOException("V1 comparison import reported failures in " + failures + ". Skipping V2.");
+            }
+            log.info("V1_V2_COMPARE completed V1 for " + tableDir + ". Starting V2 on the same table.");
+
+            start = System.nanoTime();
+            importV2(plan);
+            long v2Nanos = System.nanoTime() - start;
+            validateComplete(fs, tableDir);
+            log.info(String.format(Locale.ROOT, "V1_V2_COMPARE table=%s job=%s files=%d bytes=%d v1Ms=%.3f v2Ms=%.3f v1MinusV2Ms=%.3f planReadMs=%.3f",
+                            tableName, mapFilesDir.getParent().getName(), files.length, bytes, v1Nanos / 1e6, v2Nanos / 1e6, (v1Nanos - v2Nanos) / 1e6,
+                            planNanos / 1e6));
+        }
+
+        private LoadPlan getLoadPlan(FileSystem fs) throws IOException {
             FileStatus[] loadPlans = fs.globStatus(new Path(tableDir, LOADPLAN_FILE_GLOB));
             var builder = LoadPlan.builder();
             log.debug("Deserializing load plan for " + tableDir);
@@ -1029,18 +1104,13 @@ public final class BulkIngestMapFileLoader implements Runnable {
             return lp;
         }
 
-        private void collapseDirectory() throws IOException {
-            collapseDirectory(tableDir);
-        }
-
-        private void collapseDirectory(Path dir) throws IOException {
+        private void collapseDirectory(FileSystem fileSystem, Path dir) throws IOException {
             // collapse any subdirectories, and then collapse those to the top level
-            FileSystem fileSystem = FileSystem.get(srcHdfs, new Configuration());
             for (FileStatus file : fileSystem.listStatus(dir)) {
                 if (file.isDirectory()) {
                     Path filePath = file.getPath();
                     log.warn("Found an unexpected subdirectory " + filePath + ".  Collapsing into " + tableDir + ".");
-                    collapseDirectory(filePath);
+                    collapseDirectory(fileSystem, filePath);
                     for (FileStatus subFile : fileSystem.listStatus(filePath)) {
                         Path subFilePath = subFile.getPath();
                         Path destFilePath = new Path(tableDir, subFilePath.getName());
@@ -1091,12 +1161,10 @@ public final class BulkIngestMapFileLoader implements Runnable {
             }
         }
 
-        private void validateComplete() throws IOException {
-            FileSystem fileSystem = FileSystem.get(srcHdfs, new Configuration());
-            // Make sure all rfiles are processed, disregarding any accumulo-bulk-loadplan*.json files
-            if (fileSystem.globStatus(new Path(tableDir, "*.rf")).length > 0) {
-                log.fatal("Failed to completely import " + tableDir);
-                throw new IOException("Failed to completely import " + tableDir);
+        private void validateComplete(FileSystem fs, Path source) throws IOException {
+            // The JSON load plans remain after a successful import.
+            if (fs.globStatus(new Path(source, "*.rf")).length > 0) {
+                throw new IOException("Failed to completely import " + source);
             }
         }
     }

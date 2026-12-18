@@ -1,7 +1,7 @@
 package datawave.ingest.mapreduce.job;
 
 import static datawave.ingest.mapreduce.job.BulkIngestMapFileLoader.BULK_IMPORT_MODE_CONFIG;
-import static datawave.ingest.mapreduce.job.MultiRFileOutputFormatter.findContainingSplits;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -17,13 +19,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.SortedSet;
-import java.util.TreeSet;
-import java.util.stream.Collectors;
 
 import org.apache.accumulo.core.client.AccumuloException;
 import org.apache.accumulo.core.client.AccumuloSecurityException;
 import org.apache.accumulo.core.conf.AccumuloConfiguration;
+import org.apache.accumulo.core.conf.ConfigurationCopy;
+import org.apache.accumulo.core.conf.DefaultConfiguration;
 import org.apache.accumulo.core.data.ByteSequence;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.LoadPlan;
@@ -44,6 +45,9 @@ import org.apache.log4j.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 import datawave.ingest.data.config.ingest.AccumuloHelper;
@@ -160,86 +164,71 @@ public class MultiRFileOutputFormatterTest {
         }
     }
 
-    private Map<String,Set<LoadPlan>> tableLoadPlans = new HashMap<>();
+    @ParameterizedTest
+    @EnumSource(ImportMode.class)
+    public void testReducerRFileRolloverWithoutSplits(ImportMode mode, @TempDir Path output) throws Exception {
+        formatter = new MultiRFileOutputFormatter() {
+            @Override
+            protected void setTableIdsAndConfigs() {
+                tableIds = Set.of(TableName.SHARD, TableName.SHARD_INDEX);
+                tableConfigs = new HashMap<>();
+                tableIds.forEach(table -> tableConfigs.put(table, new ConfigurationCopy(DefaultConfiguration.getInstance())));
+            }
 
-    private ArrayList<Text> getSplits() {
-        var arr = new ArrayList<Text>();
-        arr.add(new Text("20170601_0")); // 0
-        arr.add(new Text("20170601_1")); // 1
-        arr.add(new Text("20170601_2")); // 2
-        arr.add(new Text("20170601_3")); // 3
-        arr.add(new Text("20170601_4")); // 4
-        arr.add(new Text("20170601_5")); // 5
-        arr.add(new Text("20170601_6")); // 6
-        arr.add(new Text("20170601_7")); // 7
-        arr.add(new Text("20170601_8")); // 8
-        arr.add(new Text("20170601_9")); // 9
-        arr.add(new Text("20170602_0")); // 10
-        arr.add(new Text("20170602_1")); // 11
-        arr.add(new Text("20170602_2")); // 12
-        arr.add(new Text("20170602_3")); // 13
-        arr.add(new Text("20170602_4")); // 14
-        arr.add(new Text("20170602_5")); // 15
-        arr.add(new Text("20170602_6")); // 16
-        arr.add(new Text("20170602_7")); // 17
-        arr.add(new Text("20170602_8")); // 18
-        arr.add(new Text("20170602_9")); // 19
-        arr.add(new Text("20170602_9a")); // 20
-        arr.add(new Text("20170602_9b")); // 21
-        arr.add(new Text("20170602_9c")); // 22
-        arr.add(new Text("20170603_0")); // 23
-        arr.add(new Text("20170603_0a")); // 24
-        arr.add(new Text("20170603_0b")); // 25
-        arr.add(new Text("20170603_0c")); // 26
-        arr.add(new Text("20170603_1")); // 27
-        arr.add(new Text("20170603_2")); // 28
-        arr.add(new Text("20170603_3")); // 29
-        arr.add(new Text("20170603_4")); // 30
-        arr.add(new Text("20170603_5")); // 31
-        arr.add(new Text("20170603_6")); // 32
-        arr.add(new Text("20170603_7")); // 34
-        arr.add(new Text("20170603_8")); // 35
-        arr.add(new Text("20170603_9")); // 36
-        return arr;
+            @Override
+            protected Set<String> getTableList() {
+                return tableIds;
+            }
+        };
+        conf.setEnum(BULK_IMPORT_MODE_CONFIG, mode);
+        conf.set("mapred.output.dir", output.toUri().toString());
+        conf.set(TableSplitsCache.SPLITS_CACHE_DIR, output.resolve("missing-splits").toUri().toString());
+        conf.setBoolean(TableSplitsCache.REFRESH_SPLITS, false);
+        MultiRFileOutputFormatter.setRFileLimits(conf, 2, 0);
+        TaskAttemptContext context = new TaskAttemptContextImpl(conf, new TaskAttemptID(new TaskID(new JobID(JOB_ID, 1), TaskType.REDUCE, 1), 1));
+        var writer = formatter.getRecordWriter(context);
+        writeShardEntry(writer, 1);
+        writeShardEntry(writer, 7);
+        writeShardEntry(writer, 9);
+        writer.close(context);
+
+        assertTrue(formatter.shardMapFileRowKeys.isEmpty());
+        assertTrue(formatter.shardMapFiles.isEmpty());
+        Path work = Path.of(formatter.workDir.toUri());
+        Path shard = work.resolve(TableName.SHARD);
+        Path first = shard.resolve("shards-r-00001_1.rf");
+        Path second = shard.resolve("shards-r-00001_2.rf");
+        assertTrue(Files.exists(first));
+        assertTrue(Files.exists(second));
+        assertFalse(Files.exists(work.resolve(TableName.SHARD_INDEX).resolve("accumulo-bulk-loadplan-r-00001.json")));
+        Path comparison = work.resolve("_compare-v1");
+        if (mode == ImportMode.V1_V2_COMPARE) {
+            for (Path file : List.of(first, second)) {
+                assertArrayEquals(Files.readAllBytes(file), Files.readAllBytes(comparison.resolve(TableName.SHARD).resolve(file.getFileName())));
+            }
+            try (var entries = Files.walk(comparison)) {
+                assertEquals(2, entries.filter(path -> path.toString().endsWith(".rf")).count());
+            }
+        } else {
+            assertFalse(Files.exists(comparison));
+        }
+        Path plan = shard.resolve("accumulo-bulk-loadplan-r-00001.json");
+        if (mode == ImportMode.V1) {
+            assertFalse(Files.exists(plan));
+        } else {
+            var expected = LoadPlan.builder().addPlan(LoadPlan.compute(first.toUri())).addPlan(LoadPlan.compute(second.toUri())).build();
+            assertEquals(expected.toJson(), Files.readString(plan));
+        }
     }
 
     @Test
-    public void testPlanning() {
-        SortedSet<Text> rfileRows = new TreeSet<>();
-        rfileRows.add(new Text("20160602_0"));
-        rfileRows.add(new Text("20170601_0"));
-        rfileRows.add(new Text("20170601_1"));
-        rfileRows.add(new Text("20170602_1"));
-        rfileRows.add(new Text("20170602_0a1"));
-        rfileRows.add(new Text("20170602_0a11"));
-        rfileRows.add(new Text("20170602_0a111"));
-        rfileRows.add(new Text("20170602_0b1"));
-        rfileRows.add(new Text("20170602_0c1"));
-        rfileRows.add(new Text("20170603_0"));
-        rfileRows.add(new Text("20170603_0a11"));
-        rfileRows.add(new Text("20170603_0a12"));
-        rfileRows.add(new Text("20170603_0b"));
-        rfileRows.add(new Text("20170603_0c"));
-        rfileRows.add(new Text("20170603_0d"));
-        rfileRows.add(new Text("20170601_9"));
-        rfileRows.add(new Text("20200601_9"));
-
-        Set<LoadPlan.TableSplits> expectedExtents = new HashSet<>();
-        expectedExtents.add(new LoadPlan.TableSplits(new Text("20170601_0"), new Text("20170601_1")));
-        expectedExtents.add(new LoadPlan.TableSplits(new Text("20170601_8"), new Text("20170601_9")));
-        expectedExtents.add(new LoadPlan.TableSplits(new Text("20170602_0"), new Text("20170602_1")));
-        expectedExtents.add(new LoadPlan.TableSplits(new Text("20170603_9"), null));
-        expectedExtents.add(new LoadPlan.TableSplits(new Text("20170603_0c"), new Text("20170603_1")));
-        expectedExtents.add(new LoadPlan.TableSplits(null, new Text("20170601_0")));
-        expectedExtents.add(new LoadPlan.TableSplits(new Text("20170602_9c"), new Text("20170603_0")));
-        expectedExtents.add(new LoadPlan.TableSplits(new Text("20170603_0a"), new Text("20170603_0b")));
-        expectedExtents.add(new LoadPlan.TableSplits(new Text("20170603_0b"), new Text("20170603_0c")));
-
-        List<Text> tableSplits = getSplits();
-        Set<LoadPlan.TableSplits> extents = rfileRows.stream().map(row -> findContainingSplits(row, tableSplits))
-                        .collect(Collectors.toCollection(HashSet::new));
-
-        assertEquals(expectedExtents, extents);
+    public void testShardRowTrackingWhenRequested() throws Exception {
+        MultiRFileOutputFormatter.setGenerateMapFileRowKeys(conf, true);
+        var writer = createWriter(formatter, conf);
+        writeShardPairs(writer, 2);
+        String key = TableName.SHARD + "-shards";
+        assertEquals(Set.of(new Text("20100101_1"), new Text("20100101_2")), formatter.shardMapFileRowKeys.get(key));
+        assertEquals(formatter.usedWriterPaths.get(key), formatter.shardMapFiles.get(key));
     }
 
     @Test

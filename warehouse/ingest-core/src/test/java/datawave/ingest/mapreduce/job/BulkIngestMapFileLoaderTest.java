@@ -52,9 +52,11 @@ import org.apache.accumulo.core.client.BatchScanner;
 import org.apache.accumulo.core.client.Scanner;
 import org.apache.accumulo.core.client.TableExistsException;
 import org.apache.accumulo.core.client.TableNotFoundException;
+import org.apache.accumulo.core.client.admin.NewTableConfiguration;
 import org.apache.accumulo.core.client.rfile.RFile;
 import org.apache.accumulo.core.client.security.tokens.PasswordToken;
 import org.apache.accumulo.core.conf.DefaultConfiguration;
+import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.LoadPlan;
 import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.file.FileOperations;
@@ -207,14 +209,15 @@ public class BulkIngestMapFileLoaderTest {
         validateRfile(shardSrcString, conf);
 
         // For V2, create load plans. And add some non-default splits to make things slightly more interesting
-        if (mode == ImportMode.V2) {
+        if (mode.usesLoadPlans()) {
             var shardSplits = toRowSet(toRfileScanner(shardSrcString, conf));
             setTableSplits(SHARD_TABLE, shardSplits);
-            setLoadPlan(shardRfile, new Path(shardDest.toUri()), shardSplits, conf);
+            setLoadPlan(shardRfile, new Path(shardDest.toUri()), LoadPlan.compute(shardRfile), conf);
 
             var metaSplits = toRowSet(toRfileScanner(metaSrcString, conf));
             setTableSplits(METADATA_TABLE, metaSplits);
-            setLoadPlan(metadataRfile, new Path(metaDest.toUri()), metaSplits, conf);
+            // Also cover TABLE plans staged by older ingest jobs.
+            setLoadPlan(metadataRfile, new Path(metaDest.toUri()), LoadPlan.compute(metadataRfile, LoadPlan.SplitResolver.from(metaSplits)), conf);
         }
 
         // Create 'job.paths' marker and associated dummy input file...
@@ -257,8 +260,7 @@ public class BulkIngestMapFileLoaderTest {
         return rows;
     }
 
-    private static void setLoadPlan(URI rfileSrc, Path loadPlanDir, SortedSet<Text> tableSplits, Configuration config) throws IOException {
-        var loadPlan = LoadPlan.compute(rfileSrc, LoadPlan.SplitResolver.from(tableSplits));
+    private static void setLoadPlan(URI rfileSrc, Path loadPlanDir, LoadPlan loadPlan, Configuration config) throws IOException {
         var filename = getLoadPlanFilename(new Path(rfileSrc).getName());
         var path = new Path(String.format("%s/%s", loadPlanDir.toString(), filename));
         try (FSDataOutputStream out = FileSystem.getLocal(config).create(path)) {
@@ -881,6 +883,7 @@ public class BulkIngestMapFileLoaderTest {
 
         try {
 
+            systemProperties.add("-Dlog4j1.compatibility=true");
             List<String> cmdList = ProcessUtils.buildApplicationCommandLine(BulkIngestMapFileLoader.class.getName(), systemProperties, false);
 
             for (int counter = 0; counter < 6; counter++) {
@@ -916,6 +919,7 @@ public class BulkIngestMapFileLoaderTest {
             cmdList.add("0");
 
             cmdList.add("-property1=hello, world!");
+            cmdList.add("-ingest.bulk.import.mode=V2");
 
             String[] cmdArray = ProcessUtils.convertCommandLine(cmdList);
 
@@ -931,6 +935,7 @@ public class BulkIngestMapFileLoaderTest {
 
             List<String> stdOut = ProcessUtils.getStandardOutDumps(proc);
 
+            assertTrue(processOutputContains(stdOut, "Using V2 bulk import mode"));
             assertTrue(processOutputContains(stdOut, "Configured data types is empty"),
                             "BulkIngestMapLoader#main failed to generate the expected error message");
 
@@ -939,6 +944,57 @@ public class BulkIngestMapFileLoaderTest {
             BulkIngestMapFileLoaderTest.logger.info("testMainWithAllOptionalArgs completed.");
 
         }
+    }
+
+    @Test
+    public void testLoaderComparisonWithMAC() throws Exception {
+        String table = "compareImports";
+        try (AccumuloClient client = cluster.createAccumuloClient(USER, new PasswordToken(PASSWORD))) {
+            // Without the versioning iterator both copies of each key are visible to a scan.
+            client.tableOperations().create(table, new NewTableConfiguration().withoutDefaultIterators());
+            var job = stageComparison(table);
+            var log = logCollector.getMessages();
+            runLoader(newMapFileLoader(500, ImportMode.V1_V2_COMPARE, conf), job, true, log);
+            try (var scanner = client.createScanner(table, USER_AUTHS)) {
+                assertEquals(4, scanner.stream().count());
+            }
+            String timing = log.stream().filter(message -> message.startsWith("V1_V2_COMPARE table=" + table + " ")).findFirst().orElseThrow();
+            assertTrue(timing.contains("files=1 bytes="), timing);
+            assertTrue(timing.contains(" v1Ms=") && timing.contains(" v2Ms=") && timing.contains(" v1MinusV2Ms=") && timing.contains(" planReadMs="), timing);
+        }
+    }
+
+    @Test
+    public void testLoaderComparisonMissingFileWithMAC() throws Exception {
+        String table = "compareIncomplete";
+        try (AccumuloClient client = cluster.createAccumuloClient(USER, new PasswordToken(PASSWORD))) {
+            client.tableOperations().create(table);
+            var job = stageComparison(table);
+            Files.delete(job.resolve("mapFiles/_compare-v1").resolve(table).resolve("data.rf"));
+            var log = logCollector.getMessages();
+            runLoader(newMapFileLoader(500, ImportMode.V1_V2_COMPARE, conf), job, false, log);
+            assertTrue(Files.exists(job.resolve("mapFiles").resolve(table).resolve("data.rf")));
+            assertFalse(log.stream().anyMatch(message -> message.startsWith("V1_V2_COMPARE table=")));
+            try (var scanner = client.createScanner(table, USER_AUTHS)) {
+                assertFalse(scanner.iterator().hasNext());
+            }
+        }
+    }
+
+    private java.nio.file.Path stageComparison(String table) throws Exception {
+        conf.setEnum(BulkIngestMapFileLoader.BULK_IMPORT_MODE_CONFIG, ImportMode.V1_V2_COMPARE);
+        var job = workPath.resolve(table);
+        var dir = Files.createDirectories(job.resolve("mapFiles").resolve(table));
+        var file = new Path(dir.resolve("data.rf").toUri());
+        var writer = MultiRFileOutputFormatter.openRFile(FileSystem.getLocal(conf), file, Map.<String,String> of().entrySet(), conf);
+        try (writer) {
+            writer.append(new Key("a"), "1");
+            writer.append(new Key("z"), "2");
+        }
+        setLoadPlan(file.toUri(), file.getParent(), writer.getLoadPlan(file.getName()), conf);
+        Files.createFile(job.resolve(INPUT_FILES_MARKER));
+        Files.createFile(job.resolve(COMPLETE_FILE_MARKER));
+        return job;
     }
 
     /**

@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 
-import org.apache.accumulo.core.client.rfile.RFile;
 import org.apache.accumulo.core.client.rfile.RFileWriter;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.LoadPlan;
@@ -32,6 +31,7 @@ import org.apache.hadoop.mapreduce.lib.output.SequenceFileOutputFormat;
 import com.fasterxml.jackson.core.type.TypeReference;
 
 import datawave.ingest.mapreduce.job.BulkIngestMapFileLoader;
+import datawave.ingest.mapreduce.job.MultiRFileOutputFormatter;
 
 /** Reduce to task-attempt files, then hand one aggregated RFile to the bulk loader. */
 public class FieldIndexCountOutputFormat extends SequenceFileOutputFormat<Key,LongWritable> {
@@ -168,7 +168,7 @@ public class FieldIndexCountOutputFormat extends SequenceFileOutputFormat<Key,Lo
         Path table = new Path(staged, conf.get(COUNTS));
         fs.mkdirs(table);
         Map<String,String> properties = FieldIndexCountMapper.JSON.readValue(FieldIndexCountJob.jobSecret(job, FILE_PROPERTIES), STRING_MAP);
-        try (RFileWriter writer = RFile.newWriter().to(new Path(table, RFILE).toString()).withFileSystem(fs).withTableProperties(properties).build()) {
+        try (RFileWriter writer = MultiRFileOutputFormatter.openRFile(fs, new Path(table, RFILE), properties.entrySet(), conf)) {
             for (var cell : cells.entrySet()) {
                 writer.append(cell.getKey(), new Value(cell.getValue()));
             }
