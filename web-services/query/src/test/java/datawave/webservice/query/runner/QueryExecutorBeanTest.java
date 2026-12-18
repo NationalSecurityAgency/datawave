@@ -121,6 +121,7 @@ import datawave.webservice.query.configuration.LookupUUIDConfiguration;
 import datawave.webservice.query.exception.DatawaveErrorCode;
 import datawave.webservice.query.exception.QueryException;
 import datawave.webservice.query.factory.Persister;
+import datawave.webservice.query.limit.LimitOwner;
 import datawave.webservice.query.limit.QueryHeartbeat;
 import datawave.webservice.query.limit.QueryHeartbeatCache;
 import datawave.webservice.query.limit.QueryLimiter;
@@ -334,8 +335,8 @@ public class QueryExecutorBeanTest {
                 heartbeats.stopAndRemove(invocation.getArgument(0, String.class));
                 return null;
             }).when(queryLimiter).markInactive(queryId);
-            doReturn("limit".equals(failure) ? QueryLimiterResponse.metLimit("at limit") : QueryLimiterResponse.hasNotMetLimit()).when(queryLimiter)
-                            .checkLimits(userDN, null, queryLogicName);
+            doReturn("limit".equals(failure) ? QueryLimiterResponse.metLimit("at limit", LimitOwner.USER) : QueryLimiterResponse.hasNotMetLimit())
+                            .when(queryLimiter).checkLimits(userDN, null, queryLogicName);
             if ("limiterError".equals(failure)) {
                 doThrow(new IOException("limit check failed")).when(queryLimiter).checkLimits(userDN, null, queryLogicName);
             } else if ("closeError".equals(failure)) {
