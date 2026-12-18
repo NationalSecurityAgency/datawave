@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<beans xmlns="http://www.springframework.org/schema/beans"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://www.springframework.org/schema/beans
+    http://www.springframework.org/schema/beans/spring-beans-4.0.xsd">
+
+    <!--
+    Overrides the defaultZkClientBuilder bean from datawave/query/ZookeeperFactory.xml, whose connect string is filtered
+    into the configuration jar at build time, so that it connects to the Zookeeper testing server started by
+    WiredQueryExecutorBeanTest. This file must be loaded after the files that define defaultZkClientBuilder.
+    -->
+    <bean id="defaultZkClientBuilder" primary="true" scope="prototype" class="datawave.core.common.zookeeper.ZkClientBuilder">
+        <property name="connectString" value="#{systemProperties['test.zookeeper.hosts']}"/>
+        <property name="sessionTimeoutMs" value="50000"/>
+        <property name="connectionTimeoutMs" value="50000" />
+        <property name="retryPolicyBuilder">
+            <bean class="datawave.core.common.zookeeper.RetryNTimesBuilder" >
+                <property name="maxRetries" value="3"/>
+                <property name="sleepBetweenRetriesMs" value="1000"/>
+            </bean>
+        </property>
+    </bean>
+</beans>

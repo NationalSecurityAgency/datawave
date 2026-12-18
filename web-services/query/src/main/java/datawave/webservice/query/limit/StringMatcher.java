@@ -8,7 +8,7 @@ import java.util.StringJoiner;
 /**
  * {@link Matcher} implementation that exactly matches a string. The matching type for this {@link Matcher} will always be {@link Matcher.Type#EXACT}.
  */
-public class StringMatcher implements Matcher {
+class StringMatcher implements Matcher {
 
     private final String value;
 

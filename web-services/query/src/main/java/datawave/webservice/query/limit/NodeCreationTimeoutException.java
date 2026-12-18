@@ -1,6 +1,6 @@
 package datawave.webservice.query.limit;
 
-public class NodeCreationTimeoutException extends RuntimeException {
+class NodeCreationTimeoutException extends RuntimeException {
     public NodeCreationTimeoutException() {
         super();
     }

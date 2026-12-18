@@ -5,7 +5,7 @@ import java.util.Objects;
 import java.util.SortedSet;
 import java.util.StringJoiner;
 
-public class SystemLimits {
+class SystemLimits {
 
     private final String systemPattern;
 

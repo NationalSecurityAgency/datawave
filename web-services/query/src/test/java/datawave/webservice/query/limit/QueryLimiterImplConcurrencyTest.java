@@ -63,7 +63,7 @@ class QueryLimiterImplConcurrencyTest {
     private static final long SIMULTANEOUS_QUERY_CREATION_ALLOWANCE = 250L;
 
     // Set this to true to print the attempt results for debugging purposes.
-    private static final boolean printAttempts = true;
+    private static final boolean printAttempts = false;
 
     private static ExecutorService executor;
 

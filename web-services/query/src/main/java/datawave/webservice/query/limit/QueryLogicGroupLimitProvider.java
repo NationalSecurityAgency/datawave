@@ -18,7 +18,7 @@ import org.apache.commons.lang3.StringUtils;
 /**
  * This class is responsible for identifying and providing limits that should be enforced for query logic groups.
  */
-public class QueryLogicGroupLimitProvider {
+class QueryLogicGroupLimitProvider {
 
     private final long maxCacheSize;
 

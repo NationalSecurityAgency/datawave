@@ -16,7 +16,7 @@ import org.slf4j.LoggerFactory;
 /**
  * This class is responsible for identifying and providing limits that should be enforced for users.
  */
-public class UserLimitProvider {
+class UserLimitProvider {
 
     private static final Logger log = LoggerFactory.getLogger(UserLimitProvider.class);
 

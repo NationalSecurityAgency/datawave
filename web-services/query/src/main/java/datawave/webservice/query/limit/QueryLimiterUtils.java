@@ -7,7 +7,7 @@ import com.google.common.base.Preconditions;
 /**
  * Useful constants for the query limit feature.
  */
-public final class QueryLimiterUtils {
+final class QueryLimiterUtils {
 
     /**
      * A simple asterisk may be used in configuration files as a wildcard only pattern.

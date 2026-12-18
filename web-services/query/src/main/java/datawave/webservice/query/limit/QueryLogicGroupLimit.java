@@ -6,7 +6,7 @@ import java.util.StringJoiner;
 /**
  * This class represents a sortable query logic group and its limit.
  */
-public class QueryLogicGroupLimit implements Comparable<QueryLogicGroupLimit> {
+class QueryLogicGroupLimit implements Comparable<QueryLogicGroupLimit> {
 
     private final String groupName;
     private final Matcher matcher;

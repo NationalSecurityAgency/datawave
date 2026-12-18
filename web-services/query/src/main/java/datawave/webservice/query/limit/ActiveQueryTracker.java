@@ -20,7 +20,7 @@ import com.google.common.base.Preconditions;
 /**
  * This class provides methods for leveraging Zookeeper to track queries and their active status.
  */
-public class ActiveQueryTracker {
+class ActiveQueryTracker {
 
     private static final Logger log = LoggerFactory.getLogger(ActiveQueryTracker.class);
 
@@ -84,11 +84,8 @@ public class ActiveQueryTracker {
      * @param systemCountsAgainstUserLimit
      *            whether queries on the system count towards the user limit
      * @return a new query heartbeat that can close the ephemeral nodes associated with the query
-     * @throws ActiveQueryException
-     *             if an error occurs
      */
-    public QueryHeartbeat trackQuery(String queryId, String userDn, String system, String queryLogic, boolean systemCountsAgainstUserLimit)
-                    throws ActiveQueryException {
+    public QueryHeartbeat trackQuery(String queryId, String userDn, String system, String queryLogic, boolean systemCountsAgainstUserLimit) {
         // Normalize the userDN, system, and queryLogic.
         userDn = userDn.trim().toLowerCase();
         system = system.trim();
@@ -96,9 +93,7 @@ public class ActiveQueryTracker {
 
         QueryHeartbeat heartbeat;
 
-        if (log.isTraceEnabled()) {
-            log.trace("Tracking query: queryId={}, user='{}', system='{}', queryLogic='{}'", queryId, userDn, system, queryLogic);
-        }
+        log.trace("Tracking query: queryId={}, user='{}', system='{}', queryLogic='{}'", queryId, userDn, system, queryLogic);
 
         try {
             // Verify we are not already tracking the query.
@@ -145,7 +140,7 @@ public class ActiveQueryTracker {
 
         } catch (Exception e) {
             log.error("Failed to track query {}", queryId, e);
-            throw new ActiveQueryException("Failed to track query " + queryId, e);
+            throw new QueryLimitException("Failed to track query " + queryId, e);
         }
 
         return heartbeat;
@@ -179,7 +174,7 @@ public class ActiveQueryTracker {
                 try {
                     node.close();
                 } catch (Exception e1) {
-                    e.addSuppressed(new ActiveQueryException("Error closing PersistentNode", e1));
+                    e.addSuppressed(new QueryLimitException("Error closing PersistentNode", e1));
                 }
             }
             Thread.currentThread().interrupt();
@@ -216,9 +211,7 @@ public class ActiveQueryTracker {
         // Normalize the user DN.
         userDn = userDn.trim().toLowerCase();
 
-        if (log.isTraceEnabled()) {
-            log.trace("Fetching total queries for user='{}', queryLogic='{}'", userDn, queryLogic);
-        }
+        log.trace("Fetching total queries for user='{}', queryLogic='{}'", userDn, queryLogic);
 
         return getTotalChildrenWithLock(getUserQueryLogicPath(userDn, queryLogic));
     }
@@ -238,9 +231,7 @@ public class ActiveQueryTracker {
         // Normalize the system.
         system = system.trim();
 
-        if (log.isTraceEnabled()) {
-            log.trace("Fetching total queries for system='{}', queryLogic='{}'", system, queryLogic);
-        }
+        log.trace("Fetching total queries for system='{}', queryLogic='{}'", system, queryLogic);
 
         return getTotalChildrenWithLock(getSystemQueryLogicPath(system, queryLogic));
     }
@@ -282,10 +273,8 @@ public class ActiveQueryTracker {
         // Normalize the user DN.
         userDn = userDn.trim().toLowerCase();
 
-        if (log.isTraceEnabled()) {
-            log.trace("Checking if total queries meets limit for user='{}', queryLimit={}, queryLogicsAlreadyCounted={}, initialTotal={}", userDn, queryLimit,
-                            queryLogicsAlreadyCounted, initialTotal);
-        }
+        log.trace("Checking if total queries meets limit for user='{}', queryLimit={}, queryLogicsAlreadyCounted={}, initialTotal={}", userDn, queryLimit,
+                        queryLogicsAlreadyCounted, initialTotal);
 
         return totalQueriesMeetsLimit(userDn, queryLimit, queryLogicsAlreadyCounted, initialTotal, this::getUserPath, this::getUserQueryLogicPath);
     }
@@ -309,10 +298,8 @@ public class ActiveQueryTracker {
         // Normalize the system.
         system = system.trim();
 
-        if (log.isTraceEnabled()) {
-            log.trace("Checking if total queries meets limit for system='{}', queryLimit={}, queryLogicsAlreadyCounted={}, initialTotal={}", system, queryLimit,
-                            queryLogicsAlreadyCounted, initialTotal);
-        }
+        log.trace("Checking if total queries meets limit for system='{}', queryLimit={}, queryLogicsAlreadyCounted={}, initialTotal={}", system, queryLimit,
+                        queryLogicsAlreadyCounted, initialTotal);
 
         return totalQueriesMeetsLimit(system, queryLimit, queryLogicsAlreadyCounted, initialTotal, this::getSystemPath, this::getSystemQueryLogicPath);
     }
@@ -394,9 +381,7 @@ public class ActiveQueryTracker {
      * @return the query logics
      */
     public List<String> getDistinctQueryLogics() {
-        if (log.isTraceEnabled()) {
-            log.trace("Fetching distinct query logics");
-        }
+        log.trace("Fetching distinct query logics");
         try {
             // If any query logics were tracked, return them.
             Stat stat = client.checkExists().forPath(DISTINCT_QUERY_LOGICS_CONTAINER_PATH);
@@ -408,7 +393,7 @@ public class ActiveQueryTracker {
             }
         } catch (Exception e) {
             log.error("Failed to fetch distinct query logics", e);
-            throw new ActiveQueryException(e);
+            throw new QueryLimitException(e);
         }
     }
 
@@ -500,6 +485,4 @@ public class ActiveQueryTracker {
     private String getSystemQueryIdPath(String system, String queryLogic, String queryId) {
         return getSystemQueryLogicPath(system, queryLogic) + "/" + queryId;
     }
-
-    public void TR() {}
 }
