@@ -5,10 +5,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.accumulo.core.client.AccumuloClient;
@@ -42,8 +42,8 @@ public class ScannerFactory {
     private static final int DEFAULT_MAX_THREADS = 100;
     protected int maxQueue = 1000;
 
-    protected final Set<ScannerBase> instances = Collections.synchronizedSet(new HashSet<>());
-    protected final Set<ScannerSession> sessionInstances = Collections.synchronizedSet(new HashSet<>());
+    protected final Set<ScannerBase> instances = ConcurrentHashMap.newKeySet();
+    protected final Set<ScannerSession> sessionInstances = ConcurrentHashMap.newKeySet();
     protected AccumuloClient client;
     // using an AtomicBoolean to give us a separate monitor for synchronization
     protected final AtomicBoolean open = new AtomicBoolean(true);
@@ -418,6 +418,9 @@ public class ScannerFactory {
     }
 
     public boolean close(ScannerBase bs) {
+        if (bs == null) {
+            return false;
+        }
         try {
             log.debug("Closed scanner {}", System.identityHashCode(bs));
             if (instances.remove(bs)) {
@@ -464,6 +467,9 @@ public class ScannerFactory {
     }
 
     public void close(ScannerSession bs) {
+        if (bs == null) {
+            return;
+        }
         try {
             log.debug("Closed session {}", System.identityHashCode(bs));
             if (sessionInstances.remove(bs)) {
