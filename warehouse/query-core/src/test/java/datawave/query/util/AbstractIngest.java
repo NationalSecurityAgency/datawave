@@ -7,9 +7,10 @@ import static datawave.table.constants.TableName.SHARD_RINDEX;
 
 import java.util.Arrays;
 import java.util.Date;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.client.AccumuloException;
@@ -30,8 +31,8 @@ import org.apache.hadoop.io.Text;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.google.common.collect.ArrayListMultimap;
-import com.google.common.collect.Multimap;
+import com.google.common.collect.HashBasedTable;
+import com.google.common.collect.Table;
 
 import datawave.data.ColumnFamilyConstants;
 import datawave.data.type.Type;
@@ -53,11 +54,7 @@ import datawave.util.time.DateHelper;
  * but this information must be tracked separately.
  * <p>
  * <b>Multiple datatypes:</b> {@link #registerColumns(String, String, List)} and {@link #writeFV(String, String, int, String, String)} accept an explicit
- * datatype, so a field's shard/event/index rows can be written per-datatype. However the column gating tracked by {@link #fieldColumns} is keyed by field name
- * only, not by (field, datatype) - so a field cannot be indexed for one datatype and unindexed for another via {@link #registerColumns}. To express a field
- * index hole that differs by datatype, index the field the same way for every datatype via {@code registerColumns}, then use
- * {@link #writeMetadataCounts(String, String, String, long, long)} to write the per-datatype, per-day frequency/index counts that
- * {@code AllFieldMetadataHelper#getFieldIndexHoles} actually reads.
+ * datatype. Column gating and normalizers are tracked for each field and datatype.
  */
 public class AbstractIngest {
 
@@ -67,8 +64,8 @@ public class AbstractIngest {
     private final Authorizations auths;
     private final TableOperations tops;
 
-    private final Multimap<String,String> fieldColumns = ArrayListMultimap.create();
-    private final Map<String,Type<?>> normalizers = new HashMap<>();
+    private final Table<String,String,Set<String>> fieldColumns = HashBasedTable.create();
+    private final Table<String,String,Type<?>> normalizers = HashBasedTable.create();
 
     // default values
     private static final String DATE = "20260708";
@@ -92,7 +89,7 @@ public class AbstractIngest {
     }
 
     /**
-     * Registers a field and it's normalizer for the default datatype. For now fields can have at most one normalizer.
+     * Registers a field and its normalizer for the default datatype. A field can have one normalizer per datatype.
      *
      * @param field
      *            the field
@@ -104,7 +101,7 @@ public class AbstractIngest {
     }
 
     /**
-     * Registers a field and it's normalizer for the given datatype. For now fields can have at most one normalizer.
+     * Registers a field and its normalizer for the given datatype. A field can have one normalizer per datatype.
      *
      * @param field
      *            the field
@@ -115,7 +112,7 @@ public class AbstractIngest {
      */
     public void registerField(String field, String datatype, Type<?> normalizer) {
         try (BatchWriter bw = client.createBatchWriter(METADATA)) {
-            normalizers.put(field, normalizer);
+            normalizers.put(field, datatype, normalizer);
             Mutation m = new Mutation(field);
             m.put("t", datatype + "\0" + normalizer.getClass().getName(), EMPTY_VALUE);
             bw.addMutation(m);
@@ -128,6 +125,14 @@ public class AbstractIngest {
         registerColumns(field, DATATYPE, columns);
     }
 
+    public void registerColumn(String field, String column) {
+        registerColumn(field, DATATYPE, column);
+    }
+
+    public void registerColumn(String field, String datatype, String column) {
+        registerColumns(field, datatype, List.of(column));
+    }
+
     public void registerColumns(String field, String datatype, List<String> columns) {
         try (BatchWriter bw = client.createBatchWriter(METADATA)) {
             Mutation m = new Mutation(field);
@@ -138,7 +143,7 @@ public class AbstractIngest {
                     case "e":
                     case "tf":
                     case "content":
-                        fieldColumns.putAll(field, columns);
+                        addColumns(field, datatype, columns);
                         m.put(column, datatype, EMPTY_VALUE);
                         break;
                     case "t":
@@ -169,6 +174,10 @@ public class AbstractIngest {
      *            the write-gating columns, e.g. {@code List.of("i", "e")}
      */
     public void registerWriteGatingColumns(String field, List<String> columns) {
+        registerWriteGatingColumns(field, DATATYPE, columns);
+    }
+
+    public void registerWriteGatingColumns(String field, String datatype, List<String> columns) {
         for (String column : columns) {
             switch (column) {
                 case "i":
@@ -182,7 +191,21 @@ public class AbstractIngest {
                     throw new RuntimeException("Unsupported metadata column: " + column);
             }
         }
-        fieldColumns.putAll(field, columns);
+        addColumns(field, datatype, columns);
+    }
+
+    private void addColumns(String field, String datatype, List<String> columns) {
+        Set<String> current = fieldColumns.get(field, datatype);
+        if (current == null) {
+            current = new HashSet<>();
+            fieldColumns.put(field, datatype, current);
+        }
+        current.addAll(columns);
+    }
+
+    private boolean hasColumn(String field, String datatype, String column) {
+        Set<String> columns = fieldColumns.get(field, datatype);
+        return columns != null && columns.contains(column);
     }
 
     /**
@@ -301,7 +324,7 @@ public class AbstractIngest {
      *            the field value
      */
     public void writeFVForUid(String row, String datatype, String uid, String field, String value) {
-        String normalizedValue = getNormalizedValue(field, value);
+        String normalizedValue = getNormalizedValue(datatype, field, value);
 
         writeShardIndex(row, datatype, uid, field, List.of(normalizedValue));
         writeReverseIndex(row, datatype, uid, field, List.of(normalizedValue));
@@ -320,7 +343,23 @@ public class AbstractIngest {
      *            the phrase
      */
     public void writeTokenized(int eventId, String field, String phrase) {
-        writeTokenized(ROW, DATATYPE, eventId, field, phrase);
+        writeTokenizedForRow(ROW, eventId, field, phrase);
+    }
+
+    /**
+     * Write tokens for a space-delimited phrase in the specified shard row using the default datatype.
+     *
+     * @param row
+     *            the shard row
+     * @param eventId
+     *            the event id
+     * @param field
+     *            the field name
+     * @param phrase
+     *            the phrase
+     */
+    public void writeTokenizedForRow(String row, int eventId, String field, String phrase) {
+        writeTokenized(row, DATATYPE, eventId, field, phrase);
     }
 
     /**
@@ -356,13 +395,13 @@ public class AbstractIngest {
     public void writeTokenized(String row, String datatype, int eventId, String field, String phrase) {
         String uid = uid(eventId);
         String[] tokens = phrase.split(" ");
-        String[] normalizedTokens = Arrays.stream(tokens).map(token -> getNormalizedValue(field, token)).toArray(String[]::new);
+        String[] normalizedTokens = Arrays.stream(tokens).map(token -> getNormalizedValue(datatype, field, token)).toArray(String[]::new);
         String baseField = JexlASTHelper.deconstructIdentifier(field);
 
         writeShardIndex(row, datatype, uid, baseField, List.of(normalizedTokens));
         writeFieldIndex(row, datatype, uid, baseField, List.of(normalizedTokens));
         // persist context for the TF column
-        writeTermFrequency(uid, field, normalizedTokens);
+        writeTermFrequency(row, datatype, uid, field, normalizedTokens);
     }
 
     /**
@@ -410,7 +449,7 @@ public class AbstractIngest {
      *            the field values
      */
     private void writeShardIndex(String row, String datatype, String uid, String field, List<String> values) {
-        if (fieldColumns.containsEntry(field, "i")) {
+        if (hasColumn(field, datatype, "i")) {
             long timestamp = timestampForRow(row);
             try (BatchWriter bw = client.createBatchWriter(SHARD_INDEX)) {
                 for (String value : values) {
@@ -428,7 +467,7 @@ public class AbstractIngest {
     }
 
     private void writeReverseIndex(String row, String datatype, String uid, String field, List<String> values) {
-        if (fieldColumns.containsEntry(field, "ri")) {
+        if (hasColumn(field, datatype, "ri")) {
             long timestamp = timestampForRow(row);
             try (BatchWriter bw = client.createBatchWriter(SHARD_RINDEX)) {
                 for (String value : values) {
@@ -484,7 +523,7 @@ public class AbstractIngest {
      *            the field values
      */
     private void writeFieldIndex(String row, String datatype, String uid, String field, List<String> values) {
-        if (fieldColumns.containsEntry(field, "i")) {
+        if (hasColumn(field, datatype, "i")) {
             long timestamp = timestampForRow(row);
             try (BatchWriter bw = client.createBatchWriter(SHARD)) {
                 Mutation m = new Mutation(row);
@@ -546,7 +585,7 @@ public class AbstractIngest {
      *            the field value
      */
     private void writeEvent(String row, String datatype, String uid, String field, String value) {
-        if (fieldColumns.containsEntry(field, "e")) {
+        if (hasColumn(field, datatype, "e")) {
             try (BatchWriter bw = client.createBatchWriter(SHARD)) {
                 Mutation m = new Mutation(row);
                 Text cf = new Text(datatype + "\0" + uid);
@@ -573,20 +612,20 @@ public class AbstractIngest {
         return DateHelper.parse(date).getTime();
     }
 
-    private void writeTermFrequency(String uid, String field, String... values) {
+    private void writeTermFrequency(String row, String datatype, String uid, String field, String... values) {
         String baseField = JexlASTHelper.deconstructIdentifier(field);
-        if (fieldColumns.containsEntry(baseField, "i") && fieldColumns.containsEntry(baseField, "tf")) {
+        if (hasColumn(baseField, datatype, "i") && hasColumn(baseField, datatype, "tf")) {
             try (BatchWriter bw = client.createBatchWriter(SHARD)) {
-                Mutation m = new Mutation(ROW);
+                Mutation m = new Mutation(row);
                 Text cf = new Text("tf");
                 for (int i = 0; i < values.length; i++) {
                     String value = values[i];
-                    Text cq = new Text(DATATYPE + "\0" + uid + "\0" + value + "\0" + field);
+                    Text cq = new Text(datatype + "\0" + uid + "\0" + value + "\0" + field);
                     ColumnVisibility cv = new ColumnVisibility(auths.iterator().next());
 
                     TermWeight.Info info = TermWeight.Info.newBuilder().addTermOffset(i).build();
                     Value termFrequencyValue = new Value(info.toByteArray());
-                    m.put(cf, cq, cv, TIMESTAMP, termFrequencyValue);
+                    m.put(cf, cq, cv, timestampForRow(row), termFrequencyValue);
                 }
                 bw.addMutation(m);
             } catch (Exception e) {
@@ -615,11 +654,11 @@ public class AbstractIngest {
      *            the value
      * @return the normalized value
      */
-    private String getNormalizedValue(String field, String value) {
+    private String getNormalizedValue(String datatype, String field, String value) {
         String baseField = JexlASTHelper.deconstructIdentifier(field);
-        Type<?> normalizer = normalizers.get(baseField);
+        Type<?> normalizer = normalizers.get(baseField, datatype);
         if (normalizer == null) {
-            throw new RuntimeException("Did not find normalizer registered for field " + baseField);
+            throw new RuntimeException("Did not find normalizer registered for field " + baseField + " and datatype " + datatype);
         }
 
         return normalizer.normalize(value);
