@@ -128,6 +128,20 @@ class NormalizedTextReuseTest {
         assertNull(nullable.normalize());
     }
 
+    @ParameterizedTest
+    @FieldSource("TYPE_FACTORIES")
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void preservesDelegateAndNormalizationAfterInvalidRawSet(Supplier<BaseType<String>> factory) {
+        Type raw = factory.get();
+        raw.setDelegate("OLD VALUE");
+        String normalized = raw.getNormalizedValue();
+
+        assertThrows(ClassCastException.class, () -> raw.setDelegate(123));
+
+        assertEquals("OLD VALUE", raw.getDelegate());
+        assertSame(normalized, raw.normalize());
+    }
+
     @Test
     void recomputesForSubclassesWithMutableDelegates() {
         class MutableText extends LcNoDiacriticsType {

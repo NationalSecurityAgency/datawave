@@ -27,6 +27,12 @@ public class LcNoDiacriticsType extends BaseType<String> {
     }
 
     @Override
+    public void setDelegate(String delegate) {
+        // Reject incompatible raw Type arguments before BaseType stores them.
+        super.setDelegate(delegate);
+    }
+
+    @Override
     public String normalize() {
         // Subclasses can have different normalization or mutation contracts.
         return normalizedValueIsCurrent && getClass() == LcNoDiacriticsType.class ? normalizedValue : super.normalize();
