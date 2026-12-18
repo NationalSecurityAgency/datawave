@@ -25,6 +25,17 @@ source, segment and value identifiers using Datawave grouping notation:
 Each expected entry also records the normalized term used by Datawave for indexing; the ingest tests check that
 conversion.
 
+The `baselineProfilesMatchIndependentFieldMultisets()` test in
+[AnnotationProjectorTest](../../java/datawave/annotation/projection/AnnotationProjectorTest.java) compiles the profile's
+field-selection rules, runs the projector against the complete annotation and compares the fields with those saved
+answers. It compares every occurrence, including repeated equal fields. Separate tests check the order of bindings,
+segments, values, array elements and map keys.
+
+Each expected entry records the base name, separate grouping components, complete field name, formatted value and
+normalized index term. The projector returns the base name, grouping components and formatted value separately in a
+`ProjectedField`. For example, `BINARY_SCORE` has formatted value `0.75`; the ingest tests apply `NumberType` and check
+that its normalized term is `+ZE7.5`. Field formatting and Datawave Type normalization are separate operations.
+
 The baseline profiles provided in this module currently cover text extraction, binary labels and multiclass labels,
 with fourteen distinct base-field policies. Text extraction examples use `POINTS` regions and the content types
 `PRINTED_TEXT` and `TEXT_IN_SCENE`. Content labels describe algorithmic results. Visibility controls are recorded
@@ -83,10 +94,13 @@ JSON/binary round trips, optional-field presence, literal identity hashes, exact
 For example, it checks that an absent score differs from an explicitly supplied zero, and that quoted nonfinite scores
 reach typed Float values for later validation.
 
-The saved field answers and invalid inputs will also be used by tests that validate field creation, configuration
-loading, and annotation preparation as those implementations are added. The [ingest
-tests](../../../../../../warehouse/ingest-annotation/src/test/resources/annotation-projection/README.md) already check
-normalization, input-file framing and persistence serializers.
+`AnnotationProjectorTest` runs the field-selection implementation against the saved answers. Its cases cover profile
+validation, presence-aware selection, formatting and grouping, repeated values, processing order, caller-supplied
+resource checks and failures while collecting output. The tests also exercise immutable prepared extension state.
+
+Complete configuration loading, annotation preparation and actual index writes remain integration work. The [ingest
+tests](../../../../../../warehouse/ingest-annotation/src/test/resources/annotation-projection/README.md) check
+normalization, input-file framing, persistence serializers and consistency between the saved field and index terms.
 
 ## A note on Annotation Extensions
 
@@ -110,6 +124,12 @@ strings, even when their contents look like JSON objects or arrays.
 The tests compare the examples with independently written decoded answers. They use BigInteger and BigDecimal to
 preserve numeric precision and also check mixed arrays and nested objects.
 
+Projector tests supply the prepared decoded values through `ProjectionEvaluationState.ExtensionValues`. They verify
+selection and formatting without changing the strings stored in the annotation. Tests copy mutable maps and lists and
+verify that reusing prepared state does not decode the same values again. Production input adaptation and bounded
+decoding remain preparation responsibilities. The [semantic projection API](../../../../README.md#semantic-projection-api)
+describes that handoff.
+
 ## Maintaining independent expected answers
 
 - The expected values must be independent of the code being tested. Do not regenerate them by running the field-creation
@@ -132,6 +152,17 @@ preserve numeric precision and also check mixed arrays and nested objects.
 The ingest test resources contain expected Accumulo entries and write counts, plus a configuration that tests each write
 destination separately.
 
+### Exact-number formatting
+
+Exact-number answers preserve mathematical values without converting them through Float or Double. Fractional trailing
+zeros are removed. Whole numbers use plain text below six trailing zeros and scientific notation at or above that
+cutoff: `100000` stays `100000`, `1000000` becomes `1E+6`, and `1250000` stays `1250000` because it has only four trailing
+zeros. Small fractions retain BigDecimal's compact scientific notation.
+
+[scalar-format-vectors.json](oracles/scalar-format-vectors.json) records literal expected strings, including zero,
+negative values and bounded positive/negative exponents. The model checks compare input and expected mathematical
+values independently of plain or scientific notation. Projector tests separately check the exact emitted text.
+
 Future integration tests will load the configuration, create fields from annotations, write the results and verify them
 through database reads and queries. They will also check write counts and diagnostic output. When text analysis is
 configured, they will check the generated tokens and term-frequency entries.
@@ -144,9 +175,9 @@ stored, with the same completed identifiers.
 From the worktree root:
 
 ```sh
-mvn -o -B -pl core/annotation,core/annotation-projection test \
-  -Dtest=AnnotationProjectionFixtureContractTest,AnnotationUtilsSortSegmentsTest,SegmentValueCompatibilityTest \
-  -Dsurefire.failIfNoSpecifiedTests=false -Dspotless.skip=true -Dsort.skip=true
+mvn -o -B -pl core/annotation,core/annotation-projection -am test \
+  -Dtest=AnnotationProjectorTest,AnnotationProjectionFixtureContractTest,AnnotationUtilsSortSegmentsTest,SegmentValueCompatibilityTest \
+  -Dsurefire.failIfNoSpecifiedTests=false -DskipFormat -Dmaven.build.cache.enabled=false
 ```
 
 - AnnotationProjectionFixtureContractTest checks the shared examples: annotation parsing and validation, preservation
@@ -156,6 +187,13 @@ mvn -o -B -pl core/annotation,core/annotation-projection test \
   and sorting produces consistent segment order and annotation IDs regardless of the original order.
 - SegmentValueCompatibilityTest checks that older serialized segment values still load correctly. It also verifies that
   an absent score and an explicitly supplied zero remain distinguishable without changing the expected value hash.
+- AnnotationProjectorTest compiles the field-selection rules and creates fields from prepared annotations, including
+  the grouping, formatting, ordering and resource-limit cases described above.
 
-These tests cover the test data and existing annotation utilities. They do not execute the planned preparation, field
-projection or index writes.
+`-am` includes the selected modules' reactor dependencies. Offline mode (`-o`) assumes their external dependencies are
+already cached; omit it when Maven needs to resolve them. Formatting is disabled for this focused test run; Checkstyle
+still executes.
+
+These tests cover the test data, existing annotation utilities and core field projection. They do not execute common
+preparation or actual index writes. The projector rejects present nonfinite scores defensively; common preparation must
+still reject them on every route, including annotations without a matching profile.
