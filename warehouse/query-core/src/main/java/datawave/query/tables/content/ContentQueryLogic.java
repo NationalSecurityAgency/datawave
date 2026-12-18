@@ -1,8 +1,12 @@
 package datawave.query.tables.content;
 
+import static datawave.microservice.query.QueryParameters.QUERY_STRING;
+
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.TreeSet;
@@ -52,7 +56,8 @@ import datawave.webservice.query.exception.QueryException;
  *
  * The optional parameter content.view.name can be used to retrieve an alternate view of the document, assuming one is stored with that name. The optional
  * parameter content.view.all can be used to retrieve all documents for the parent and children Both optional parameters can be used together. Content queries
- * accept up to 100 record IDs by default; the server-side content.query.max.ids setting controls this limit.
+ * accept up to 100 record IDs by default. The server-side content.query.max.ids setting controls this limit, which is enforced during request validation and
+ * before building scan ranges.
  */
 public class ContentQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implements CheckpointableQueryLogic {
 
@@ -69,6 +74,8 @@ public class ContentQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implemen
     private boolean decodeView = false;
 
     private ContentQueryConfiguration config;
+    private String parsedQuery;
+    private List<RecordId> parsedRecordIds;
 
     public ContentQueryLogic() {
         super();
@@ -105,6 +112,9 @@ public class ContentQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implemen
 
     @Override
     public GenericQueryConfiguration initialize(final AccumuloClient client, final Query settings, final Set<Authorizations> auths) throws Exception {
+        final List<RecordId> recordIds = loadRecordIds(settings.getQuery());
+        clearParsedRecordIds();
+
         // Initialize the config and scanner factory
         // NOTE: This needs to set the class-level config object. Do not use a local instance!
         config = new ContentQueryConfiguration(this, settings);
@@ -134,7 +144,7 @@ public class ContentQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implemen
         }
 
         // Configure ranges
-        final Collection<Range> ranges = this.createRanges(settings, end);
+        final Collection<Range> ranges = createRanges(recordIds, end);
         config.setRanges(ranges);
 
         return config;
@@ -153,6 +163,16 @@ public class ContentQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implemen
             throw new IllegalArgumentException(MAX_IDS + " must be a positive integer");
         }
         this.maxIds = maxIds;
+        clearParsedRecordIds();
+    }
+
+    @Override
+    public void validate(Map<String,List<String>> parameters) {
+        super.validate(parameters);
+        List<String> queries = parameters.get(QUERY_STRING);
+        if (queries != null && !queries.isEmpty() && queries.get(0) != null) {
+            loadRecordIds(queries.get(0));
+        }
     }
 
     @Override
@@ -182,89 +202,102 @@ public class ContentQueryLogic extends BaseQueryLogic<Entry<Key,Value>> implemen
         }
     }
 
-    /*
-     * Create an ordered collection of Ranges for scanning
-     *
-     * @param settings the query
-     *
-     * @param endKeyTerminator a string appended to each Range's end key indicating whether or not to include child content
-     *
-     * @return one or more Ranges
+    /**
+     * Reuses the IDs parsed during validation when initialization receives the same query on this logic instance.
      */
-    private Collection<Range> createRanges(final Query settings, final String endKeyTerminator) {
-        // Initialize the returned collection of ordered ranges
-        final Set<Range> ranges = new TreeSet<>();
+    private List<RecordId> loadRecordIds(String query) {
+        if (parsedQuery == null || !parsedQuery.equals(query)) {
+            clearParsedRecordIds();
+            parsedRecordIds = parseRecordIds(query);
+            parsedQuery = query;
+        }
+        return parsedRecordIds;
+    }
 
-        // Get the query
-        final String query = settings.getQuery().trim();
+    private void clearParsedRecordIds() {
+        parsedQuery = null;
+        parsedRecordIds = null;
+    }
 
-        int termIndex = 0;
-        int recordIds = 0;
-        while (termIndex < query.length()) {
-            // Get the next term
-            int termSeparation = query.indexOf(' ', termIndex);
-            final String term;
-            if (termSeparation >= 0) {
-                term = query.substring(termIndex, termSeparation + 1).trim();
-                termIndex = termSeparation + 1;
-            } else {
-                term = query.substring(termIndex, query.length()).trim();
-                termIndex = query.length();
+    private List<RecordId> parseRecordIds(String query) {
+        List<RecordId> recordIds = new ArrayList<>();
+        int count = 0;
+        int start = 0;
+        boolean malformed = false;
+        while (start < query.length()) {
+            // Skip leading characters removed by String.trim(), including spaces between terms.
+            while (start < query.length() && query.charAt(start) <= ' ') {
+                start++;
+            }
+            if (start == query.length()) {
+                break;
+            }
+            if (++count > maxIds) {
+                throw new IllegalArgumentException("Query has requested greater than " + MAX_IDS + " of " + maxIds + " record IDs");
             }
 
-            // Ignore empty terms
-            if (!term.isEmpty()) {
-                if (++recordIds > maxIds) {
-                    throw new IllegalArgumentException("Query has requested greater than " + MAX_IDS + " of " + maxIds + " record IDs");
-                }
-                // Get the next value
-                int fieldSeparation = term.indexOf(':');
-                final String valueIdentifier;
-                if (fieldSeparation > 0) {
-                    valueIdentifier = term.substring(fieldSeparation + 1);
+            int end = query.indexOf(' ', start);
+            if (end < 0) {
+                end = query.length();
+            }
+            // After a malformed ID, keep counting so the limit error takes precedence.
+            if (!malformed) {
+                RecordId id = parseRecordId(query.substring(start, end).trim());
+                if (id == null) {
+                    malformed = true;
                 } else {
-                    valueIdentifier = term;
-                }
-
-                // Remove the identifier if present - we won't use it here, but will extract them from the query
-                // later in the ContentQueryTransformer
-                int idSeparation = valueIdentifier.indexOf('!');
-                final String value = idSeparation > 0 ? valueIdentifier.substring(0, idSeparation) : valueIdentifier;
-
-                // Validate the value
-                final String[] parts = value.split("/");
-                if (parts.length != 3) {
-                    throw new IllegalArgumentException("Query does not specify all needed parts: " + settings.getQuery()
-                                    + ". Each space-delimited term should be of the form 'DOCUMENT:shardId/datatype/eventUID'.");
-                }
-                // Extract the relevant parts of the value and use them to build a content Range
-                else {
-                    // Get the info necessary to build a content Range
-                    final String shardId = parts[0];
-                    final String datatype = parts[1];
-                    final String uid = parts[2];
-
-                    log.debug("Received pieces: " + shardId + ", " + datatype + ", " + uid);
-
-                    // Create and add a Range
-                    final String cf = ColumnFamilyConstants.FULL_CONTENT;
-                    final String cq = datatype + Constants.NULL_BYTE_STRING + uid;
-                    final Key startKey = new Key(shardId, cf, cq + Constants.NULL_BYTE_STRING);
-                    final Key endKey = new Key(shardId, cf, cq + endKeyTerminator);
-                    final Range r = new Range(startKey, true, endKey, false);
-                    ranges.add(r);
-
-                    log.debug("Adding range: " + r);
+                    recordIds.add(id);
                 }
             }
+            start = end + 1;
         }
 
-        if (ranges.isEmpty()) {
-            throw new IllegalArgumentException("Query does not specify all needed parts: " + settings.getQuery()
-                            + ". At least one term required of the form 'DOCUMENT:shardId/datatype/eventUID'.");
+        if (malformed) {
+            throw new IllegalArgumentException("Each space-delimited term should be of the form 'DOCUMENT:shardId/datatype/eventUID'.");
         }
+        if (count == 0) {
+            throw new IllegalArgumentException("At least one term is required of the form 'DOCUMENT:shardId/datatype/eventUID'.");
+        }
+        return recordIds;
+    }
 
+    private static RecordId parseRecordId(String term) {
+        int fieldSeparation = term.indexOf(':');
+        final String valueIdentifier = fieldSeparation > 0 ? term.substring(fieldSeparation + 1) : term;
+
+        // ContentQueryTransformer extracts the identifier later.
+        int idSeparation = valueIdentifier.indexOf('!');
+        final String value = idSeparation > 0 ? valueIdentifier.substring(0, idSeparation) : valueIdentifier;
+        final String[] parts = value.split("/");
+        return parts.length == 3 ? new RecordId(parts[0], parts[1], parts[2]) : null;
+    }
+
+    private static Collection<Range> createRanges(List<RecordId> recordIds, String endKeyTerminator) {
+        final Set<Range> ranges = new TreeSet<>();
+        final String cf = ColumnFamilyConstants.FULL_CONTENT;
+        for (RecordId id : recordIds) {
+            log.debug("Received pieces: " + id.row + ", " + id.datatype + ", " + id.uid);
+
+            final String cq = id.datatype + Constants.NULL_BYTE_STRING + id.uid;
+            final Key startKey = new Key(id.row, cf, cq + Constants.NULL_BYTE_STRING);
+            final Key endKey = new Key(id.row, cf, cq + endKeyTerminator);
+            final Range range = new Range(startKey, true, endKey, false);
+            ranges.add(range);
+            log.debug("Adding range: " + range);
+        }
         return ranges;
+    }
+
+    private static final class RecordId {
+        private final String row;
+        private final String datatype;
+        private final String uid;
+
+        private RecordId(String row, String datatype, String uid) {
+            this.row = row;
+            this.datatype = datatype;
+            this.uid = uid;
+        }
     }
 
     @Override
