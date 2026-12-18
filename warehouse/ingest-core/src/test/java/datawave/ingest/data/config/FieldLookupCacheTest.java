@@ -2,6 +2,7 @@ package datawave.ingest.data.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,6 +92,40 @@ class FieldLookupCacheTest {
         cache.computeIfAbsent("A", fn);
 
         assertEquals(1, fn.calls);
+    }
+
+    /**
+     * Verify that {@code get} only reads: a miss returns null and stores nothing.
+     */
+    @Test
+    void getMissStoresNothing() {
+        FieldLookupCache<String,String> cache = new FieldLookupCache<>();
+
+        assertNull(cache.get("A"));
+        assertEquals(0, cache.size());
+
+        cache.put("A", "a");
+        assertEquals("a", cache.get("A"));
+    }
+
+    /**
+     * Verify that {@code put} honors the bound under each overflow policy, the same way a {@code computeIfAbsent} miss does.
+     */
+    @Test
+    void putHonorsTheBound() {
+        FieldLookupCache<String,String> bypass = new FieldLookupCache<>(2, OverflowPolicy.BYPASS);
+        bypass.put("A", "a");
+        bypass.put("B", "b");
+        bypass.put("C", "c");
+        assertEquals(2, bypass.size());
+        assertNull(bypass.get("C"));
+
+        FieldLookupCache<String,String> clear = new FieldLookupCache<>(2, OverflowPolicy.CLEAR);
+        clear.put("A", "a");
+        clear.put("B", "b");
+        clear.put("C", "c");
+        assertEquals(1, clear.size());
+        assertEquals("c", clear.get("C"));
     }
 
     @Nested

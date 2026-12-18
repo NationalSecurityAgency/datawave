@@ -99,16 +99,39 @@ public final class FieldLookupCache<K,V> {
         }
 
         value = fn.apply(key);
+        put(key, value);
+        return value;
+    }
 
+    /**
+     * Return the cached value for the key, or {@code null} if it is not cached. Unlike {@link #computeIfAbsent}, a miss computes and stores nothing, for
+     * callers that decide which cache a resolved value belongs in only after resolving it.
+     *
+     * @param key
+     *            the key
+     * @return the cached value, or {@code null}
+     */
+    public V get(K key) {
+        return map.get(key);
+    }
+
+    /**
+     * Store a value for a key that is not already cached, honoring the bound: at the bound, {@link OverflowPolicy#BYPASS} drops the value and
+     * {@link OverflowPolicy#CLEAR} clears the cache before storing it.
+     *
+     * @param key
+     *            the key, expected to be absent from the cache
+     * @param value
+     *            the value; must not be {@code null}
+     */
+    public void put(K key, V value) {
         if (map.size() >= maxSize) {
             if (overflowPolicy == OverflowPolicy.BYPASS) {
-                return value;
+                return;
             }
             map.clear();
         }
-
         map.put(key, value);
-        return value;
     }
 
     /**

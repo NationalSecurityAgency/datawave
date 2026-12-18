@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -107,6 +106,21 @@ public abstract class BaseIngestHelper extends AbstractIngestHelper implements C
     public static final String FIELD_TYPE_CACHE_OVERFLOW_POLICY = FIELD_TYPE_CACHE + FieldLookupCache.OVERFLOW_POLICY_SUFFIX;
 
     /**
+     * Prefix for the settings controlling the cache of field names that fall back to the default type (a {@code NoOpType} unless configured otherwise). Kept
+     * apart from the {@link #FIELD_TYPE_CACHE} so that a high-cardinality stream of unconfigured field names cannot fill, freeze or repeatedly clear the cache
+     * of configured fields. Both settings honor an {@code all} datatype fallback -- see {@link FieldLookupCache}.
+     */
+    public static final String FIELD_DEFAULT_TYPE_CACHE = ".data.field.default.type.cache";
+
+    /**
+     * The maximum number of default-type field names cached. When unset, the cache is unbounded -- see {@link FieldLookupCache}.
+     */
+    public static final String FIELD_DEFAULT_TYPE_CACHE_MAX_SIZE = FIELD_DEFAULT_TYPE_CACHE + FieldLookupCache.MAX_SIZE_SUFFIX;
+
+    /** What a lookup does once the default-type field cache is full, one of {@link FieldLookupCache.OverflowPolicy}. */
+    public static final String FIELD_DEFAULT_TYPE_CACHE_OVERFLOW_POLICY = FIELD_DEFAULT_TYPE_CACHE + FieldLookupCache.OVERFLOW_POLICY_SUFFIX;
+
+    /**
      * Configuration parameter to specify whether to use type regex hierarchy. If true, this will use the datatype associated with the "most precise" regex. If
      * there are multiple matching regular expressions of the same precision, the last one read will be used. If false, all matching datatypes will be used.
      */
@@ -164,18 +178,24 @@ public abstract class BaseIngestHelper extends AbstractIngestHelper implements C
     private Multimap<String,datawave.data.type.Type<?>> typePatternMap = null;
     private TreeMultimap<Matcher,datawave.data.type.Type<?>> typeCompiledPatternMap = null;
     /**
-     * Memoizes the fully resolved types per field name, including pattern matches and the default-type fallback. Keyed by the field name exactly as supplied,
-     * so a hit costs one hash probe with no case fold and no pattern walk. The cache's bound and overflow policy are described by the {@link #FIELD_TYPE_CACHE}
-     * settings. Not thread-safe: instances are confined to a single thread, as with {@code XMLFieldConfigHelper#resolvedFields}.
+     * Memoizes the fully resolved types per field name for fields with a type of their own, configured by exact name or matched by a pattern. Keyed by the
+     * upper cased field name, since resolution ignores case, so {@code fieldName}, {@code FieldName} and {@code FIELDNAME} share one entry. A hit costs a case
+     * fold -- which allocates nothing for a name already in upper case -- and one hash probe, with no pattern walk. The cache's bound and overflow policy are
+     * described by the {@link #FIELD_TYPE_CACHE} settings. Not thread-safe: instances are confined to a single thread, as with
+     * {@code XMLFieldConfigHelper#resolvedFields}.
      */
     private FieldLookupCache<String,ResolvedTypes> typeResolvedMap = new FieldLookupCache<>();
 
-    /** the mapping function passed to {@code computeIfAbsent} on every lookup, held so the capturing method reference is allocated once */
-    private final Function<String,ResolvedTypes> resolveDataTypesFunction = this::resolveDataTypes;
+    /**
+     * Memoizes the field names that fall back to the default type, keyed by upper cased field name like {@link #typeResolvedMap}. Every value is the shared
+     * {@link #defaultResolvedTypes}, so an entry costs only its key. Bounded separately, by the {@link #FIELD_DEFAULT_TYPE_CACHE} settings, so unconfigured
+     * field names never displace configured ones in {@link #typeResolvedMap}. Same threading rules as {@link #typeResolvedMap}.
+     */
+    private FieldLookupCache<String,ResolvedTypes> defaultTypeFieldMap = new FieldLookupCache<>();
 
     /**
      * The resolution shared by every field that falls back to the default type. The default does not vary by field name, so one instance serves them all rather
-     * than a fresh copy per distinct unmatched name. Discarded alongside {@link #typeResolvedMap}, since {@code updateDatawaveTypes(null, ...)} changes it.
+     * than a fresh copy per distinct unmatched name. Discarded alongside {@link #defaultTypeFieldMap}, since {@code updateDatawaveTypes(null, ...)} changes it.
      */
     private ResolvedTypes defaultResolvedTypes = null;
 
@@ -273,6 +293,7 @@ public abstract class BaseIngestHelper extends AbstractIngestHelper implements C
         // rebuilt rather than cleared, so a re-setup picks up a changed cache type or size. must happen before the field
         // config helper is loaded below, since parsing it calls back into updateDatawaveTypes, which clears this map.
         this.typeResolvedMap = buildTypeResolvedMap(config);
+        this.defaultTypeFieldMap = FieldLookupCache.parse(config, this.getType().typeName(), FIELD_DEFAULT_TYPE_CACHE);
         this.defaultResolvedTypes = null;
 
         this.useMostPreciseFieldTypeRegex = config.getBoolean(USE_MOST_PRECISE_FIELD_TYPE_REGEX, false);
@@ -521,6 +542,15 @@ public abstract class BaseIngestHelper extends AbstractIngestHelper implements C
      */
     FieldLookupCache<String,?> getTypeResolvedCache() {
         return typeResolvedMap;
+    }
+
+    /**
+     * Expose the default-type field cache for testing.
+     *
+     * @return the cache of field names that fall back to the default type
+     */
+    FieldLookupCache<String,?> getDefaultTypeFieldCache() {
+        return defaultTypeFieldMap;
     }
 
     private void moveToPatternMap(Set<String> in, Map<String,Pattern> out) {
@@ -1292,32 +1322,52 @@ public abstract class BaseIngestHelper extends AbstractIngestHelper implements C
         // registering a type invalidates anything derived from the previous registrations
         this.typeCompiledPatternMap = null;
         this.typeResolvedMap.clear();
+        this.defaultTypeFieldMap.clear();
         this.defaultResolvedTypes = null;
     }
 
     /**
-     * Return the memoized resolution for this field name, resolving it first if it has not been seen yet.
+     * Return the memoized resolution for this field name, resolving it first if it has not been seen yet. The name is upper cased once, up front: resolution
+     * ignores case, so every case variant of a name shares one cache entry. Configured fields are checked first, as the common case; a field that falls back to
+     * the default type is remembered in {@link #defaultTypeFieldMap} rather than {@link #typeResolvedMap}.
      *
      * @param fieldName
-     *            the field name
+     *            the field name, in any case
      * @return the resolved types for the field
      */
     private ResolvedTypes resolve(String fieldName) {
-        return typeResolvedMap.computeIfAbsent(fieldName, resolveDataTypesFunction);
+        // types are registered under upper cased field names and patterns are compiled case insensitively, so the upper
+        // cased name determines the result. toUpperCase returns the same instance when there is nothing to fold.
+        final String typeFieldName = fieldName.toUpperCase();
+
+        ResolvedTypes resolved = typeResolvedMap.get(typeFieldName);
+        if (resolved != null) {
+            return resolved;
+        }
+
+        resolved = defaultTypeFieldMap.get(typeFieldName);
+        if (resolved != null) {
+            return resolved;
+        }
+
+        resolved = resolveDataTypes(typeFieldName);
+        if (resolved.configured) {
+            typeResolvedMap.put(typeFieldName, resolved);
+        } else {
+            defaultTypeFieldMap.put(typeFieldName, resolved);
+        }
+        return resolved;
     }
 
     /**
      * Resolve the types for a field name: an exact match on the configured field types first, then the configured field type patterns, and finally the default
-     * type. The result is memoized by {@link #resolve(String)}, so this runs at most once per distinct field name.
+     * type. The result is memoized by {@link #resolve(String)}, so this runs at most once per distinct upper cased field name while it stays cached.
      *
-     * @param fieldName
-     *            the field name
+     * @param typeFieldName
+     *            the field name, already upper cased by {@link #resolve(String)}
      * @return the resolved types for the field
      */
-    private ResolvedTypes resolveDataTypes(String fieldName) {
-
-        // types are registered under upper cased field names and patterns, so fold before matching against either
-        final String typeFieldName = fieldName.toUpperCase();
+    private ResolvedTypes resolveDataTypes(String typeFieldName) {
 
         List<datawave.data.type.Type<?>> types = new ArrayList<>(typeFieldMap.get(typeFieldName));
 

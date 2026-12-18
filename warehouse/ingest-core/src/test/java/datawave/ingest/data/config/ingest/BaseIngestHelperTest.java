@@ -3,6 +3,8 @@ package datawave.ingest.data.config.ingest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -599,6 +601,109 @@ class BaseIngestHelperTest {
             config.set(DATA_TYPE_NAME + BaseIngestHelper.FIELD_TYPE_CACHE_OVERFLOW_POLICY, "BYPASS");
             config.set(DATA_TYPE_NAME + BaseIngestHelper.FIELD_TYPE_CACHE_MAX_SIZE, "0");
             assertThrows(IllegalArgumentException.class, () -> ingestHelper.setup(config));
+        }
+
+        /**
+         * Verify that fields falling back to the default type are cached apart from configured fields, so a flood of unconfigured names cannot fill a bounded
+         * configured-field cache: with room for only two entries, both configured fields are still cached after many unconfigured names have been seen.
+         */
+        @Test
+        void givenUnconfiguredFieldsThenTheyStayOutOfTheConfiguredCache() {
+            config.set(DATA_TYPE_NAME + BaseIngestHelper.FIELD_TYPE_CACHE_MAX_SIZE, "2");
+            ingestHelper.setup(config);
+
+            for (int i = 0; i < 10; i++) {
+                assertSoleType(NumberType.class, ingestHelper.getDataTypes("UNCONFIGURED_" + i));
+            }
+            assertEquals(0, ingestHelper.getTypeResolvedCache().size());
+            assertEquals(10, ingestHelper.getDefaultTypeFieldCache().size());
+
+            assertSoleType(HexStringType.class, ingestHelper.getDataTypes("FOO"));
+            assertSoleType(LcNoDiacriticsType.class, ingestHelper.getDataTypes("BAR"));
+            assertEquals(2, ingestHelper.getTypeResolvedCache().size());
+            assertNotNull(ingestHelper.getTypeResolvedCache().get("FOO"));
+            assertNotNull(ingestHelper.getTypeResolvedCache().get("BAR"));
+        }
+
+        /**
+         * Verify that both caches key on the upper cased field name, so every case variant of a name shares one entry and one resolution.
+         */
+        @Test
+        void givenCaseVariantsThenTheyShareOneCacheEntry() {
+            ingestHelper.setup(config);
+
+            List<Type<?>> configured = ingestHelper.getDataTypes("FOO");
+            assertSame(configured, ingestHelper.getDataTypes("foo"));
+            assertSame(configured, ingestHelper.getDataTypes("Foo"));
+            assertSoleType(HexStringType.class, configured);
+            assertEquals(1, ingestHelper.getTypeResolvedCache().size());
+            assertNotNull(ingestHelper.getTypeResolvedCache().get("FOO"));
+
+            ingestHelper.getDataTypes("unconfigured");
+            ingestHelper.getDataTypes("Unconfigured");
+            ingestHelper.getDataTypes("UNCONFIGURED");
+            assertEquals(1, ingestHelper.getDefaultTypeFieldCache().size());
+            assertNotNull(ingestHelper.getDefaultTypeFieldCache().get("UNCONFIGURED"));
+        }
+
+        /**
+         * Verify that every field falling back to the default type shares one resolution, rather than a copy per field name.
+         */
+        @Test
+        void givenDefaultFieldsThenTheyShareOneResolution() {
+            ingestHelper.setup(config);
+
+            assertSame(ingestHelper.getDataTypes("UNCONFIGURED_A"), ingestHelper.getDataTypes("UNCONFIGURED_B"));
+            assertFalse(ingestHelper.isDataTypeField("UNCONFIGURED_A"));
+        }
+
+        /**
+         * Verify that the default-type field cache is bounded by its own settings under either overflow policy, while still resolving the default type.
+         */
+        @ParameterizedTest
+        @EnumSource(FieldLookupCache.OverflowPolicy.class)
+        void givenDefaultCacheBoundThenItIsBounded(FieldLookupCache.OverflowPolicy policy) {
+            config.set(DATA_TYPE_NAME + BaseIngestHelper.FIELD_DEFAULT_TYPE_CACHE_MAX_SIZE, "2");
+            config.set(DATA_TYPE_NAME + BaseIngestHelper.FIELD_DEFAULT_TYPE_CACHE_OVERFLOW_POLICY, policy.name());
+            ingestHelper.setup(config);
+
+            assertEquals(2, ingestHelper.getDefaultTypeFieldCache().getMaxSize());
+            assertEquals(policy, ingestHelper.getDefaultTypeFieldCache().getOverflowPolicy());
+            assertEquals(FieldLookupCache.UNBOUNDED, ingestHelper.getTypeResolvedCache().getMaxSize());
+
+            for (int i = 0; i < 5; i++) {
+                assertSoleType(NumberType.class, ingestHelper.getDataTypes("UNCONFIGURED_" + i));
+                assertTrue(ingestHelper.getDefaultTypeFieldCache().size() <= 2, "default cache grew past its bound");
+            }
+        }
+
+        /**
+         * Verify that changing the default type discards the cached default fields, so they resolve to the new default.
+         */
+        @Test
+        void givenDefaultTypeChangedThenDefaultFieldsResolveToTheNewDefault() {
+            ingestHelper.setup(config);
+            assertSoleType(NumberType.class, ingestHelper.getDataTypes("UNCONFIGURED"));
+
+            ingestHelper.updateDatawaveTypes(null, NoOpType.class.getName());
+
+            assertEquals(0, ingestHelper.getDefaultTypeFieldCache().size());
+            assertSoleType(NoOpType.class, ingestHelper.getDataTypes("UNCONFIGURED"));
+        }
+
+        /**
+         * Verify that a field which gains a type of its own moves out of the default-type cache on its next lookup.
+         */
+        @Test
+        void givenDefaultFieldLaterConfiguredThenItResolvesToItsOwnType() {
+            ingestHelper.setup(config);
+            assertSoleType(NumberType.class, ingestHelper.getDataTypes("LATE_FIELD"));
+
+            ingestHelper.updateDatawaveTypes("LATE_FIELD", DateType.class.getName());
+
+            assertSoleType(DateType.class, ingestHelper.getDataTypes("LATE_FIELD"));
+            assertTrue(ingestHelper.isDataTypeField("LATE_FIELD"));
+            assertNull(ingestHelper.getDefaultTypeFieldCache().get("LATE_FIELD"));
         }
     }
 
