@@ -14,6 +14,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import datawave.data.type.LcNoDiacriticsType;
+import datawave.data.type.NoOpType;
 import datawave.test.framework.generators.id.ModuloEventIdGenerator;
 import datawave.test.framework.generators.value.PresetGenerator;
 
@@ -132,6 +133,24 @@ public class FieldMetadataTest {
 
         // a value with no backing events resolves to empty rather than failing
         assertEquals(List.of(), metadata.getEventIdsForValue("absent"));
+    }
+
+    @Test
+    void testEventIdsForNormalizedValueReflectsLaterChanges() {
+        FieldMetadata metadata = new FieldMetadata("A");
+        metadata.setNormalizers(List.of(new LcNoDiacriticsType()));
+        metadata.setValues(List.of("Alpha", "alpha", "other"));
+        metadata.setEventIds(List.of(1, 2, 3));
+        assertEquals(List.of(1, 2), metadata.getEventIdsForNormalizedValue("alpha"));
+
+        metadata.setNormalizers(List.of(new NoOpType()));
+        assertEquals(List.of(2), metadata.getEventIdsForNormalizedValue("alpha"));
+
+        metadata.setValues(List.of("alpha", "other"));
+        assertEquals(List.of(1, 3), metadata.getEventIdsForNormalizedValue("alpha"));
+
+        metadata.setEventIds(List.of(7, 8));
+        assertEquals(List.of(7), metadata.getEventIdsForNormalizedValue("alpha"));
     }
 
     /**

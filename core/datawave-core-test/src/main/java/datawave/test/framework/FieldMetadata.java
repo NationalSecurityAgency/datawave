@@ -7,6 +7,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 import org.apache.commons.lang3.builder.EqualsBuilder;
 import org.apache.commons.lang3.builder.HashCodeBuilder;
@@ -63,6 +65,7 @@ public class FieldMetadata {
 
     // built on first use and discarded whenever the values or event ids change, so repeated query generation does not rescan the event ids per value
     private Map<String,List<Integer>> eventIdsByValue = null;
+    private Map<String,List<Integer>> eventIdsByNormalizedValue = null;
 
     private boolean isFieldNumeric = false;
     private ValueGenerator<?> valueGenerator;
@@ -85,6 +88,7 @@ public class FieldMetadata {
     public void setNormalizers(List<Type<?>> normalizers) {
         Preconditions.checkNotNull(normalizers, "normalizers cannot be null");
         this.normalizers = List.copyOf(normalizers);
+        this.eventIdsByNormalizedValue = null;
         addTypeColumnIfNormalized();
     }
 
@@ -123,6 +127,7 @@ public class FieldMetadata {
         Preconditions.checkArgument(!values.isEmpty(), "values cannot be empty");
         this.values = List.copyOf(values);
         this.eventIdsByValue = null;
+        this.eventIdsByNormalizedValue = null;
     }
 
     public void setValueGenerator(ValueGenerator<?> valueGenerator) {
@@ -232,8 +237,7 @@ public class FieldMetadata {
         for (int i = 0; i < valuesPerField; i++) {
             generated.add(String.valueOf(valueGenerator.next()));
         }
-        values = List.copyOf(generated);
-        eventIdsByValue = null;
+        setValues(generated);
     }
 
     public List<Integer> getEventIds() {
@@ -248,6 +252,7 @@ public class FieldMetadata {
             eventIdIndex.put(eventIds.get(i), i);
         }
         this.eventIdsByValue = null;
+        this.eventIdsByNormalizedValue = null;
     }
 
     /**
@@ -284,10 +289,37 @@ public class FieldMetadata {
      */
     public List<Integer> getEventIdsForValue(String value) {
         Preconditions.checkNotNull(value, "Cannot find event ids for a null value");
+        return getEventIdsByValue().getOrDefault(value, List.of());
+    }
+
+    /**
+     * Get the union of event ids for all raw field values that normalize to the given value.
+     *
+     * @param normalizedValue
+     *            the value used by the query plan
+     * @return matching event ids in ascending order
+     */
+    public List<Integer> getEventIdsForNormalizedValue(String normalizedValue) {
+        if (eventIdsByNormalizedValue == null) {
+            Map<String,Set<Integer>> matches = new HashMap<>();
+            getEventIdsByValue().forEach((value, ids) -> {
+                for (Type<?> normalizer : normalizers) {
+                    String normalized = normalizer.normalize(value);
+                    matches.computeIfAbsent(normalized, key -> new TreeSet<>()).addAll(ids);
+                }
+            });
+            Map<String,List<Integer>> indexedIds = new HashMap<>();
+            matches.forEach((value, ids) -> indexedIds.put(value, List.copyOf(ids)));
+            eventIdsByNormalizedValue = indexedIds;
+        }
+        return eventIdsByNormalizedValue.getOrDefault(normalizedValue, List.of());
+    }
+
+    private Map<String,List<Integer>> getEventIdsByValue() {
         if (eventIdsByValue == null) {
             eventIdsByValue = indexEventIdsByValue();
         }
-        return eventIdsByValue.getOrDefault(value, List.of());
+        return eventIdsByValue;
     }
 
     /**
