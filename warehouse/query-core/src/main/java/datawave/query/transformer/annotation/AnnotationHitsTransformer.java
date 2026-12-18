@@ -48,6 +48,7 @@ import datawave.query.attributes.Attribute;
 import datawave.query.attributes.Attributes;
 import datawave.query.attributes.Content;
 import datawave.query.attributes.Document;
+import datawave.query.common.grouping.DocumentGrouper;
 import datawave.query.config.ShardQueryConfiguration;
 import datawave.query.function.RemoveGroupingContext;
 import datawave.query.iterator.profile.FinalDocumentTrackingIterator;
@@ -366,9 +367,11 @@ public class AnnotationHitsTransformer extends DocumentTransform.DefaultDocument
             }
             return keyDocumentEntry;
         } finally {
-            // strip anything we forced into the Document to complete the query
-            stripGroupingNotation(keyDocumentEntry);
-            removeForcedFields(keyDocumentEntry);
+            // Partial group fields and their contexts belong to the grouping iterator, even when annotation enrichment requested the same fields.
+            if (!DocumentGrouper.isGroupedDocument(keyDocumentEntry.getValue())) {
+                stripGroupingNotation(keyDocumentEntry);
+                removeForcedFields(keyDocumentEntry);
+            }
         }
     }
 
