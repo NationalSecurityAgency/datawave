@@ -6,7 +6,8 @@ import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.recipes.shared.SharedCountListener;
 import org.apache.curator.framework.recipes.shared.SharedCountReader;
 import org.apache.curator.framework.state.ConnectionState;
-import org.apache.log4j.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import datawave.core.common.cache.SharedCacheCoordinator;
 
@@ -19,7 +20,7 @@ import datawave.core.common.cache.SharedCacheCoordinator;
  */
 public class MetadataHelperCacheManagementListener {
 
-    private static final Logger log = Logger.getLogger(MetadataHelperCacheManagementListener.class);
+    private static final Logger log = LoggerFactory.getLogger(MetadataHelperCacheManagementListener.class);
 
     private final String zookeepers;
     private final MetadataCacheManager metadataCacheManager;
@@ -37,7 +38,7 @@ public class MetadataHelperCacheManagementListener {
     }
 
     private SharedCacheCoordinator registerCacheListener(final String metadataTableName) {
-        log.debug("created CacheManagement listener for table:" + metadataTableName);
+        log.debug("created CacheManagement listener for table: {}", metadataTableName);
         final SharedCacheCoordinator watcher = new SharedCacheCoordinator(metadataTableName, this.zookeepers, 30, 300, 10);
         try {
             watcher.start();
@@ -50,29 +51,19 @@ public class MetadataHelperCacheManagementListener {
             watcher.registerCounter(metadataTableName, new SharedCountListener() {
                 @Override
                 public void stateChanged(CuratorFramework client, ConnectionState newState) {
-                    if (log.isTraceEnabled()) {
-                        log.trace("stateChanged(" + client + ", " + newState + ")");
-                    }
+                    log.trace("stateChanged({}, {})", client, newState);
                 }
 
                 @Override
                 public void countHasChanged(SharedCountReader sharedCount, int newCount) throws Exception {
-                    if (log.isDebugEnabled()) {
-                        StringBuilder buf = new StringBuilder();
-                        buf.append("countHasChanged from ");
-                        try {
-                            buf.append(sharedCount != null ? sharedCount.getCount() : null);
-                        } catch (Throwable th) {
-                            buf.append(th);
-                        }
-                        buf.append(" to " + newCount + " for " + metadataTableName);
-                        log.debug(buf.toString());
+                    if (log.isTraceEnabled()) {
+                        log.trace("countHasChanged from {} to {} for {}", currentCount(sharedCount), newCount, metadataTableName);
                     }
                     if (!watcher.checkCounter(metadataTableName, newCount)) {
-                        log.debug("will evictCaches for " + metadataTableName);
+                        log.debug("will evictCaches for {}", metadataTableName);
                         metadataCacheManager.evictCaches();
                     } else {
-                        log.debug("did not evictCaches for " + metadataTableName);
+                        log.trace("did not evictCaches for {}", metadataTableName);
                     }
                 }
             });
@@ -85,6 +76,14 @@ public class MetadataHelperCacheManagementListener {
         return watcher;
     }
 
+    private static Object currentCount(SharedCountReader sharedCount) {
+        try {
+            return sharedCount != null ? sharedCount.getCount() : null;
+        } catch (Throwable th) {
+            return th;
+        }
+    }
+
     /**
      * Cleans up {@link SharedCacheCoordinator}s used by this class. This method should be named as the "destroy-method" when this class is declared as a Spring
      * bean.
@@ -95,7 +94,7 @@ public class MetadataHelperCacheManagementListener {
             try {
                 watcher.stop();
             } catch (Exception e) {
-                log.error("Unable to shutdown cache coordinator: " + e.getMessage(), e);
+                log.error("Unable to shutdown cache coordinator: {}", e.getMessage(), e);
             }
         }
     }
