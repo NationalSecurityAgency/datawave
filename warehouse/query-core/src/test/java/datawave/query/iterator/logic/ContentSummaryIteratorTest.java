@@ -79,7 +79,7 @@ public class ContentSummaryIteratorTest {
         b64s.close();
         bos.close();
         Value value = new Value(bos.toByteArray());
-        Map.Entry<Key,Value> entry = new AbstractMap.SimpleEntry<>(key, value);
+        Map.Entry<Key,Value> entry = Map.entry(key, value);
         source.add(entry);
     }
 

@@ -23,7 +23,6 @@ import java.util.TimeZone;
 
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.log4j.Logger;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -58,6 +57,7 @@ import datawave.microservice.query.Query;
 import datawave.microservice.query.QueryImpl;
 import datawave.microservice.query.config.QueryProperties;
 import datawave.microservice.query.executor.QueryExecutor;
+import datawave.microservice.query.executor.QueryExecutorTestData;
 import datawave.microservice.query.executor.config.ExecutorProperties;
 import datawave.microservice.query.messaging.QueryResultsManager;
 import datawave.microservice.query.remote.QueryRequest;
@@ -70,11 +70,9 @@ import datawave.microservice.querymetric.BaseQueryMetric;
 import datawave.microservice.querymetric.QueryMetricClient;
 import datawave.microservice.querymetric.QueryMetricFactory;
 import datawave.microservice.querymetric.QueryMetricFactoryImpl;
-import datawave.query.testframework.AccumuloSetup;
 import datawave.query.testframework.CitiesDataType;
 import datawave.query.testframework.DataTypeHadoopConfig;
 import datawave.query.testframework.FieldConfig;
-import datawave.query.testframework.FileType;
 import datawave.query.testframework.GenericCityFields;
 
 @ExtendWith(SpringExtension.class)
@@ -85,10 +83,6 @@ public class FindWorkTest {
     private static final Logger log = Logger.getLogger(FindWorkTest.class);
 
     private static DataTypeHadoopConfig dataType;
-    private static List<TestAccumuloSetup> dataToCleanup = new ArrayList<>();
-
-    @Autowired
-    public TestAccumuloSetup accumuloSetup;
 
     @Autowired
     private QueryLogicFactory queryLogicFactory;
@@ -184,16 +178,6 @@ public class FindWorkTest {
         return query;
     }
 
-    @AfterAll
-    public static void cleanupData() {
-        synchronized (dataToCleanup) {
-            for (TestAccumuloSetup setup : dataToCleanup) {
-                setup.after();
-            }
-            dataToCleanup.clear();
-        }
-    }
-
     private void testCreateOrphans(TaskStates.TASK_STATE initialState, QueryStatus.CREATE_STAGE initialStage, TaskStates.TASK_STATE expectedState,
                     QueryRequest.Method expectedAction) throws Exception {
         TaskKey key = storageService.createQuery(TEST_POOL, getQuery(), null, Collections.singleton(CitiesDataType.getTestAuths()), 20);
@@ -285,23 +269,6 @@ public class FindWorkTest {
         QueryStatus status = storageService.getQueryStatus(queryId);
         if (status.getQueryState() == QueryStatus.QUERY_STATE.FAIL) {
             throw new RuntimeException(status.getFailureMessage() + " : " + status.getStackTrace());
-        }
-    }
-
-    public static class TestAccumuloSetup extends AccumuloSetup {
-
-        @Override
-        public void after() {
-            super.after();
-        }
-
-        @Override
-        public void before() {
-            try {
-                super.before();
-            } catch (Throwable throwable) {
-                throw new RuntimeException(throwable);
-            }
         }
     }
 
@@ -399,20 +366,8 @@ public class FindWorkTest {
 
         @Bean
         @Primary
-        TestAccumuloSetup testAccumuloSetup() throws Exception {
-            TestAccumuloSetup accumuloSetup = new TestAccumuloSetup();
-            accumuloSetup.before();
-            accumuloSetup.setData(FileType.CSV, dataType);
-            synchronized (dataToCleanup) {
-                dataToCleanup.add(accumuloSetup);
-            }
-            return accumuloSetup;
-        }
-
-        @Bean
-        @Primary
-        public AccumuloClient testClient(TestAccumuloSetup accumuloSetup) throws Exception {
-            return accumuloSetup.loadTables(log);
+        public AccumuloClient testClient() throws Exception {
+            return QueryExecutorTestData.loadTables(dataType, log);
         }
 
         @Bean
