@@ -56,6 +56,28 @@ public class TestLuceneToJexlQueryParser {
     }
 
     @Test
+    public void testTimeFunctionWithFields() throws ParseException {
+        assertEquals("filter:timeFunction(EVENT_DATE, BIRTH_DATE, '-', '>', 259200000)",
+                        parseQuery("#TIME_FUNCTION(EVENT_DATE, BIRTH_DATE, '-', '>', 259200000)"));
+    }
+
+    @Test
+    public void testTimeFunctionWithInlineTimeFunctions() throws ParseException {
+        assertEquals("filter:timeFunction(EVENT_DATE, arg:today(), '-', '>', 259200000)",
+                        parseQuery("#TIME_FUNCTION(EVENT_DATE, TODAY(), '-', '>', 259200000)"));
+        assertEquals("filter:timeFunction(arg:now(), EVENT_DATE, '-', '>', 259200000)", parseQuery("#TIME_FUNCTION(NOW(), EVENT_DATE, '-', '>', 259200000)"));
+        assertEquals("filter:timeFunction(arg:now(), arg:today(), '-', '<', 1)", parseQuery("#TIME_FUNCTION(NOW(), TODAY(), '-', '<', 1)"));
+        // case-insensitive, inner whitespace ignored
+        assertEquals("filter:timeFunction(EVENT_DATE, arg:today(), '-', '>', 1)", parseQuery("#TIME_FUNCTION(EVENT_DATE, today( ), '-', '>', 1)"));
+        assertEquals("filter:timeFunction(EVENT_DATE, arg:now(), '-', '>', 1)", parseQuery("#TIME_FUNCTION(EVENT_DATE, Now(), '-', '>', 1)"));
+    }
+
+    @Test
+    public void testTimeFunctionWithInvalidInlineFunction() {
+        assertThrows(ParseException.class, () -> parseQuery("#TIME_FUNCTION(EVENT_DATE, TODAY(1), '-', '>', 1)"));
+    }
+
+    @Test
     public void testMatchesInGroupFunctionQuoting() throws ParseException {
         assertEquals("grouping:matchesInGroup(FOO, 'foo', BAR, 'bar')", parseQuery("#MATCHES_IN_GROUP(FOO, 'foo', BAR, 'bar')"));
         assertEquals("grouping:matchesInGroup(FOO, 'foo', BAR, 'bar')", parseQuery("#MATCHES_IN_GROUP(FOO, foo, BAR, bar)"));
