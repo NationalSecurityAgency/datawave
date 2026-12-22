@@ -34,8 +34,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import datawave.accumulo.inmemory.InMemoryAccumulo;
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
-import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.ingest.data.config.ingest.AccumuloHelper;
 
 public class ShardReindexVerificationMapperTest {
@@ -46,7 +47,7 @@ public class ShardReindexVerificationMapperTest {
     private ShardReindexVerificationMapper mapper;
     private Mapper.Context context;
     private Configuration config;
-    private InMemoryInstance instance;
+    private InMemoryAccumulo instance;
     private InMemoryAccumuloClient accumuloClient;
 
     private List<String> dataOptions;
@@ -60,7 +61,7 @@ public class ShardReindexVerificationMapperTest {
         config = new Configuration();
         context = mock(Mapper.Context.class);
 
-        instance = new InMemoryInstance(this.getClass().toString());
+        instance = InMemoryAccumuloCache.getDefault().getOrCreate(this.getClass().toString());
         accumuloClient = new InMemoryAccumuloClient("root", instance);
 
         lenient().doReturn(config).when(context).getConfiguration();
