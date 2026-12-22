@@ -3,7 +3,6 @@ package datawave.ingest.mapreduce.handler;
 import java.io.IOException;
 
 import org.apache.accumulo.core.data.Value;
-import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.TaskInputOutputContext;
 
 import com.google.common.collect.Multimap;
@@ -24,11 +23,8 @@ import datawave.ingest.mapreduce.job.writer.ContextWriter;
 public interface ExtendedDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> extends DataTypeHandler<KEYIN> {
 
     Value NULL_VALUE = new Value(new byte[0]);
-    String FULL_CONTENT_LOCALITY_NAME = "fullcontent";
-    String FULL_CONTENT_COLUMN_FAMILY = "d";
+
     /* TODO Make a clearer definition of full content indexers */
-    String TERM_FREQUENCY_LOCALITY_NAME = "termfrequency";
-    Text TERM_FREQUENCY_COLUMN_FAMILY = new Text("tf");
 
     long process(KEYIN key, RawRecordContainer event, Multimap<String,NormalizedContentInterface> fields,
                     TaskInputOutputContext<KEYIN,? extends RawRecordContainer,KEYOUT,VALUEOUT> context, ContextWriter<KEYOUT,VALUEOUT> contextWriter)

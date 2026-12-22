@@ -209,7 +209,7 @@ public class SSDeepDiscoveryQueryLogic extends BaseQueryLogic<DiscoveredSSDeep> 
         discoveryDelegate.setResponseObjectFactory(responseObjectFactory);
     }
 
-    public void setMarkingFunctions(MarkingFunctions markingFunctions) {
+    public void setMarkingFunctions(MarkingFunctions<?> markingFunctions) {
         discoveryDelegate.setMarkingFunctions(markingFunctions);
     }
 
@@ -492,8 +492,8 @@ public class SSDeepDiscoveryQueryLogic extends BaseQueryLogic<DiscoveredSSDeep> 
     }
 
     @Override
-    public boolean isLongRunningQuery() {
-        return discoveryDelegate.isLongRunningQuery();
+    public boolean isIntermediateEmptyPagesEnabled() {
+        return discoveryDelegate.isIntermediateEmptyPagesEnabled();
     }
 
     @Override

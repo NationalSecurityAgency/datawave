@@ -1,6 +1,6 @@
 package datawave.test.index;
 
-import static datawave.util.TableName.SHARD_INDEX;
+import static datawave.table.constants.TableName.SHARD_INDEX;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -17,7 +17,7 @@ import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.IteratorUtil;
 import org.junit.jupiter.api.Test;
 
-import datawave.test.MacTestUtil;
+import datawave.test.framework.util.MacTestUtil;
 
 public class TruncatedIndexTest extends IndexConversionUtils implements IndexConversionTests {
 

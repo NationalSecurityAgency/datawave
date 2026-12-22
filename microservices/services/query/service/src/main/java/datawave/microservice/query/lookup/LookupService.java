@@ -48,7 +48,7 @@ import datawave.microservice.query.stream.listener.StreamingResponseListener;
 import datawave.query.data.UUIDType;
 import datawave.security.authorization.AuthorizationException;
 import datawave.security.authorization.ProxiedUserDetails;
-import datawave.security.util.ProxiedEntityUtils;
+import datawave.security.util.DnUtils;
 import datawave.webservice.query.exception.BadRequestQueryException;
 import datawave.webservice.query.exception.DatawaveErrorCode;
 import datawave.webservice.query.exception.NoResultsQueryException;
@@ -134,7 +134,7 @@ public class LookupService {
      */
     public void lookupUUID(MultiValueMap<String,String> parameters, String pool, DatawaveUserDetails currentUser, StreamingResponseListener listener)
                     throws QueryException {
-        String user = ProxiedEntityUtils.getShortName(currentUser.getPrimaryUser().getName());
+        String user = DnUtils.getShortName(currentUser.getPrimaryUser().getName());
         if (log.isDebugEnabled()) {
             log.info("Request: lookupUUID from {} with params: {}", user, parameters);
         } else {
@@ -188,7 +188,7 @@ public class LookupService {
      *             if there is an unknown error
      */
     public BaseQueryResponse lookupUUID(MultiValueMap<String,String> parameters, String pool, DatawaveUserDetails currentUser) throws QueryException {
-        String user = ProxiedEntityUtils.getShortName(currentUser.getPrimaryUser().getName());
+        String user = DnUtils.getShortName(currentUser.getPrimaryUser().getName());
         if (log.isDebugEnabled()) {
             log.info("Request: lookupUUID from {} with params: {}", user, parameters);
         } else {
@@ -245,7 +245,7 @@ public class LookupService {
      */
     public <T> T lookupContentUUID(MultiValueMap<String,String> parameters, String pool, DatawaveUserDetails currentUser, StreamingResponseListener listener)
                     throws QueryException {
-        String user = ProxiedEntityUtils.getShortName(currentUser.getPrimaryUser().getName());
+        String user = DnUtils.getShortName(currentUser.getPrimaryUser().getName());
         if (log.isDebugEnabled()) {
             log.info("Request: lookupContentUUID from {} with params: {}", user, parameters);
         } else {
@@ -300,7 +300,7 @@ public class LookupService {
      *             if there is an unknown error
      */
     public BaseQueryResponse lookupContentUUID(MultiValueMap<String,String> parameters, String pool, DatawaveUserDetails currentUser) throws QueryException {
-        String user = ProxiedEntityUtils.getShortName(currentUser.getPrimaryUser().getName());
+        String user = DnUtils.getShortName(currentUser.getPrimaryUser().getName());
         if (log.isDebugEnabled()) {
             log.info("Request: lookupContentUUID from {} with params: {}", user, parameters);
         } else {
@@ -394,7 +394,7 @@ public class LookupService {
         String queryLogicName = null;
 
         // make sure there aren't too many terms to lookup
-        if (lookupProperties.getBatchLookupLimit() > 0 && lookupUUIDPairs.size() <= lookupProperties.getBatchLookupLimit()) {
+        if (lookupProperties.getBatchLookupUpperLimit() > 0 && lookupUUIDPairs.size() <= lookupProperties.getBatchLookupUpperLimit()) {
 
             // validate each of the uuid pairs
             for (String uuidPair : lookupUUIDPairs) {
@@ -409,7 +409,7 @@ public class LookupService {
                     if (!field.isEmpty() && !value.isEmpty()) {
 
                         // is this a supported uuid type/field?
-                        UUIDType uuidType = lookupProperties.getTypes().get(field.toUpperCase());
+                        UUIDType uuidType = lookupProperties.getUuidTypes().get(field.toUpperCase());
                         if (uuidType != null) {
                             if (queryLogicName == null) {
                                 queryLogicName = uuidType.getQueryLogic(uuidTypeContext);
@@ -451,7 +451,7 @@ public class LookupService {
         }
         // too many terms to lookup
         else {
-            String message = "The " + lookupUUIDPairs.size() + " specified UUIDs exceed the maximum number of " + lookupProperties.getBatchLookupLimit()
+            String message = "The " + lookupUUIDPairs.size() + " specified UUIDs exceed the maximum number of " + lookupProperties.getBatchLookupUpperLimit()
                             + " allowed for a given lookup request";
             log.error(message);
             throw new BadRequestQueryException(new IllegalArgumentException(message), HttpStatus.SC_BAD_REQUEST + "-1");
@@ -533,7 +533,7 @@ public class LookupService {
 
     protected void setupEventQueryParameters(MultiValueMap<String,String> parameters, LookupQueryLogic<?> queryLogic, DatawaveUserDetails currentUser)
                     throws AuthorizationException {
-        String user = ProxiedEntityUtils.getShortName(currentUser.getPrimaryUser().getName());
+        String user = DnUtils.getShortName(currentUser.getPrimaryUser().getName());
         final String queryName = user + "-" + UUID.randomUUID().toString();
 
         final String endDate;
@@ -657,14 +657,14 @@ public class LookupService {
     private List<String> createContentQueries(Set<String> contentLookupTerms) {
         List<String> contentQueries = new ArrayList<>();
 
-        Iterables.partition(contentLookupTerms, lookupProperties.getBatchLookupLimit())
+        Iterables.partition(contentLookupTerms, lookupProperties.getBatchLookupUpperLimit())
                         .forEach(termBatch -> contentQueries.add(String.join(CONTENT_QUERY_TERM_SEPARATOR, termBatch)));
 
         return contentQueries;
     }
 
     protected void setContentQueryParameters(MultiValueMap<String,String> parameters, DatawaveUserDetails currentUser) {
-        String user = ProxiedEntityUtils.getShortName(currentUser.getPrimaryUser().getName());
+        String user = DnUtils.getShortName(currentUser.getPrimaryUser().getName());
 
         setOptionalQueryParameters(parameters);
 

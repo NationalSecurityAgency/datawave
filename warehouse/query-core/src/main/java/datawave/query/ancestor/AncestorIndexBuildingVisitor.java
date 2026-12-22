@@ -25,8 +25,8 @@ import datawave.query.function.Equality;
 import datawave.query.iterator.waitwindow.WaitWindowObserver;
 import datawave.query.jexl.JexlASTHelper;
 import datawave.query.jexl.visitors.IteratorBuildingVisitor;
-import datawave.query.tld.TLD;
 import datawave.query.util.IteratorToSortedKeyValueIterator;
+import datawave.table.util.TLD;
 
 /**
  * Custom IndexBuildingVisitor that will expand (simulate) fi indexes into the entire branch of the document
@@ -86,13 +86,13 @@ public class AncestorIndexBuildingVisitor extends IteratorBuildingVisitor {
         String value = null == objValue ? "null" : objValue.toString();
 
         StringBuilder builder = new StringBuilder("fi");
-        builder.append(NULL_DELIMETER).append(identifier);
+        builder.append(NULL_DELIMITER).append(identifier);
 
         Text cf = new Text(builder.toString());
 
         builder = new StringBuilder(value);
 
-        builder.append(NULL_DELIMETER).append(endKey.getColumnFamily());
+        builder.append(NULL_DELIMITER).append(endKey.getColumnFamily());
         Text cq = new Text(builder.toString());
 
         return new Key(endKey.getRow(), cf, cq, endKey.getTimestamp());
@@ -331,11 +331,11 @@ public class AncestorIndexBuildingVisitor extends IteratorBuildingVisitor {
         String fieldValuie = null == objValue ? "null" : objValue.toString();
 
         StringBuilder builder = new StringBuilder("fi");
-        builder.append(NULL_DELIMETER).append(fieldName);
+        builder.append(NULL_DELIMITER).append(fieldName);
         Text cf = new Text(builder.toString());
 
         builder = new StringBuilder(fieldValuie);
-        builder.append(NULL_DELIMETER).append(dataType).append(NULL_DELIMETER).append(uid);
+        builder.append(NULL_DELIMITER).append(dataType).append(NULL_DELIMITER).append(uid);
         Text cq = new Text(builder.toString());
 
         return new Key(row, cf, cq, timestamp);

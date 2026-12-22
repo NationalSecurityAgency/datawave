@@ -1,15 +1,15 @@
 package datawave.query.jexl.visitors;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.fail;
+
 import java.util.Collections;
 import java.util.Set;
 
 import org.apache.commons.jexl3.parser.ASTJexlScript;
 import org.apache.commons.jexl3.parser.JexlNode;
 import org.apache.commons.jexl3.parser.ParseException;
-import org.junit.Assert;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.ExpectedException;
+import org.junit.jupiter.api.Test;
 
 import com.google.common.collect.Sets;
 
@@ -22,9 +22,6 @@ import datawave.test.JexlNodeAssert;
 public class RegexFunctionVisitorTest {
 
     private final ASTValidator validator = new ASTValidator();
-
-    @Rule
-    public final ExpectedException exception = ExpectedException.none();
 
     // expected base cases -- single fielded
 
@@ -44,12 +41,34 @@ public class RegexFunctionVisitorTest {
     public void testRewriteSingleFieldedExcludeRegex() throws ParseException {
         Set<String> indexOnlyFields = Collections.singleton("FIELDA");
         String query = "FOO == 'bar' && filter:excludeRegex(FIELDA, 'ba.*')";
-        String expected = "FOO == 'bar' && FIELDA !~ 'ba.*'";
+        String expected = "FOO == 'bar' && !(FIELDA =~ 'ba.*')";
         assertVisitorResult(query, expected, indexOnlyFields);
 
         query = "FOO == 'bar' || filter:excludeRegex(FIELDA, 'ba.*')";
-        expected = "FOO == 'bar' || FIELDA !~ 'ba.*'";
+        expected = "FOO == 'bar' || !(FIELDA =~ 'ba.*')";
         assertVisitorResult(query, expected, indexOnlyFields);
+    }
+
+    @Test
+    public void testRewriteNegatedExcludeRegex() throws ParseException {
+        Set<String> indexOnlyFields = Collections.singleton("FIELDA");
+        assertVisitorResult("FOO == 'bar' && !(filter:excludeRegex(FIELDA, 'ba.*'))", "FOO == 'bar' && !(!(FIELDA =~ 'ba.*'))", indexOnlyFields);
+        assertVisitorResult("FOO == 'bar' && !(!(filter:excludeRegex(FIELDA, 'ba.*')))", "FOO == 'bar' && !(!(!(FIELDA =~ 'ba.*')))", indexOnlyFields);
+    }
+
+    @Test
+    public void testRewriteNegatedMultiFieldedExcludeRegex() throws ParseException {
+        Set<String> indexOnlyFields = Collections.singleton("FIELDA");
+        assertVisitorResult("FOO == 'bar' && !(filter:excludeRegex(FIELDA||FIELDB, 'ba.*'))", "FOO == 'bar' && !(!(FIELDA =~ 'ba.*') && !(FIELDB =~ 'ba.*'))",
+                        indexOnlyFields);
+        assertVisitorResult("FOO == 'bar' && !(filter:excludeRegex(FIELDA&&FIELDB, 'ba.*'))", "FOO == 'bar' && !(!(FIELDA =~ 'ba.*') || !(FIELDB =~ 'ba.*'))",
+                        indexOnlyFields);
+    }
+
+    @Test
+    public void testNegatedExcludeRegexNotIndexOnly() throws ParseException {
+        String query = "FOO == 'bar' && !(filter:excludeRegex(FIELDB, 'ba.*'))";
+        assertVisitorResult(query, query, Collections.singleton("FIELDA"));
     }
 
     // expected base cases -- multi fielded
@@ -94,11 +113,11 @@ public class RegexFunctionVisitorTest {
     public void testRewriteHeteroIndexOnlyFieldsExcludeRegex() throws ParseException {
         Set<String> indexOnlyFields = Sets.newHashSet("FIELDA", "FIELDB");
         String query = "FOO == 'bar' && filter:excludeRegex(FIELDA||FIELDB||FIELDC, 'ba.*')";
-        String expected = "FOO == 'bar' && FIELDA !~ 'ba.*' && FIELDB !~ 'ba.*' && FIELDC !~ 'ba.*'";
+        String expected = "FOO == 'bar' && !(FIELDA =~ 'ba.*') && !(FIELDB =~ 'ba.*') && !(FIELDC =~ 'ba.*')";
         assertVisitorResult(query, expected, indexOnlyFields);
 
         query = "FOO == 'bar' || filter:excludeRegex(FIELDA||FIELDB||FIELDC, 'ba.*')";
-        expected = "FOO == 'bar' || (FIELDA !~ 'ba.*' && FIELDB !~ 'ba.*' && FIELDC !~ 'ba.*')";
+        expected = "FOO == 'bar' || (!(FIELDA =~ 'ba.*') && !(FIELDB =~ 'ba.*') && !(FIELDC =~ 'ba.*'))";
         assertVisitorResult(query, expected, indexOnlyFields);
     }
 
@@ -118,11 +137,11 @@ public class RegexFunctionVisitorTest {
     public void testANDExcludeRegex() throws ParseException {
         Set<String> indexOnlyFields = Sets.newHashSet("FIELDA", "FIELDB");
         String query = "FOO == 'bar' && filter:excludeRegex(FIELDA&&FIELDB&&FIELDC, 'ba.*')";
-        String expected = "FOO == 'bar' && (FIELDA !~ 'ba.*' || FIELDB !~ 'ba.*' || FIELDC !~ 'ba.*')";
+        String expected = "FOO == 'bar' && (!(FIELDA =~ 'ba.*') || !(FIELDB =~ 'ba.*') || !(FIELDC =~ 'ba.*'))";
         assertVisitorResult(query, expected, indexOnlyFields);
 
         query = "FOO == 'bar' || filter:excludeRegex(FIELDA&&FIELDB&&FIELDC, 'ba.*')";
-        expected = "FOO == 'bar' || (FIELDA !~ 'ba.*' || FIELDB !~ 'ba.*' || FIELDC !~ 'ba.*')";
+        expected = "FOO == 'bar' || (!(FIELDA =~ 'ba.*') || !(FIELDB =~ 'ba.*') || !(FIELDC =~ 'ba.*'))";
         assertVisitorResult(query, expected, indexOnlyFields);
     }
 
@@ -130,11 +149,11 @@ public class RegexFunctionVisitorTest {
     public void testRewriteMultiFieldedExcludeRegex() throws ParseException {
         Set<String> indexOnlyFields = Sets.newHashSet("FIELDA", "FIELDB");
         String query = "FOO == 'bar' && filter:excludeRegex(FIELDA||FIELDB, 'ba.*')";
-        String expected = "FOO == 'bar' && (FIELDA !~ 'ba.*' && FIELDB !~ 'ba.*')";
+        String expected = "FOO == 'bar' && (!(FIELDA =~ 'ba.*') && !(FIELDB =~ 'ba.*'))";
         assertVisitorResult(query, expected, indexOnlyFields);
 
         query = "FOO == 'bar' || filter:excludeRegex(FIELDA||FIELDB, 'ba.*')";
-        expected = "FOO == 'bar' || (FIELDA !~ 'ba.*' && FIELDB !~ 'ba.*')";
+        expected = "FOO == 'bar' || (!(FIELDA =~ 'ba.*') && !(FIELDB =~ 'ba.*'))";
         assertVisitorResult(query, expected, indexOnlyFields);
     }
 
@@ -142,11 +161,11 @@ public class RegexFunctionVisitorTest {
     public void testRewriteMultiHeteroFieldedExcludeRegex() throws ParseException {
         Set<String> indexOnlyFields = Sets.newHashSet("FIELDA");
         String query = "FOO == 'bar' && filter:excludeRegex(FIELDA||FIELDB, 'ba.*')";
-        String expected = "FOO == 'bar' && (FIELDA !~ 'ba.*' && FIELDB !~ 'ba.*')";
+        String expected = "FOO == 'bar' && (!(FIELDA =~ 'ba.*') && !(FIELDB =~ 'ba.*'))";
         assertVisitorResult(query, expected, indexOnlyFields);
 
         query = "FOO == 'bar' || filter:excludeRegex(FIELDA||FIELDB, 'ba.*')";
-        expected = "FOO == 'bar' || (FIELDA !~ 'ba.*' && FIELDB !~ 'ba.*')";
+        expected = "FOO == 'bar' || (!(FIELDA =~ 'ba.*') && !(FIELDB =~ 'ba.*'))";
         assertVisitorResult(query, expected, indexOnlyFields);
     }
 
@@ -197,10 +216,9 @@ public class RegexFunctionVisitorTest {
 
     @Test
     public void testBadRegex() throws ParseException {
-        exception.expect(DatawaveFatalQueryException.class);
         Set<String> indexOnlyFields = Sets.newHashSet("FIELDA");
         String query = "FOO == 'bar' && filter:includeRegex(FIELDA, '(?#icu)Friendly')";
-        assertVisitorResult(query, query, indexOnlyFields);
+        assertThrows(DatawaveFatalQueryException.class, () -> assertVisitorResult(query, query, indexOnlyFields));
     }
 
     // legacy tests
@@ -229,7 +247,7 @@ public class RegexFunctionVisitorTest {
         try {
             validator.isValid(actual);
         } catch (InvalidQueryTreeException e) {
-            Assert.fail("Invalid query tree detected for script: " + JexlStringBuildingVisitor.buildQueryWithoutParse(actual));
+            fail("Invalid query tree detected for script: " + JexlStringBuildingVisitor.buildQueryWithoutParse(actual));
         }
     }
 }

@@ -19,7 +19,7 @@ import org.apache.commons.jexl3.parser.ASTJexlScript;
 
 import com.google.common.base.Preconditions;
 
-import datawave.next.stats.DocumentIteratorStats;
+import datawave.next.stats.DocIterStats;
 import datawave.query.jexl.JexlASTHelper;
 
 /**
@@ -43,7 +43,7 @@ public abstract class FieldIndexDataTestUtil {
     protected Key max;
 
     protected String query;
-    protected DocumentIteratorStats stats;
+    protected DocIterStats stats;
 
     protected void clearState() {
         data.clear();
@@ -138,6 +138,40 @@ public abstract class FieldIndexDataTestUtil {
         int index = 1000 + uid;
         Key key = new Key(row, "fi\0" + field, value + '\u0000' + datatype + '\u0000' + "uid-" + index, 10L);
         data.put(key, EMPTY_VALUE);
+    }
+
+    /**
+     * Write an explicit set of uids for the specified field and value, using the default datatype.
+     * <p>
+     * Unlike {@link #writeRange(String, String, int, int)} the uids need not be contiguous, which is how a fixture expresses terms whose hits interleave.
+     *
+     * @param field
+     *            the field
+     * @param value
+     *            the value
+     * @param uids
+     *            the uids to write
+     */
+    protected void writeIndices(String field, String value, int... uids) {
+        writeIndices(field, value, DEFAULT_DATATYPE, uids);
+    }
+
+    /**
+     * Write an explicit set of uids for the specified field, value and datatype
+     *
+     * @param field
+     *            the field
+     * @param value
+     *            the value
+     * @param datatype
+     *            the datatype
+     * @param uids
+     *            the uids to write
+     */
+    protected void writeIndices(String field, String value, String datatype, int... uids) {
+        for (int uid : uids) {
+            writeIndex(field, value, datatype, uid);
+        }
     }
 
     /**

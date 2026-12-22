@@ -3,7 +3,6 @@ package datawave.query.transformer;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.AbstractMap.SimpleEntry;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -23,7 +22,7 @@ import datawave.microservice.query.QueryImpl;
 import datawave.query.attributes.Document;
 import datawave.query.attributes.Numeric;
 import datawave.query.function.serializer.KryoDocumentSerializer;
-import datawave.util.TableName;
+import datawave.table.constants.TableName;
 import datawave.webservice.query.result.event.DefaultEvent;
 import datawave.webservice.query.result.event.DefaultField;
 import datawave.webservice.query.result.event.ResponseObjectFactory;
@@ -32,7 +31,7 @@ public class DocumentTransformerTest {
 
     // variables used to build the transformer
     private final Query query = new QueryImpl();
-    private final MarkingFunctions markingFunctions = MarkingFunctionsFactory.createMarkingFunctions();
+    private final MarkingFunctions<?> markingFunctions = MarkingFunctionsFactory.createMarkingFunctions();
     private final ResponseObjectFactory responseObjectFactory = new DefaultResponseObjectFactory();
     private final KryoDocumentSerializer serializer = new KryoDocumentSerializer();
 
@@ -71,7 +70,7 @@ public class DocumentTransformerTest {
     }
 
     private Map.Entry<Key,Value> createEntry() {
-        Map.Entry<Key,Document> entry = new SimpleEntry<>(documentKey, document);
+        Map.Entry<Key,Document> entry = Map.entry(documentKey, document);
         return serializer.apply(entry);
     }
 

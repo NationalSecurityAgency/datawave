@@ -36,7 +36,7 @@ public class DateContent extends Attribute<DateContent> implements Serializable 
     public DateContent(String dateContent, Key docKey, boolean toKeep) {
         super(docKey, toKeep);
         setValue(dateContent);
-        setNormalizedValue(dateContent);
+        setNormalizedValue();
         validate();
     }
 
@@ -79,9 +79,9 @@ public class DateContent extends Attribute<DateContent> implements Serializable 
         this.value = toCalendar(value);
     }
 
-    private void setNormalizedValue(String value) {
+    private void setNormalizedValue() {
         try {
-            this.normalizedValue = normalizer.normalize(value);
+            this.normalizedValue = normalizer.normalizeDelegateType(this.value.getTime());
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Cannot parse the date value " + this.value, e);
         }
@@ -111,7 +111,7 @@ public class DateContent extends Attribute<DateContent> implements Serializable 
         readMetadata(in);
         String readString = WritableUtils.readString(in);
         setValue(readString);
-        setNormalizedValue(readString);
+        setNormalizedValue();
         validate();
     }
 
@@ -164,7 +164,7 @@ public class DateContent extends Attribute<DateContent> implements Serializable 
         readMetadata(kryo, input);
         String stringValue = input.readString();
         setValue(stringValue);
-        setNormalizedValue(stringValue);
+        setNormalizedValue();
         validate();
     }
 

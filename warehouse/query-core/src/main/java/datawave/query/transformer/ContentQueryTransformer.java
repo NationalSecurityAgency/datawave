@@ -13,7 +13,6 @@ import org.apache.log4j.Logger;
 
 import datawave.core.query.logic.BaseQueryLogicTransformer;
 import datawave.marking.MarkingFunctions;
-import datawave.marking.MarkingFunctions.Exception;
 import datawave.microservice.query.Query;
 import datawave.query.table.parser.ContentKeyValueFactory;
 import datawave.query.table.parser.ContentKeyValueFactory.ContentKeyValue;
@@ -34,11 +33,11 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
     protected final Map<Metadata,String> metadataIdMap;
     protected final boolean decodeView;
 
-    public ContentQueryTransformer(Query query, MarkingFunctions markingFunctions, ResponseObjectFactory responseObjectFactory) {
+    public ContentQueryTransformer(Query query, MarkingFunctions<?> markingFunctions, ResponseObjectFactory responseObjectFactory) {
         this(query, markingFunctions, responseObjectFactory, false);
     }
 
-    public ContentQueryTransformer(Query query, MarkingFunctions markingFunctions, ResponseObjectFactory responseObjectFactory, boolean decodeView) {
+    public ContentQueryTransformer(Query query, MarkingFunctions<?> markingFunctions, ResponseObjectFactory responseObjectFactory, boolean decodeView) {
         super(markingFunctions);
         this.auths = new Authorizations(query.getQueryAuthorizations().split(","));
         this.responseObjectFactory = responseObjectFactory;
@@ -111,6 +110,13 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
         return metadataIdMap;
     }
 
+    /**
+     * Transforms content into an event with markings and column visibility on its fields.
+     *
+     * @param entry
+     *            the content entry
+     * @return the transformed event, or null when both the key and value are null
+     */
     @Override
     public EventBase transform(Entry<Key,Value> entry) {
 
@@ -124,7 +130,7 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
         ContentKeyValue ckv;
         try {
             ckv = ContentKeyValueFactory.parse(entry.getKey(), entry.getValue(), auths, markingFunctions);
-        } catch (Exception e1) {
+        } catch (MarkingFunctions.Exception e1) {
             throw new IllegalArgumentException("Unable to parse visibility", e1);
         }
 
@@ -142,6 +148,7 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
 
         // store the content in a field based on it's view name.
         field.setMarkings(ckv.getMarkings());
+        field.setColumnVisibility(ckv.getMarkings() == null ? null : ckv.getMarkings().toAccessExpression());
         field.setName(ckv.getViewName());
         field.setTimestamp(entry.getKey().getTimestamp());
         if (this.decodeView) {
@@ -160,6 +167,7 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
         if (identifier != null) {
             FieldBase idField = responseObjectFactory.getField();
             idField.setMarkings(ckv.getMarkings());
+            idField.setColumnVisibility(ckv.getMarkings() == null ? null : ckv.getMarkings().toAccessExpression());
             idField.setName("IDENTIFIER");
             idField.setTimestamp(entry.getKey().getTimestamp());
             idField.setValue(identifier);

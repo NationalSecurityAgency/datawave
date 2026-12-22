@@ -1,12 +1,11 @@
 package datawave.core.iterators;
 
 import static datawave.query.Constants.NULL;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
-import java.util.AbstractMap.SimpleEntry;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -20,7 +19,7 @@ import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.SortedKeyValueIterator;
 import org.apache.hadoop.io.Text;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 import datawave.query.iterator.SortedListKeyValueIterator;
 import datawave.query.postprocessing.tf.TermOffsetPopulator;
@@ -351,7 +350,7 @@ public class TermFrequencyFilterTest {
                 hits.add(tfIter.getTopKey());
                 tfIter.next();
             }
-            assertEquals("Expected to get 20 hits for field " + field + "but was " + hits.size(), 20, hits.size());
+            assertEquals(20, hits.size(), "Expected to get 20 hits for field " + field + "but was " + hits.size());
         }
     }
 
@@ -436,14 +435,14 @@ public class TermFrequencyFilterTest {
     public SortedListKeyValueIterator buildSourceWithNullValues() {
         List<Map.Entry<Key,Value>> baseSource = new ArrayList<>();
 
-        baseSource.add(new SimpleEntry<>(getTfKey(ROW, DT, "123.345.456", "FIELD_A", "value_a"), new Value()));
-        baseSource.add(new SimpleEntry<>(getTfKey(ROW, DT, "123.345.456", "FIELD_A", "value_b"), new Value()));
-        baseSource.add(new SimpleEntry<>(getTfKey(ROW, DT, "123.345.456", "FIELD_A", "value_c"), new Value()));
-        baseSource.add(new SimpleEntry<>(getTfKey(ROW, DT, "123.345.456", "FIELD_A", "val\0ue_d"), new Value()));
-        baseSource.add(new SimpleEntry<>(getTfKey(ROW, DT, "123.345.456.1", "FIELD_A", "value_a"), new Value()));
-        baseSource.add(new SimpleEntry<>(getTfKey(ROW, DT, "123.345.456.1", "FIELD_A", "value_b"), new Value()));
-        baseSource.add(new SimpleEntry<>(getTfKey(ROW, DT, "123.345.456.1", "FIELD_A", "val\0ue_c"), new Value()));
-        baseSource.add(new SimpleEntry<>(getTfKey(ROW, DT, "123.345.456.1", "FIELD_A", "value_d"), new Value()));
+        baseSource.add(Map.entry(getTfKey(ROW, DT, "123.345.456", "FIELD_A", "value_a"), new Value()));
+        baseSource.add(Map.entry(getTfKey(ROW, DT, "123.345.456", "FIELD_A", "value_b"), new Value()));
+        baseSource.add(Map.entry(getTfKey(ROW, DT, "123.345.456", "FIELD_A", "value_c"), new Value()));
+        baseSource.add(Map.entry(getTfKey(ROW, DT, "123.345.456", "FIELD_A", "val\0ue_d"), new Value()));
+        baseSource.add(Map.entry(getTfKey(ROW, DT, "123.345.456.1", "FIELD_A", "value_a"), new Value()));
+        baseSource.add(Map.entry(getTfKey(ROW, DT, "123.345.456.1", "FIELD_A", "value_b"), new Value()));
+        baseSource.add(Map.entry(getTfKey(ROW, DT, "123.345.456.1", "FIELD_A", "val\0ue_c"), new Value()));
+        baseSource.add(Map.entry(getTfKey(ROW, DT, "123.345.456.1", "FIELD_A", "value_d"), new Value()));
 
         return new SortedListKeyValueIterator(baseSource);
     }

@@ -20,7 +20,6 @@ import com.esotericsoftware.kryo.Kryo;
 import com.esotericsoftware.kryo.io.Input;
 import com.esotericsoftware.kryo.io.Output;
 
-import datawave.marking.MarkingFunctions;
 import datawave.query.collections.FunctionalSet;
 import datawave.query.jexl.DatawaveJexlContext;
 
@@ -37,10 +36,6 @@ public class Attributes extends AttributeBag<Attributes> implements Serializable
      * Should sizes of documents be tracked
      */
     private boolean trackSizes;
-
-    public MarkingFunctions getMarkingFunctions() {
-        return MarkingFunctions.Factory.createMarkingFunctions();
-    }
 
     protected Attributes() {
         this(true);
@@ -158,7 +153,7 @@ public class Attributes extends AttributeBag<Attributes> implements Serializable
             // Get the Class for the name of the class of the concrete Attribute
             Attribute<?> attr;
             try {
-                attr = (Attribute<?>) clz.getDeclaredConstructor().newInstance();
+                attr = (Attribute<?>) SerializationConstructors.constructor(clz).newInstance();
             } catch (InstantiationException | IllegalAccessException | NoSuchMethodException | InvocationTargetException e) {
                 throw new IOException(e);
             }
@@ -317,16 +312,12 @@ public class Attributes extends AttributeBag<Attributes> implements Serializable
         this.attributes = new LinkedHashSet<>();
         for (int i = 0; i < numAttrs; i++) {
 
-            String clazzName;
             int index = input.readInt(true);
-            if (index == 0) {
-                clazzName = input.readString();
-            } else {
-                clazzName = DatawaveAttributeIndex.getAttributeClassName(index);
+            Attribute<?> attr = DatawaveAttributeIndex.createAttribute(index);
+            if (attr == null) {
+                String clazzName = index == 0 ? input.readString() : DatawaveAttributeIndex.getAttributeClassName(index);
+                attr = createAttributeFromClassName(clazzName);
             }
-
-            // create the attribute and populate from the input
-            Attribute<?> attr = createAttributeFromClassName(clazzName);
             attr.read(kryo, input);
 
             // Add the attribute back to the Set
@@ -356,7 +347,7 @@ public class Attributes extends AttributeBag<Attributes> implements Serializable
         if (Attribute.class.isAssignableFrom(clz)) {
             // Get an instance of the concrete Attribute
             try {
-                attr = (Attribute<?>) clz.getDeclaredConstructor().newInstance();
+                attr = (Attribute<?>) SerializationConstructors.constructor(clz).newInstance();
             } catch (InstantiationException | IllegalAccessException | NoSuchMethodException | InvocationTargetException e) {
                 throw new RuntimeException(e);
             }
