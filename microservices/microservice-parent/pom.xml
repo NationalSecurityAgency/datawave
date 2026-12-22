@@ -3,7 +3,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>gov.nsa.datawave.microservice</groupId>
     <artifactId>datawave-microservice-parent</artifactId>
-    <version>4.0.14-SNAPSHOT</version>
+    <version>4.0.17-SNAPSHOT</version>
     <packaging>pom</packaging>
     <name>DataWave Microservices Parent</name>
     <description>DataWave microservices provide functionality previously contained in the DataWave
@@ -19,7 +19,7 @@
     <scm>
         <connection>scm:git:${project.scm.url}</connection>
         <developerConnection>scm:git:${project.scm.url}</developerConnection>
-        <tag>microservices/microservice-parent-4.0.11-SNAPSHOT</tag>
+        <tag>HEAD</tag>
         <url>https://github.com/NationalSecurityAgency/datawave</url>
     </scm>
     <distributionManagement>
@@ -60,7 +60,7 @@
         <surefire.minMemory>128m</surefire.minMemory>
         <surefire.reuseForks>false</surefire.reuseForks>
         <version.datawave-commons-security>8.0.0</version.datawave-commons-security>
-        <version.hadoop>3.3.4</version.hadoop>
+        <version.hadoop>3.4.3</version.hadoop>
         <!-- 2.14.X is the maximum version of jackson without snakeyaml version 2 causing spring-boot 2.7.1 conflict -->
         <version.jackson>2.14.3</version.jackson>
         <version.junit5>5.12.0</version.junit5>
