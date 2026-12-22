@@ -96,6 +96,37 @@ public class DocumentScannerConfig implements Serializable {
         // empty constructor
     }
 
+    /**
+     * Copies reusable settings into a fresh execution configuration. Queues, executors, counters, flags, statistics, and query-specific values belong to the
+     * scheduler that initializes this copy, including when a query logic is reinitialized by reset.
+     *
+     * @param other
+     *            the configured scanner settings
+     */
+    public DocumentScannerConfig(DocumentScannerConfig other) {
+        sortedCandidateQueue = other.sortedCandidateQueue;
+        candidateBatchSize = other.candidateBatchSize;
+        allowPartialIntersections = other.allowPartialIntersections;
+        candidateQueueCapacity = other.candidateQueueCapacity;
+        resultQueueCapacity = other.resultQueueCapacity;
+        searchThreads = other.searchThreads;
+        retrievalThreads = other.retrievalThreads;
+        maxSearchTasks = other.maxSearchTasks;
+        maxRetrievalTasks = other.maxRetrievalTasks;
+        candidateQueueOfferTimeMillis = other.candidateQueueOfferTimeMillis;
+        candidateQueuePollTimeMillis = other.candidateQueuePollTimeMillis;
+        resultQueueOfferTimeMillis = other.resultQueueOfferTimeMillis;
+        resultQueuePollTimeMillis = other.resultQueuePollTimeMillis;
+        scanTimeoutMillis = other.scanTimeoutMillis;
+        useQueryIterator = other.useQueryIterator;
+        searchScanHintTable = other.searchScanHintTable;
+        searchScanHintPool = other.searchScanHintPool;
+        retrievalScanHintTable = other.retrievalScanHintTable;
+        retrievalScanHintPool = other.retrievalScanHintPool;
+        searchConsistencyLevel = other.searchConsistencyLevel;
+        retrievalConsistencyLevel = other.retrievalConsistencyLevel;
+    }
+
     public AccumuloClient getClient() {
         return client;
     }

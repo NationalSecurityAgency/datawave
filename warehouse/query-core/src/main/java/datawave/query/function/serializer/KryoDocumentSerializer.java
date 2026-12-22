@@ -1,7 +1,5 @@
 package datawave.query.function.serializer;
 
-import java.io.ByteArrayOutputStream;
-
 import com.esotericsoftware.kryo.Kryo;
 import com.esotericsoftware.kryo.io.Output;
 
@@ -13,7 +11,8 @@ import datawave.query.attributes.Document;
 public class KryoDocumentSerializer extends DocumentSerializer {
 
     private final Kryo kryo = new Kryo();
-    private final ByteArrayOutputStream baos = new ByteArrayOutputStream(4096);
+    // Retain the buffer's peak capacity, as the previous byte-array stream did.
+    private final Output output = new Output(4096, -1);
 
     public KryoDocumentSerializer() {
         this(false, false);
@@ -29,11 +28,10 @@ public class KryoDocumentSerializer extends DocumentSerializer {
 
     @Override
     public byte[] serialize(Document doc) {
-        baos.reset();
-        try (var output = new Output(baos)) {
-            doc.write(kryo, output);
-        }
-        return baos.toByteArray();
+        output.clear();
+        doc.write(kryo, output);
+        // Each result owns its bytes so subsequent calls can safely reuse the buffer.
+        return output.toBytes();
     }
 
 }

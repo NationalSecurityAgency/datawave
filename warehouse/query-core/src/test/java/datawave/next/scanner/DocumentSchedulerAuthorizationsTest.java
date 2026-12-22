@@ -32,9 +32,9 @@ public class DocumentSchedulerAuthorizationsTest {
         Set<Authorizations> auths = Set.of(USER_AUTHS, SERVER_AUTHS);
         ShardQueryConfiguration config = createConfig(auths);
 
-        new DocumentScheduler(config);
+        DocumentScheduler scheduler = new DocumentScheduler(config);
 
-        Set<Authorizations> applied = config.getDocumentScannerConfig().getAuthorizations();
+        Set<Authorizations> applied = scheduler.config.getAuthorizations();
         assertEquals(2, applied.size(), "both authorization sets must reach the scanner");
         assertTrue(applied.contains(USER_AUTHS));
         assertTrue(applied.contains(SERVER_AUTHS));
@@ -45,9 +45,9 @@ public class DocumentSchedulerAuthorizationsTest {
         Set<Authorizations> auths = Set.of(USER_AUTHS);
         ShardQueryConfiguration config = createConfig(auths);
 
-        new DocumentScheduler(config);
+        DocumentScheduler scheduler = new DocumentScheduler(config);
 
-        Set<Authorizations> applied = config.getDocumentScannerConfig().getAuthorizations();
+        Set<Authorizations> applied = scheduler.config.getAuthorizations();
         assertEquals(1, applied.size());
         assertTrue(applied.contains(USER_AUTHS));
     }

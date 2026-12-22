@@ -60,7 +60,6 @@ public class QueryExpirationBean {
     private QueryMetricsBean metricsBean;
 
     @Inject
-    @SpringBean(name = "queryLimiter")
     private QueryLimiter queryLimiter;
 
     private boolean clearAll = false;
@@ -129,7 +128,7 @@ public class QueryExpirationBean {
                             if (idleTooLong) {
                                 queryMetric.setLifecycle(BaseQueryMetric.Lifecycle.TIMEOUT);
                             } else if (nextTooLong) {
-                                queryMetric.setLifecycle(BaseQueryMetric.Lifecycle.TIMEOUT);
+                                queryMetric.setLifecycle(BaseQueryMetric.Lifecycle.NEXTTIMEOUT);
                             }
                         }
                         settings.getUncaughtExceptionHandler().uncaughtException(Thread.currentThread(), new QueryException(DatawaveErrorCode.QUERY_TIMEOUT));
@@ -162,7 +161,7 @@ public class QueryExpirationBean {
                 // Stop counting the query towards query limits.
                 if (query.getLogic().isQueryLimiterEnabled()) {
                     try {
-                        queryLimiter.stopCountingQueryTowardsLimits(queryId);
+                        queryLimiter.markInactive(queryId);
                     } catch (Exception e) {
                         log.error("Error stopping heartbeat and removing from cache: " + queryId, e);
                     }
@@ -304,7 +303,7 @@ public class QueryExpirationBean {
 
         // Invalidate the outdated query IDs in the query limiter.
         if (!outdatedQueries.isEmpty()) {
-            queryLimiter.stopCountingQueriesTowardsLimits(outdatedQueries);
+            queryLimiter.markInactive(outdatedQueries);
         }
     }
 }

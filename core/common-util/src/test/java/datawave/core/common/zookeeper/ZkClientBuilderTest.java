@@ -7,17 +7,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.FileOutputStream;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.framework.imps.CuratorFrameworkState;
+import org.apache.curator.test.InstanceSpec;
 import org.apache.curator.test.TestingServer;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -205,16 +208,33 @@ class ZkClientBuilderTest {
          * Verify that a {@link TimeoutException} is thrown when the created {@link CuratorFramework} cannot connect to Zookeeper.
          */
         @Test
-        @Timeout(5)
-        void testStartTimedOut() {
+        @Timeout(10)
+        void testStartTimedOut() throws Exception {
             // @formatter:off
             ZkClientBuilder builder = new ZkClientBuilder()
-                            .setConnectString("localhost:2181")
                             .setRetryPolicyBuilder(new RetryNTimesBuilder()
                                             .setMaxRetries(0)
                                             .setSleepBetweenRetriesMs(0));
             // @formatter:on
-            assertThrows(TimeoutException.class, () -> builder.buildAndStart(2, TimeUnit.SECONDS));
+
+            Set<Integer> attemptedPorts = new HashSet<>();
+            while (attemptedPorts.size() < 3) {
+                int port = InstanceSpec.getRandomPort();
+                if (!attemptedPorts.add(port)) {
+                    continue;
+                }
+
+                CuratorFramework client;
+                try {
+                    client = builder.setConnectString("localhost:" + port).buildAndStart(2, TimeUnit.SECONDS);
+                } catch (TimeoutException expected) {
+                    return;
+                }
+
+                // Another ZooKeeper server can bind the port after it is selected.
+                client.close();
+            }
+            fail("Expected a ZooKeeper connection timeout on one of the ports " + attemptedPorts);
         }
 
         /**

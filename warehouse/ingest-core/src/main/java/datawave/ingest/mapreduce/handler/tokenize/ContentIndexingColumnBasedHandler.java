@@ -4,7 +4,9 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 
@@ -373,6 +375,9 @@ public abstract class ContentIndexingColumnBasedHandler<KEYIN> extends AbstractC
 
             tokenizerTimeWarned = false;
 
+            // token types come from a small fixed set, so strip the angle brackets once per type instead of once per token
+            final Map<String,String> strippedTypes = new HashMap<>();
+
             while (true) {
                 int currentHeartBeatCount = HeartBeatThread.counter;
                 if (heartBeatCount != currentHeartBeatCount) {
@@ -407,21 +412,18 @@ public abstract class ContentIndexingColumnBasedHandler<KEYIN> extends AbstractC
                     break; // eof
                 }
 
-                // Get the term and any synonyms for it
-                String token = termAtt.toString();
-                String type = typeAtt.type();
-
                 // term positions aren't reset between fields of the same name, see getShardNamesAndValues.
                 termPosition += posIncrAtt.getPositionIncrement();
 
-                if (type.startsWith("<") && type.endsWith(">")) {
-                    type = type.substring(1, type.length() - 1); // <FOO> => FOO without regex
-                }
+                String type = strippedTypes.computeIfAbsent(typeAtt.type(), ContentIndexingColumnBasedHandler::stripTypeBrackets);
 
                 // Make sure the term length is greater than the minimum allowed length
-                int tlen = token.length();
+                // (read the length from the attribute; the term String is only built once the token is kept)
+                int tlen = termAtt.length();
                 if (tlen < tokenHelper.getTermLengthMinimum()) {
-                    log.debug("Ignoring token of length " + token.length() + " because it is too short");
+                    if (log.isDebugEnabled()) {
+                        log.debug("Ignoring token shorter than the minimum length (" + tokenHelper.getTermLengthMinimum() + ") for field " + indexedFieldName);
+                    }
                     counters.increment(ContentIndexCounters.TOO_SHORT_COUNTER, reporter);
                     continue;
                 }
@@ -437,13 +439,13 @@ public abstract class ContentIndexingColumnBasedHandler<KEYIN> extends AbstractC
                 }
 
                 if (tlen > tokenHelper.getTermLengthWarningLimit()) {
-                    log.warn("Encountered long term: " + tlen + " characters, '" + token + "'");
+                    log.warn("Encountered term over the length warning limit (" + tokenHelper.getTermLengthWarningLimit() + ") for field " + indexedFieldName);
                     counters.increment(ContentIndexCounters.LENGTH_WARNING_COUNTER, reporter);
                 }
 
                 if (truncAtt.isTruncated()) {
                     if (log.isDebugEnabled()) {
-                        log.debug("Encountered truncated term: " + tlen + " characters, '" + token + "'");
+                        log.debug("Encountered truncated term for field " + indexedFieldName);
                     }
                     counters.increment(ContentIndexCounters.TRUNCATION_COUNTER, reporter);
                 }
@@ -467,6 +469,9 @@ public abstract class ContentIndexingColumnBasedHandler<KEYIN> extends AbstractC
                     counters.increment(ContentIndexCounters.TERM_TYPE_GROUP_NAME, "DISALLOWLISTED_BY_TYPE", reporter);
                     continue;
                 }
+
+                // Get the term and any synonyms for it
+                String token = termAtt.toString();
 
                 if (indexField) {
                     NormalizedContentInterface newField;
@@ -695,5 +700,13 @@ public abstract class ContentIndexingColumnBasedHandler<KEYIN> extends AbstractC
 
         }
 
+    }
+
+    /** Converts a tokenizer type such as {@code <FOO>} to {@code FOO}, without a regex. */
+    private static String stripTypeBrackets(String type) {
+        if (type.startsWith("<") && type.endsWith(">")) {
+            return type.substring(1, type.length() - 1);
+        }
+        return type;
     }
 }

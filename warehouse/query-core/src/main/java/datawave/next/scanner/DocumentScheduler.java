@@ -39,7 +39,7 @@ public class DocumentScheduler extends Scheduler {
     protected VisitorFunction visitorFunction;
 
     public DocumentScheduler(ShardQueryConfiguration config) {
-        this.config = config.getDocumentScannerConfig();
+        this.config = new DocumentScannerConfig(config.getDocumentScannerConfig());
         this.config.setClient(config.getClient());
         // the full set is required. ScannerHelper applies the first set to the scanner and installs a visibility
         // filter for each remaining set, which is how data is restricted to what the whole entity chain may see
