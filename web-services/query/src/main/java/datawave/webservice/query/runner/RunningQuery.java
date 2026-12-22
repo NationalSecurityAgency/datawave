@@ -638,6 +638,7 @@ public class RunningQuery extends AbstractRunningQuery implements Runnable {
                     hitShortCircuitForLongRunningQuery = true;
                 } else if (resultList.isEmpty()) {
                     log.warn("Query timed out waiting for next result");
+                    this.getMetric().setLifecycle(QueryMetric.Lifecycle.NEXTTIMEOUT);
                     terminateResultsThread();
                     throw new QueryException(DatawaveErrorCode.QUERY_TIMEOUT, "Query timed out waiting for next result");
                 }
@@ -701,6 +702,7 @@ public class RunningQuery extends AbstractRunningQuery implements Runnable {
                 currentTimeoutcount++;
                 if (timing != null && currentTimeoutcount == timing.getMaxLongRunningTimeoutRetries()) {
                     log.warn("Query timed out waiting for results for too many ( " + currentTimeoutcount + ") cycles.");
+                    this.getMetric().setLifecycle(QueryMetric.Lifecycle.NEXTTIMEOUT);
                     terminateResultsThread();
                     // this means that we have timed out waiting for a result too many times over the course of this query.
                     // In this case we need to fail the next call with a timeout
