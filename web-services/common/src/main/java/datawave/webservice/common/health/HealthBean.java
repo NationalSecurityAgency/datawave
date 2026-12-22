@@ -2,8 +2,13 @@ package datawave.webservice.common.health;
 
 import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.annotation.security.PermitAll;
 import javax.annotation.security.RunAs;
@@ -61,9 +66,41 @@ public class HealthBean {
     private static final Logger LOG = LoggerFactory.getLogger(HealthBean.class);
     private static final OperatingSystemMXBean OPERATING_SYSTEM_MX_BEAN = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
 
+    private static final String LOOPBACK_ADDRESS = "127.0.0.1";
+
     private static boolean shutdownInProgress = false;
-    private static String status = "ready";
+    private static volatile HealthState state = HealthState.HEALTHY;
     private static volatile String lastHealthMsg = null;
+
+    private enum HealthState {
+
+        HEALTHY("ready"), DRAIN("drain");
+
+        private final String status;
+
+        HealthState(String status) {
+            this.status = status;
+        }
+
+        // @formatter:off
+        private static final Map<String, HealthState> parseMap = EnumSet.allOf(HealthState.class).stream()
+                        .flatMap((state) -> Stream.of(
+                                        Map.entry(state.name().toLowerCase(Locale.ENGLISH), state),
+                                        Map.entry(state.status.toLowerCase(Locale.ENGLISH), state)))
+                        .distinct()
+                        .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+        // @formatter:on
+
+        private static final String parseableValues = parseMap.keySet().stream().sorted().collect(Collectors.joining(", "));
+
+        private static HealthState parse(String value) {
+            HealthState state = value != null ? parseMap.get(value.trim().toLowerCase(Locale.ENGLISH)) : null;
+            if (state == null) {
+                throw new IllegalArgumentException("Status must be one of: " + parseableValues);
+            }
+            return state;
+        }
+    }
 
     @EJB
     private AccumuloTableCache tableCache;
@@ -98,21 +135,29 @@ public class HealthBean {
     @JmxManaged
     public Response health() {
         ServerHealth health = new ServerHealth();
-        health.status = status;
+        health.status = state.status;
         health.connectionUsagePercent = accumuloConnectionFactoryBean.getConnectionUsagePercent();
         if (!tableCache.isAvailable()) {
             health.details = "Accumulo table cache is not ready yet";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else if (health.connectionUsagePercent >= maxUsedPercent) {
             health.details = health.connectionUsagePercent + " of connections used [>= max of " + maxUsedPercent + " allowed]";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else if (shutdownInProgress) {
             health.details = "Shutdown in progress -- no new query connections allowed.";
-            return logHealth(Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build());
+            return logHealth(unavailable(health));
         } else {
             health.details = "System healthy";
             return logHealth(Response.ok().entity(health).build());
         }
+    }
+
+    /**
+     * Build a {@link Status#SERVICE_UNAVAILABLE} response with a drain status without changing the configured state, so temporary failures can recover.
+     */
+    private Response unavailable(ServerHealth health) {
+        health.status = HealthState.DRAIN.status;
+        return Response.status(Status.SERVICE_UNAVAILABLE).entity(health).build();
     }
 
     /**
@@ -129,34 +174,38 @@ public class HealthBean {
     }
 
     /**
-     * Updates the status to be returned to {@code newStatus}.
+     * Updates the configured state. Accepts ready (or healthy) and drain, ignoring case and surrounding whitespace.
      *
      * @param newStatus
      *            the new status to return from {@link #health()}
      * @param request
      *            the servlet request
-     * @return the current/previous status
+     * @return the previous status, or an error if the status is invalid or the update is forbidden
      */
     @PUT
     @Path("/status")
     @Consumes(MediaType.TEXT_PLAIN)
     @JmxManaged
     public Response updateStatus(String newStatus, @Context HttpServletRequest request) {
-        newStatus = newStatus.trim();
         GenericResponse<String> response = new GenericResponse<>();
-        response.setResult(status);
+        response.setResult(state.status);
 
         // We're only allowed to call updateStatus from the loopback interface, when a shutdown is not in progress.
-        if (!"127.0.0.1".equals(request.getRemoteAddr())) {
+        if (!LOOPBACK_ADDRESS.equals(request.getRemoteAddr())) {
             LOG.error("Status update to {} requested from {}. Denying access since the request was not from localhost.", newStatus, request.getRemoteAddr());
             response.setResult("status update calls must be made on the local host.");
             return Response.status(Status.FORBIDDEN).entity(response).build();
         } else if (shutdownInProgress) {
-            LOG.error("Shutdown in progress. Status change from {} to {} is not allowed.", status, newStatus);
+            LOG.error("Shutdown in progress. Status change from {} to {} is not allowed.", state.status, newStatus);
             response.setResult("Cannot change status during a shutdown.");
             return Response.status(Status.FORBIDDEN).entity(response).build();
         } else {
-            status = newStatus;
+            try {
+                state = HealthState.parse(newStatus);
+            } catch (IllegalArgumentException e) {
+                response.setResult(e.getMessage());
+                return Response.status(Status.BAD_REQUEST).entity(response).build();
+            }
             return Response.ok(response).build();
         }
     }
@@ -183,7 +232,7 @@ public class HealthBean {
     public Response waitForQueryCompletion(@QueryParam("timeoutMinutes") @DefaultValue("75") int timeoutMinutes, @Context HttpServletRequest request) {
         GenericResponse<String> response = new GenericResponse<>();
         // We're only allowed to call shutdown from the loopback interface.
-        if (!"127.0.0.1".equals(request.getRemoteAddr())) {
+        if (!LOOPBACK_ADDRESS.equals(request.getRemoteAddr())) {
             LOG.error("Shutdown requested from {}. Denying access since the request was not from localhost.", request.getRemoteAddr());
             response.setResult("Shutdown calls must be made on the local host.");
             return Response.status(Status.FORBIDDEN).entity(response).build();
@@ -193,7 +242,7 @@ public class HealthBean {
         // Wait for queries to complete
         long timeoutMillis = TimeUnit.MINUTES.toMillis(timeoutMinutes);
         shutdownInProgress = true;
-        status = "drain";
+        state = HealthState.DRAIN;
         long startTime = System.currentTimeMillis();
         int connectionUsage;
         while ((connectionUsage = accumuloConnectionFactoryBean.getConnectionUsagePercent()) > 0) {
@@ -225,7 +274,7 @@ public class HealthBean {
             mBeanServer.invoke(objectName, "shutdown", new Object[] {false, 0, 0},
                             new String[] {boolean.class.getName(), int.class.getName(), int.class.getName()});
         } catch (MalformedObjectNameException | ReflectionException | InstanceNotFoundException | MBeanException e) {
-            LOG.warn("Error shutting down: {}", e);
+            LOG.warn("Error shutting down:", e);
         }
 
         return Response.ok().entity(response).build();
