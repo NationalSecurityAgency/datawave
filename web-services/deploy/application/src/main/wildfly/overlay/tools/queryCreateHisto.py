@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import subprocess
+import sys
 import datetime
 import bisect
 import collections
@@ -8,7 +9,7 @@ from optparse import OptionParser
 
 #-----------------defs----------------------
 def printCmd(cmd):
-  print "# Executing cmd: ", " ".join(cmd)
+  print("# Executing cmd: ", " ".join(cmd))
 
 def analyzeCreates(fpath, YYYY, MM, DD, interval, numIntervalsInDay):
   start = datetime.datetime(int(YYYY), int(MM), int(DD), 0,0,0)
@@ -17,7 +18,7 @@ def analyzeCreates(fpath, YYYY, MM, DD, interval, numIntervalsInDay):
     grep = "zgrep"
   cmd = [grep,"/DataWave/Query/create",fpath,"|fgrep",YYYY+"-"+MM+"-"+DD]
   printCmd(cmd)
-  p = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+  p = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
   out, err = p.communicate()
   interval = datetime.timedelta(minutes=interval)
   grid = [start+n*interval for n in range(numIntervalsInDay)]
@@ -59,11 +60,11 @@ if __name__ == "__main__":
   (options,args) = parser.parse_args()
 
   if not (options.interval and options.date):
-    print "Missing required parameter, see --help for usage."
+    print("Missing required parameter, see --help for usage.")
     sys.exit(1)
   
   INTERVAL = int(options.interval) # in minutes
-  NUM_INTERVALS = (86400 / (INTERVAL*60))+1 # num intervals in day
+  NUM_INTERVALS = (86400 // (INTERVAL*60))+1 # num intervals in day
 
   YYYY = options.date[0:4]
   MM = options.date[4:6]
@@ -77,7 +78,7 @@ if __name__ == "__main__":
   cmd = HADOOP_LS_CMD + [logPath + logName]
   printCmd(cmd)
 
-  p = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+  p = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
   out, err = p.communicate()
 
   files=[]
@@ -90,7 +91,7 @@ if __name__ == "__main__":
       dest = "/tmp/"+host+"_"+file
       cmd = HADOOP_GET_CMD + [path, dest]
       printCmd(cmd)
-      p = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+      p = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
       out, err = p.communicate()
       files.append(dest)
 
@@ -101,14 +102,14 @@ if __name__ == "__main__":
     bins,grid = analyzeCreates(f,YYYY,MM,DD,INTERVAL,NUM_INTERVALS)
     hostToBin[f]=(bins,grid)
 
-  hostKeys = hostToBin.keys()
+  hostKeys = list(hostToBin.keys())
 
   # Grab the first one so we can print out some stuff
-  x = hostToBin.keys()[0]
+  x = hostKeys[0]
   grid = hostToBin[x][1] # need grid fo the y-axis
 
   # Print csv of host names
-  print ",".join(["Time/Host"]+hostKeys)
+  print(",".join(["Time/Host"]+hostKeys))
 
   for idx in range(0,len(grid)):
     line = [str(grid[idx])]
@@ -120,6 +121,6 @@ if __name__ == "__main__":
       else:
         line.append(str(0))
 
-    print ",".join(line)
+    print(",".join(line))
 
 
