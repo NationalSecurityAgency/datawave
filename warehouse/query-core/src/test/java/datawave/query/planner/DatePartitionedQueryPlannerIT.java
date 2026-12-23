@@ -146,8 +146,10 @@ class DatePartitionedQueryPlannerIT extends AbstractQueryTest {
         ingest.registerColumns(FIELD_A, DATATYPE_B, List.of("e"));
         ingest.registerColumns(FIELD_B, DATATYPE_A, List.of("e"));
         ingest.registerColumns(FIELD_B, DATATYPE_B, List.of("e"));
-        ingest.registerWriteGatingColumns(FIELD_A, List.of("i"));
-        ingest.registerWriteGatingColumns(FIELD_B, List.of("i"));
+        ingest.registerWriteGatingColumns(FIELD_A, DATATYPE_A, List.of("i"));
+        ingest.registerWriteGatingColumns(FIELD_A, DATATYPE_B, List.of("i"));
+        ingest.registerWriteGatingColumns(FIELD_B, DATATYPE_A, List.of("i"));
+        ingest.registerWriteGatingColumns(FIELD_B, DATATYPE_B, List.of("i"));
 
         // CRITICAL: metadata lookups (including getFieldIndexHoles) are @Cacheable keyed by {auths, metadataTableName} - NOT by Accumulo instance.
         // Without this, a test run after a hole-ingesting test would read stale index holes out of the Caffeine cache.
