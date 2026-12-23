@@ -555,7 +555,14 @@ public class QueryExecutorBean implements QueryExecutor {
             response.addException(qe.getBottomQueryException());
             throw new BadRequestException(qe, response);
         }
-        qd.logic.validate(queryParameters);
+        try {
+            qd.logic.validate(queryParameters);
+        } catch (IllegalArgumentException e) {
+            BadRequestQueryException qe = new BadRequestQueryException(DatawaveErrorCode.INVALID_PARAMETER_FORMAT, e, e.getMessage());
+            GenericResponse<String> response = new GenericResponse<>();
+            response.addException(qe);
+            throw new BadRequestException(qe, response);
+        }
 
         try {
             marking.clear();
