@@ -22,19 +22,19 @@ public class AccumuloSyntaxParserTokenManager {
         switch (pos) {
             case 0:
                 if ((active0 & 0x100000L) != 0L)
-                    return 71;
+                    return 82;
                 if ((active0 & 0xe000L) != 0L) {
                     jjmatchedKind = 22;
-                    return 71;
+                    return 82;
                 }
                 return -1;
             case 1:
                 if ((active0 & 0x4000L) != 0L)
-                    return 71;
+                    return 82;
                 if ((active0 & 0xa000L) != 0L) {
                     jjmatchedKind = 22;
                     jjmatchedPos = 1;
-                    return 71;
+                    return 82;
                 }
                 return -1;
             default:
@@ -74,7 +74,7 @@ public class AccumuloSyntaxParserTokenManager {
             case 91:
                 return jjStopAtPos(0, 25);
             case 94:
-                return jjStartNfaWithStates_2(0, 20, 71);
+                return jjStartNfaWithStates_2(0, 20, 82);
             case 65:
             case 97:
                 return jjMoveStringLiteralDfa1_2(0x2000L);
@@ -108,7 +108,7 @@ public class AccumuloSyntaxParserTokenManager {
             case 82:
             case 114:
                 if ((active0 & 0x4000L) != 0L)
-                    return jjStartNfaWithStates_2(1, 14, 71);
+                    return jjStartNfaWithStates_2(1, 14, 82);
                 break;
             default:
                 break;
@@ -129,12 +129,12 @@ public class AccumuloSyntaxParserTokenManager {
             case 68:
             case 100:
                 if ((active0 & 0x2000L) != 0L)
-                    return jjStartNfaWithStates_2(2, 13, 71);
+                    return jjStartNfaWithStates_2(2, 13, 82);
                 break;
             case 84:
             case 116:
                 if ((active0 & 0x8000L) != 0L)
-                    return jjStartNfaWithStates_2(2, 15, 71);
+                    return jjStartNfaWithStates_2(2, 15, 82);
                 break;
             default:
                 break;
@@ -179,7 +179,7 @@ public class AccumuloSyntaxParserTokenManager {
     private final int jjMoveNfa_2(int startState, int curPos) {
         int[] nextStates;
         int startsAt = 0;
-        jjnewStateCnt = 71;
+        jjnewStateCnt = 82;
         int i = 1;
         jjstateSet[0] = startState;
         int j, kind = 0x7fffffff;
@@ -194,7 +194,7 @@ public class AccumuloSyntaxParserTokenManager {
                             if ((0xfbff7cf2ffffd9ffL & l) != 0L) {
                                 if (kind > 22)
                                     kind = 22;
-                                jjCheckNAddTwoStates(58, 59);
+                                jjCheckNAddTwoStates(69, 70);
                             } else if ((0x100002600L & l) != 0L) {
                                 if (kind > 12)
                                     kind = 12;
@@ -205,13 +205,13 @@ public class AccumuloSyntaxParserTokenManager {
                             else if (curChar == 35)
                                 jjCheckNAddTwoStates(2, 3);
                             break;
-                        case 71:
-                        case 58:
+                        case 82:
+                        case 69:
                             if ((0xfbff7cf2ffffd9ffL & l) == 0L)
                                 break;
                             if (kind > 22)
                                 kind = 22;
-                            jjCheckNAddTwoStates(58, 59);
+                            jjCheckNAddTwoStates(69, 70);
                             break;
                         case 1:
                             if (curChar == 35)
@@ -260,11 +260,11 @@ public class AccumuloSyntaxParserTokenManager {
                             break;
                         case 17:
                             if ((0xffffec7affffffffL & l) != 0L)
-                                jjCheckNAddStates(27, 32);
+                                jjCheckNAddStates(27, 35);
                             break;
                         case 18:
                             if ((0xffffecffffffffffL & l) != 0L)
-                                jjCheckNAddStates(33, 35);
+                                jjCheckNAddStates(36, 38);
                             break;
                         case 19:
                             if ((0xffffec7affffffffL & l) != 0L)
@@ -276,7 +276,7 @@ public class AccumuloSyntaxParserTokenManager {
                             break;
                         case 21:
                             if ((0x100002600L & l) != 0L)
-                                jjCheckNAddStates(36, 39);
+                                jjCheckNAddStates(39, 42);
                             break;
                         case 22:
                             if ((0x100002600L & l) != 0L)
@@ -287,119 +287,153 @@ public class AccumuloSyntaxParserTokenManager {
                                 jjCheckNAddTwoStates(23, 20);
                             break;
                         case 25:
-                            jjCheckNAddStates(33, 35);
+                            jjCheckNAddStates(36, 38);
                             break;
                         case 26:
                             jjCheckNAddStates(16, 18);
                             break;
-                        case 28:
-                            if (curChar == 39)
-                                jjCheckNAddStates(40, 44);
+                        case 27:
+                            if ((0xffffec7affffffffL & l) != 0L)
+                                jjCheckNAddStates(43, 45);
                             break;
                         case 29:
-                            if ((0xffffff7fffffffffL & l) != 0L)
-                                jjCheckNAddTwoStates(29, 30);
+                            jjCheckNAddStates(43, 45);
+                            break;
+                        case 30:
+                            if (curChar == 40)
+                                jjCheckNAddTwoStates(31, 32);
                             break;
                         case 31:
-                            if (curChar == 39)
-                                jjCheckNAddTwoStates(29, 30);
+                            if ((0x100000200L & l) != 0L)
+                                jjCheckNAddTwoStates(31, 32);
                             break;
                         case 32:
-                        case 38:
-                            if (curChar == 39)
+                            if (curChar == 41)
                                 jjCheckNAddStates(16, 18);
                             break;
                         case 34:
                             if (curChar == 39)
-                                jjCheckNAddStates(45, 47);
+                                jjCheckNAddStates(46, 50);
                             break;
-                        case 36:
+                        case 35:
                             if ((0xffffff7fffffffffL & l) != 0L)
-                                jjCheckNAddStates(45, 47);
+                                jjCheckNAddTwoStates(35, 36);
                             break;
                         case 37:
-                        case 52:
-                            jjCheckNAdd(38);
+                            if (curChar == 39)
+                                jjCheckNAddTwoStates(35, 36);
                             break;
-                        case 39:
-                            if ((0xffffec7affffffffL & l) != 0L)
-                                jjCheckNAddStates(48, 53);
-                            break;
-                        case 40:
-                            if ((0xffffecffffffffffL & l) != 0L)
-                                jjCheckNAddStates(54, 56);
-                            break;
-                        case 42:
-                            jjCheckNAddStates(54, 56);
-                            break;
+                        case 38:
                         case 44:
                             if (curChar == 39)
-                                jjCheckNAddStates(57, 61);
+                                jjCheckNAddStates(16, 18);
+                            break;
+                        case 40:
+                            if (curChar == 39)
+                                jjCheckNAddStates(51, 53);
+                            break;
+                        case 42:
+                            if ((0xffffff7fffffffffL & l) != 0L)
+                                jjCheckNAddStates(51, 53);
+                            break;
+                        case 43:
+                        case 63:
+                            jjCheckNAdd(44);
                             break;
                         case 45:
-                            if ((0xffffff7fffffffffL & l) != 0L)
-                                jjCheckNAddTwoStates(45, 46);
+                            if ((0xffffec7affffffffL & l) != 0L)
+                                jjCheckNAddStates(54, 62);
                             break;
-                        case 47:
-                            if (curChar == 39)
-                                jjCheckNAddTwoStates(45, 46);
+                        case 46:
+                            if ((0xffffecffffffffffL & l) != 0L)
+                                jjCheckNAddStates(63, 65);
+                            break;
+                        case 48:
+                            jjCheckNAddStates(63, 65);
                             break;
                         case 49:
-                            if (curChar == 39)
-                                jjCheckNAddStates(62, 64);
+                            if ((0xffffec7affffffffL & l) != 0L)
+                                jjCheckNAddStates(66, 68);
                             break;
                         case 51:
-                            if ((0xffffff7fffffffffL & l) != 0L)
-                                jjCheckNAddStates(62, 64);
+                            jjCheckNAddStates(66, 68);
+                            break;
+                        case 52:
+                            if (curChar == 40)
+                                jjCheckNAddTwoStates(53, 32);
                             break;
                         case 53:
+                            if ((0x100000200L & l) != 0L)
+                                jjCheckNAddTwoStates(53, 32);
+                            break;
+                        case 55:
+                            if (curChar == 39)
+                                jjCheckNAddStates(69, 73);
+                            break;
+                        case 56:
+                            if ((0xffffff7fffffffffL & l) != 0L)
+                                jjCheckNAddTwoStates(56, 57);
+                            break;
+                        case 58:
+                            if (curChar == 39)
+                                jjCheckNAddTwoStates(56, 57);
+                            break;
+                        case 60:
+                            if (curChar == 39)
+                                jjCheckNAddStates(74, 76);
+                            break;
+                        case 62:
+                            if ((0xffffff7fffffffffL & l) != 0L)
+                                jjCheckNAddStates(74, 76);
+                            break;
+                        case 64:
                             if (curChar == 34)
                                 jjCheckNAddStates(3, 5);
                             break;
-                        case 54:
+                        case 65:
                             if ((0xfffffffbffffffffL & l) != 0L)
                                 jjCheckNAddStates(3, 5);
                             break;
-                        case 56:
+                        case 67:
                             jjCheckNAddStates(3, 5);
                             break;
-                        case 57:
+                        case 68:
                             if (curChar == 34 && kind > 21)
                                 kind = 21;
                             break;
-                        case 60:
+                        case 71:
                             if (kind > 22)
                                 kind = 22;
-                            jjCheckNAddTwoStates(58, 59);
+                            jjCheckNAddTwoStates(69, 70);
                             break;
-                        case 63:
+                        case 74:
                             if ((0x3ff000000000000L & l) == 0L)
                                 break;
                             if (kind > 23)
                                 kind = 23;
-                            jjAddStates(65, 66);
+                            jjAddStates(77, 78);
                             break;
-                        case 64:
+                        case 75:
                             if (curChar == 46)
-                                jjCheckNAdd(65);
+                                jjCheckNAdd(76);
                             break;
-                        case 65:
+                        case 76:
                             if ((0x3ff000000000000L & l) == 0L)
                                 break;
                             if (kind > 23)
                                 kind = 23;
-                            jjCheckNAdd(65);
+                            jjCheckNAdd(76);
                             break;
-                        case 66:
-                        case 68:
+                        case 77:
+                        case 79:
                             if (curChar == 47)
                                 jjCheckNAddStates(0, 2);
                             break;
-                        case 67:
+                        case 78:
                             if ((0xffff7fffffffffffL & l) != 0L)
                                 jjCheckNAddStates(0, 2);
                             break;
-                        case 70:
+                        case 81:
                             if (curChar == 47 && kind > 24)
                                 kind = 24;
                             break;
@@ -415,21 +449,21 @@ public class AccumuloSyntaxParserTokenManager {
                             if ((0x97ffffffc7ffffffL & l) != 0L) {
                                 if (kind > 22)
                                     kind = 22;
-                                jjCheckNAddTwoStates(58, 59);
+                                jjCheckNAddTwoStates(69, 70);
                             } else if (curChar == 126) {
                                 if (kind > 23)
                                     kind = 23;
-                                jjstateSet[jjnewStateCnt++] = 63;
+                                jjstateSet[jjnewStateCnt++] = 74;
                             } else if (curChar == 92)
-                                jjCheckNAdd(60);
+                                jjCheckNAdd(71);
                             break;
-                        case 71:
+                        case 82:
                             if ((0x97ffffffc7ffffffL & l) != 0L) {
                                 if (kind > 22)
                                     kind = 22;
-                                jjCheckNAddTwoStates(58, 59);
+                                jjCheckNAddTwoStates(69, 70);
                             } else if (curChar == 92)
-                                jjCheckNAddTwoStates(60, 60);
+                                jjCheckNAddTwoStates(71, 71);
                             break;
                         case 2:
                             if ((0x97ffffffc7ffffffL & l) != 0L)
@@ -457,115 +491,137 @@ public class AccumuloSyntaxParserTokenManager {
                             jjCheckNAddStates(24, 26);
                             break;
                         case 17:
-                            jjCheckNAddStates(27, 32);
+                            jjCheckNAddStates(27, 35);
                             break;
                         case 18:
                         case 25:
-                            jjCheckNAddStates(33, 35);
+                            jjCheckNAddStates(36, 38);
                             break;
                         case 19:
                         case 26:
                             jjCheckNAddStates(16, 18);
                             break;
                         case 24:
-                        case 27:
                             if (curChar == 92)
                                 jjCheckNAddTwoStates(25, 26);
                             break;
+                        case 27:
                         case 29:
-                            jjAddStates(67, 68);
+                            jjCheckNAddStates(43, 45);
                             break;
-                        case 30:
+                        case 28:
                             if (curChar == 92)
-                                jjAddStates(69, 70);
+                                jjCheckNAdd(29);
                             break;
                         case 33:
-                        case 48:
                             if (curChar == 92)
-                                jjCheckNAdd(32);
+                                jjCheckNAddStates(79, 81);
                             break;
                         case 35:
-                            if (curChar == 92)
-                                jjstateSet[jjnewStateCnt++] = 34;
+                            jjAddStates(82, 83);
                             break;
                         case 36:
-                            jjAddStates(45, 47);
-                            break;
-                        case 37:
-                        case 52:
-                            if ((0xffffffffefffffffL & l) != 0L)
-                                jjCheckNAdd(38);
+                            if (curChar == 92)
+                                jjAddStates(84, 85);
                             break;
                         case 39:
-                            jjCheckNAddStates(48, 53);
-                            break;
-                        case 40:
-                        case 42:
-                            jjCheckNAddStates(54, 56);
+                        case 59:
+                            if (curChar == 92)
+                                jjCheckNAdd(38);
                             break;
                         case 41:
-                        case 43:
                             if (curChar == 92)
-                                jjCheckNAddTwoStates(42, 26);
+                                jjstateSet[jjnewStateCnt++] = 40;
+                            break;
+                        case 42:
+                            jjAddStates(51, 53);
+                            break;
+                        case 43:
+                        case 63:
+                            if ((0xffffffffefffffffL & l) != 0L)
+                                jjCheckNAdd(44);
                             break;
                         case 45:
-                            jjAddStates(71, 72);
+                            jjCheckNAddStates(54, 62);
                             break;
                         case 46:
+                        case 48:
+                            jjCheckNAddStates(63, 65);
+                            break;
+                        case 47:
                             if (curChar == 92)
-                                jjAddStates(73, 74);
+                                jjCheckNAddTwoStates(48, 26);
+                            break;
+                        case 49:
+                        case 51:
+                            jjCheckNAddStates(66, 68);
                             break;
                         case 50:
                             if (curChar == 92)
-                                jjstateSet[jjnewStateCnt++] = 49;
-                            break;
-                        case 51:
-                            jjAddStates(62, 64);
+                                jjCheckNAdd(51);
                             break;
                         case 54:
+                            if (curChar == 92)
+                                jjCheckNAddStates(86, 88);
+                            break;
+                        case 56:
+                            jjAddStates(89, 90);
+                            break;
+                        case 57:
+                            if (curChar == 92)
+                                jjAddStates(91, 92);
+                            break;
+                        case 61:
+                            if (curChar == 92)
+                                jjstateSet[jjnewStateCnt++] = 60;
+                            break;
+                        case 62:
+                            jjAddStates(74, 76);
+                            break;
+                        case 65:
                             if ((0xffffffffefffffffL & l) != 0L)
                                 jjCheckNAddStates(3, 5);
                             break;
-                        case 55:
+                        case 66:
                             if (curChar == 92)
-                                jjstateSet[jjnewStateCnt++] = 56;
+                                jjstateSet[jjnewStateCnt++] = 67;
                             break;
-                        case 56:
+                        case 67:
                             jjCheckNAddStates(3, 5);
                             break;
-                        case 58:
+                        case 69:
                             if ((0x97ffffffc7ffffffL & l) == 0L)
                                 break;
                             if (kind > 22)
                                 kind = 22;
-                            jjCheckNAddTwoStates(58, 59);
+                            jjCheckNAddTwoStates(69, 70);
                             break;
-                        case 59:
+                        case 70:
                             if (curChar == 92)
-                                jjCheckNAddTwoStates(60, 60);
+                                jjCheckNAddTwoStates(71, 71);
                             break;
-                        case 60:
+                        case 71:
                             if (kind > 22)
                                 kind = 22;
-                            jjCheckNAddTwoStates(58, 59);
+                            jjCheckNAddTwoStates(69, 70);
                             break;
-                        case 61:
+                        case 72:
                             if (curChar == 92)
-                                jjCheckNAdd(60);
+                                jjCheckNAdd(71);
                             break;
-                        case 62:
+                        case 73:
                             if (curChar != 126)
                                 break;
                             if (kind > 23)
                                 kind = 23;
-                            jjstateSet[jjnewStateCnt++] = 63;
+                            jjstateSet[jjnewStateCnt++] = 74;
                             break;
-                        case 67:
+                        case 78:
                             jjAddStates(0, 2);
                             break;
-                        case 69:
+                        case 80:
                             if (curChar == 92)
-                                jjstateSet[jjnewStateCnt++] = 68;
+                                jjstateSet[jjnewStateCnt++] = 79;
                             break;
                         default:
                             break;
@@ -587,16 +643,16 @@ public class AccumuloSyntaxParserTokenManager {
                             if (jjCanMove_1(hiByte, i1, i2, l1, l2)) {
                                 if (kind > 22)
                                     kind = 22;
-                                jjCheckNAddTwoStates(58, 59);
+                                jjCheckNAddTwoStates(69, 70);
                             }
                             break;
-                        case 71:
-                        case 58:
+                        case 82:
+                        case 69:
                             if (!jjCanMove_1(hiByte, i1, i2, l1, l2))
                                 break;
                             if (kind > 22)
                                 kind = 22;
-                            jjCheckNAddTwoStates(58, 59);
+                            jjCheckNAddTwoStates(69, 70);
                             break;
                         case 2:
                             if (jjCanMove_1(hiByte, i1, i2, l1, l2))
@@ -620,12 +676,12 @@ public class AccumuloSyntaxParserTokenManager {
                             break;
                         case 17:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjCheckNAddStates(27, 32);
+                                jjCheckNAddStates(27, 35);
                             break;
                         case 18:
                         case 25:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjCheckNAddStates(33, 35);
+                                jjCheckNAddStates(36, 38);
                             break;
                         case 19:
                         case 26:
@@ -634,7 +690,7 @@ public class AccumuloSyntaxParserTokenManager {
                             break;
                         case 21:
                             if (jjCanMove_0(hiByte, i1, i2, l1, l2))
-                                jjCheckNAddStates(36, 39);
+                                jjCheckNAddStates(39, 42);
                             break;
                         case 22:
                             if (jjCanMove_0(hiByte, i1, i2, l1, l2))
@@ -644,49 +700,59 @@ public class AccumuloSyntaxParserTokenManager {
                             if (jjCanMove_0(hiByte, i1, i2, l1, l2))
                                 jjCheckNAddTwoStates(23, 20);
                             break;
+                        case 27:
                         case 29:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjAddStates(67, 68);
+                                jjCheckNAddStates(43, 45);
                             break;
-                        case 36:
+                        case 35:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjAddStates(45, 47);
+                                jjAddStates(82, 83);
                             break;
-                        case 37:
-                        case 52:
-                            if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjCheckNAdd(38);
-                            break;
-                        case 39:
-                            if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjCheckNAddStates(48, 53);
-                            break;
-                        case 40:
                         case 42:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjCheckNAddStates(54, 56);
+                                jjAddStates(51, 53);
+                            break;
+                        case 43:
+                        case 63:
+                            if (jjCanMove_2(hiByte, i1, i2, l1, l2))
+                                jjCheckNAdd(44);
                             break;
                         case 45:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjAddStates(71, 72);
+                                jjCheckNAddStates(54, 62);
                             break;
+                        case 46:
+                        case 48:
+                            if (jjCanMove_2(hiByte, i1, i2, l1, l2))
+                                jjCheckNAddStates(63, 65);
+                            break;
+                        case 49:
                         case 51:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjAddStates(62, 64);
+                                jjCheckNAddStates(66, 68);
                             break;
-                        case 54:
                         case 56:
+                            if (jjCanMove_2(hiByte, i1, i2, l1, l2))
+                                jjAddStates(89, 90);
+                            break;
+                        case 62:
+                            if (jjCanMove_2(hiByte, i1, i2, l1, l2))
+                                jjAddStates(74, 76);
+                            break;
+                        case 65:
+                        case 67:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
                                 jjCheckNAddStates(3, 5);
                             break;
-                        case 60:
+                        case 71:
                             if (!jjCanMove_2(hiByte, i1, i2, l1, l2))
                                 break;
                             if (kind > 22)
                                 kind = 22;
-                            jjCheckNAddTwoStates(58, 59);
+                            jjCheckNAddTwoStates(69, 70);
                             break;
-                        case 67:
+                        case 78:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
                                 jjAddStates(0, 2);
                             break;
@@ -701,7 +767,7 @@ public class AccumuloSyntaxParserTokenManager {
                 kind = 0x7fffffff;
             }
             ++curPos;
-            if ((i = jjnewStateCnt) == (startsAt = 71 - (jjnewStateCnt = startsAt)))
+            if ((i = jjnewStateCnt) == (startsAt = 82 - (jjnewStateCnt = startsAt)))
                 return curPos;
             try {
                 curChar = input_stream.readChar();
@@ -734,7 +800,7 @@ public class AccumuloSyntaxParserTokenManager {
                                 break;
                             if (kind > 27)
                                 kind = 27;
-                            jjAddStates(75, 76);
+                            jjAddStates(93, 94);
                             break;
                         case 1:
                             if (curChar == 46)
@@ -881,11 +947,11 @@ public class AccumuloSyntaxParserTokenManager {
                             break;
                         case 2:
                             if ((0xfffffffbffffffffL & l) != 0L)
-                                jjCheckNAddStates(77, 79);
+                                jjCheckNAddStates(95, 97);
                             break;
                         case 3:
                             if (curChar == 34)
-                                jjCheckNAddStates(77, 79);
+                                jjCheckNAddStates(95, 97);
                             break;
                         case 5:
                             if (curChar == 34 && kind > 31)
@@ -915,7 +981,7 @@ public class AccumuloSyntaxParserTokenManager {
                             jjCheckNAdd(6);
                             break;
                         case 2:
-                            jjAddStates(77, 79);
+                            jjAddStates(95, 97);
                             break;
                         case 4:
                             if (curChar == 92)
@@ -946,7 +1012,7 @@ public class AccumuloSyntaxParserTokenManager {
                             break;
                         case 2:
                             if (jjCanMove_2(hiByte, i1, i2, l1, l2))
-                                jjAddStates(77, 79);
+                                jjAddStates(95, 97);
                             break;
                         case 6:
                             if (!jjCanMove_2(hiByte, i1, i2, l1, l2))
@@ -976,9 +1042,9 @@ public class AccumuloSyntaxParserTokenManager {
         }
     }
 
-    static final int[] jjnextStates = {67, 69, 70, 54, 55, 57, 2, 3, 5, 6, 39, 43, 44, 8, 9, 10, 11, 20, 21, 12, 13, 17, 27, 28, 15, 16, 10, 11, 18, 19, 20, 21,
-            24, 18, 19, 24, 22, 11, 23, 20, 29, 35, 36, 37, 30, 35, 36, 37, 40, 19, 11, 20, 21, 41, 40, 19, 41, 45, 50, 51, 52, 46, 50, 51, 52, 63, 64, 29, 30,
-            31, 33, 45, 46, 47, 48, 0, 1, 2, 4, 5,};
+    static final int[] jjnextStates = {78, 80, 81, 65, 66, 68, 2, 3, 5, 6, 45, 54, 55, 8, 9, 10, 11, 20, 21, 12, 13, 17, 33, 34, 15, 16, 10, 11, 18, 19, 27, 28,
+            30, 20, 21, 24, 18, 19, 24, 22, 11, 23, 20, 27, 28, 30, 35, 41, 42, 43, 36, 41, 42, 43, 46, 19, 49, 50, 52, 11, 20, 21, 47, 46, 19, 47, 49, 50, 52,
+            56, 61, 62, 63, 57, 61, 62, 63, 74, 75, 25, 29, 26, 35, 36, 37, 39, 48, 51, 26, 56, 57, 58, 59, 0, 1, 2, 4, 5,};
 
     private static final boolean jjCanMove_0(int hiByte, int i1, int i2, long l1, long l2) {
         switch (hiByte) {
@@ -1021,8 +1087,8 @@ public class AccumuloSyntaxParserTokenManager {
     static final long[] jjtoToken = {0x1ffffe001L,};
     static final long[] jjtoSkip = {0x1000L,};
     protected CharStream input_stream;
-    private final int[] jjrounds = new int[71];
-    private final int[] jjstateSet = new int[142];
+    private final int[] jjrounds = new int[82];
+    private final int[] jjstateSet = new int[164];
     protected char curChar;
 
     public AccumuloSyntaxParserTokenManager(CharStream stream) {
@@ -1044,7 +1110,7 @@ public class AccumuloSyntaxParserTokenManager {
     private final void ReInitRounds() {
         int i;
         jjround = 0x80000001;
-        for (i = 71; i-- > 0;)
+        for (i = 82; i-- > 0;)
             jjrounds[i] = 0x80000000;
     }
 

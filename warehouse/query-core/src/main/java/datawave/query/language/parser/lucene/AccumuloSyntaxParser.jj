@@ -114,7 +114,8 @@ PARSER_END(AccumuloSyntaxParser)
 | <#_FUNCTION_ARG_BEGINEND_CHAR: ( ~[ "\"", "'", "(", ")", ",", " " ] | <_ESCAPED_CHAR> ) >
 | <#_FUNCTION_ARG_ALL_CHAR1: ( "\\\"" | ~["\""] ) >
 | <#_FUNCTION_ARG_ALL_CHAR2: ( "\\'" | ~["'"] ) >
-| <#_FUNCTION_ARG: (( <_FUNCTION_ARG_BEGINEND_CHAR> ) | ( <_FUNCTION_ARG_BEGINEND_CHAR> (<_FUNCTION_ARG_CHAR>)* <_FUNCTION_ARG_BEGINEND_CHAR> ) | ("\"" (<_FUNCTION_ARG_ALL_CHAR1>)* "\"") | ("'" (<_FUNCTION_ARG_ALL_CHAR2>)* "\\\\'") | ("'" (<_FUNCTION_ARG_ALL_CHAR2>)* ~[ "\\" ] "'")) >
+// a function argument may also be a zero-argument inline function, e.g. TODAY() in #TIME_FUNCTION(FIELD, TODAY(), ...)
+| <#_FUNCTION_ARG: (( <_FUNCTION_ARG_BEGINEND_CHAR> ) | ( <_FUNCTION_ARG_BEGINEND_CHAR> (<_FUNCTION_ARG_CHAR>)* <_FUNCTION_ARG_BEGINEND_CHAR> ) | ( (<_FUNCTION_ARG_BEGINEND_CHAR>)+ "(" (" " | "\t")* ")" ) | ("\"" (<_FUNCTION_ARG_ALL_CHAR1>)* "\"") | ("'" (<_FUNCTION_ARG_ALL_CHAR2>)* "\\\\'") | ("'" (<_FUNCTION_ARG_ALL_CHAR2>)* ~[ "\\" ] "'")) >
 | <#_WHITESPACE: ( " " | "\t" | "\n" | "\r" | "\u3000") >
 | <#_QUOTED_CHAR: ( ~[ "\"", "\\" ] | <_ESCAPED_CHAR> ) >
 }
