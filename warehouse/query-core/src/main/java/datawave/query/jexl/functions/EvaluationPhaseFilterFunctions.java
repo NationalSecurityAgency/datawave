@@ -22,6 +22,7 @@ import org.apache.commons.collections4.SetUtils;
 import org.apache.log4j.Logger;
 
 import com.google.common.base.CharMatcher;
+import com.google.common.collect.Sets;
 
 import datawave.data.type.util.NumericalEncoder;
 import datawave.query.attributes.Attribute;
@@ -1447,13 +1448,7 @@ public class EvaluationPhaseFilterFunctions {
                 long calculation = OperationEvaluator.calculate(getMaxTime(time1), getMinTime(time2), operatorString);
                 boolean truth = OperationEvaluator.compare(calculation, goal, equalityString);
                 if (truth) {
-                    // A number is a literal time, e.g. a resolved arg:today(), rather than a field value, so it is not a hit term.
-                    if (!(time1 instanceof Number)) {
-                        matches.add(getHitTerm(getMaxValue(time1)));
-                    }
-                    if (!(time2 instanceof Number)) {
-                        matches.add(getHitTerm(getMinValue(time2)));
-                    }
+                    matches.addAll(Sets.newHashSet(getHitTerm(getMaxValue(time1)), getHitTerm(getMinValue(time2))));
                 }
             } catch (ParseException e) {
                 log.warn("could not evaluate:" + time1 + " " + operatorString + " " + time2 + " " + equalityString + " " + goal);
@@ -1615,11 +1610,7 @@ public class EvaluationPhaseFilterFunctions {
      *             if the value failed to be parsed by any of the known formats.
      */
     public static long getTime(Object value, boolean nextTime) throws ParseException {
-        // a number is already a time in ms since epoch, e.g. a resolved arg:today()
-        if (value instanceof Number) {
-            long time = ((Number) value).longValue();
-            return nextTime ? getNextTime(time, Calendar.MILLISECOND) : time;
-        }
+        // determine if a number first
         List<DateFormat> formats = DATE_FORMATS.get();
         for (int i = 0; i < formats.size(); i++) {
             DateFormat format = formats.get(i);

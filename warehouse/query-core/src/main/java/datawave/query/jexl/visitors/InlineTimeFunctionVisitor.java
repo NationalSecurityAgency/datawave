@@ -2,10 +2,9 @@ package datawave.query.jexl.visitors;
 
 import java.text.MessageFormat;
 import java.time.Clock;
-import java.time.Instant;
 
 import org.apache.commons.jexl3.parser.ASTFunctionNode;
-import org.apache.commons.jexl3.parser.ASTNumberLiteral;
+import org.apache.commons.jexl3.parser.ASTStringLiteral;
 import org.apache.commons.jexl3.parser.JexlNode;
 import org.apache.commons.jexl3.parser.JexlNodes;
 
@@ -14,27 +13,29 @@ import datawave.query.jexl.functions.ArgumentFunctions;
 import datawave.query.jexl.functions.EvaluationPhaseFilterFunctions;
 import datawave.query.jexl.functions.EvaluationPhaseFilterFunctionsDescriptor;
 import datawave.query.jexl.functions.FunctionJexlNodeVisitor;
+import datawave.util.time.DateHelper;
 import datawave.webservice.query.exception.BadRequestQueryException;
 import datawave.webservice.query.exception.DatawaveErrorCode;
 import datawave.webservice.query.exception.NotFoundQueryException;
 
 /**
  * Replaces each inline time function in the {@value ArgumentFunctions#ARG_FUNCTION_NAMESPACE} namespace, e.g. {@code arg:today()} or {@code arg:now()}, with a
- * number literal holding its value in milliseconds since the epoch. The current time is read once per visit, so every inline time function in a query resolves
- * against the same instant. A {@code filter:timeFunction} whose first and second arguments are both inline time functions is rejected, since it references no
- * field.
+ * string literal holding its value as a GMT date, e.g. {@code '2026-12-21T23:59:59.999Z'}. A date string is used rather than the milliseconds since the epoch,
+ * because {@code filter:timeFunction} parses its arguments using known date patterns, and so reads a number such as {@code 20211006} as a yyyyMMdd date. The
+ * current time is read once per visit, so every inline time function in a query resolves against the same instant. A {@code filter:timeFunction} whose first
+ * and second arguments are both inline time functions is rejected, since it references no field.
  */
 public class InlineTimeFunctionVisitor extends RebuildingVisitor {
 
     /**
      * The end of the current day.
      */
-    private final long today;
+    private final String today;
 
     /**
      * The current day and time.
      */
-    private final long now;
+    private final String now;
 
     /**
      * Replace all inline time functions in the given tree with their values as of the current time.
@@ -77,10 +78,10 @@ public class InlineTimeFunctionVisitor extends RebuildingVisitor {
      */
     private InlineTimeFunctionVisitor(Clock clock) {
         // Read the time once so that today and now agree with each other.
-        long millis = clock.millis();
-        Clock fixed = Clock.fixed(Instant.ofEpochMilli(millis), clock.getZone());
-        this.today = ArgumentFunctions.today(fixed);
-        this.now = ArgumentFunctions.now(fixed);
+        Clock fixed = Clock.fixed(clock.instant(), clock.getZone());
+        // The values must be in a format known to EvaluationPhaseFilterFunctions.getTime(Object), and must retain milliseconds.
+        this.today = DateHelper.format8601(ArgumentFunctions.today(fixed));
+        this.now = DateHelper.format8601(ArgumentFunctions.now(fixed));
     }
 
     @Override
@@ -107,7 +108,7 @@ public class InlineTimeFunctionVisitor extends RebuildingVisitor {
         }
 
         // Establish the value to substitute.
-        long value;
+        String value;
         if (ArgumentFunctions.TODAY.equals(function.name())) {
             value = today;
         } else if (ArgumentFunctions.NOW.equals(function.name())) {
@@ -119,8 +120,8 @@ public class InlineTimeFunctionVisitor extends RebuildingVisitor {
             throw new DatawaveFatalQueryException(qe);
         }
 
-        // Return a new number literal with the substituted value.
-        ASTNumberLiteral literal = JexlNodes.makeNumberLiteral();
+        // Return a new string literal with the substituted value.
+        ASTStringLiteral literal = JexlNodes.makeStringLiteral();
         JexlNodes.setLiteral(literal, value);
         literal.jjtSetParent(node.jjtGetParent());
         return literal;

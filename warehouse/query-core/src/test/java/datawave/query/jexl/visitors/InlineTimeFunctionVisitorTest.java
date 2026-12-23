@@ -29,8 +29,8 @@ import datawave.webservice.query.exception.NotFoundQueryException;
 class InlineTimeFunctionVisitorTest {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-21T10:15:30.123Z"), ZoneOffset.UTC);
-    private static final long NOW = Instant.parse("2026-12-21T10:15:30.123Z").toEpochMilli();
-    private static final long TODAY = Instant.parse("2026-12-21T23:59:59.999Z").toEpochMilli();
+    private static final String NOW = "'2026-12-21T10:15:30.123Z'";
+    private static final String TODAY = "'2026-12-21T23:59:59.999Z'";
 
     private Clock clock;
 
@@ -80,7 +80,7 @@ class InlineTimeFunctionVisitorTest {
     }
 
     /**
-     * Verify that {@code arg:today()} is substituted with the clock date at the end of the day in milliseconds.
+     * Verify that {@code arg:today()} is substituted with the clock date at the end of the day.
      */
     @DisplayName("arg:today() is replaced with clock time at end of day")
     @Test
@@ -89,12 +89,33 @@ class InlineTimeFunctionVisitorTest {
     }
 
     /**
-     * Verify that {@code arg:now()} is substituted with the clock date at the clock time in milliseconds.
+     * Verify that {@code arg:now()} is substituted with the clock date at the clock time.
      */
     @DisplayName("arg:now() is replaced with clock time")
     @Test
     void testNow() throws ParseException {
         assertResult("filter:timeFunction(arg:now(), EVENT_DATE, '-', '>', 1)", "filter:timeFunction(" + NOW + ", EVENT_DATE, '-', '>', 1)");
+    }
+
+    /**
+     * Verify that the milliseconds are retained when they are zero, since the date must match a format known to {@code filter:timeFunction}.
+     */
+    @DisplayName("arg:now() retains zero milliseconds")
+    @Test
+    void testNowWithZeroMilliseconds() throws ParseException {
+        givenClock(Clock.fixed(Instant.parse("2026-12-21T10:15:00Z"), ZoneOffset.UTC));
+        assertResult("filter:timeFunction(arg:now(), EVENT_DATE, '-', '>', 1)", "filter:timeFunction('2026-12-21T10:15:00.000Z', EVENT_DATE, '-', '>', 1)");
+    }
+
+    /**
+     * Verify that literal dates are not modified.
+     */
+    @DisplayName("Literal dates are unchanged")
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"20211006", "'20211006'"})
+    void testLiteralDatesAreUnchanged(String date) throws ParseException {
+        String query = "filter:timeFunction(EVENT_DATE, " + date + ", '-', '<', 172800000)";
+        assertResult(query, query);
     }
 
     /**
@@ -116,7 +137,7 @@ class InlineTimeFunctionVisitorTest {
     void testMultipleFunctionsResolveToSameInstant() throws ParseException {
         // Create a clock that advances by one second each time it is read.
         Clock advancing = new Clock() {
-            private Instant instant = Instant.ofEpochMilli(NOW);
+            private Instant instant = CLOCK.instant();
 
             @Override
             public ZoneId getZone() {

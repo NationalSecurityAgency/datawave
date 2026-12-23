@@ -256,7 +256,18 @@ public class DateHelper {
      * @return the formatted date
      */
     public static String format8601(Date date) {
-        return DTF_8601.format(date.toInstant());
+        return format8601(date.toInstant());
+    }
+
+    /**
+     * Return a string representing the given instant in 8601 format
+     *
+     * @param instant
+     *            the instant to format
+     * @return the formatted date
+     */
+    public static String format8601(Instant instant) {
+        return DTF_8601.format(instant);
     }
 
     /**

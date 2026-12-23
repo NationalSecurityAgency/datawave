@@ -252,7 +252,7 @@ public class FetchFunctionFieldsVisitorTest {
 
     @Test
     public void testFilterTimeFunctionWithResolvedInlineTimeFunction() throws ParseException {
-        givenQuery("filter:timeFunction(1798156799999,BIRTH_DATE,'-','>',2522880000000L)");
+        givenQuery("filter:timeFunction('2026-12-24T23:59:59.999Z',BIRTH_DATE,'-','>',2522880000000L)");
         expect(FetchFunctionFieldsVisitor.FunctionFields.of("filter", "timeFunction", "BIRTH_DATE"));
         assertResults();
     }

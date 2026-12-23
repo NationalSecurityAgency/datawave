@@ -8,6 +8,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.HashSet;
@@ -27,7 +28,7 @@ import org.apache.accumulo.core.iterators.user.SummingCombiner;
 import org.apache.accumulo.core.security.Authorizations;
 import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.commons.jexl3.parser.ASTJexlScript;
-import org.apache.commons.jexl3.parser.ASTNumberLiteral;
+import org.apache.commons.jexl3.parser.ASTStringLiteral;
 import org.apache.commons.jexl3.parser.JexlNode;
 import org.apache.commons.jexl3.parser.ParseException;
 import org.apache.hadoop.io.Text;
@@ -37,6 +38,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.ComponentScan;
@@ -71,6 +74,8 @@ import datawave.table.hash.UID;
  * <li>NEXT_WEEK: 7 days after ingest</li>
  * <li>NEXT_MONTH: 30 days after ingest</li>
  * </ul>
+ * The exception is FIXED, in a CATEGORY of its own, whose EVENT_DATE is always 2021-10-07 so that it can be compared with literal dates.
+ * <p>
  * The thresholds the tests use leave at least six days of margin on either side, so the outcome depends neither on how long the tests take nor on the time of
  * day they run.
  * <p>
@@ -304,6 +309,27 @@ public class TimeFilterFunctionsTest extends AbstractQueryTest {
     }
 
     /**
+     * Verify that a literal yyyyMMdd date is parsed as a date, regardless of whether it is quoted, rather than as milliseconds since the epoch: FIXED is one
+     * day after 2021-10-06, so the difference is less than two days. The Lucene parser removes the quotes, so both Lucene queries should result in an unquoted
+     * date.
+     */
+    @ParameterizedTest(name = "{0}: {1}")
+    // @formatter:off
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "JEXL   | CATEGORY == 'fixed' && filter:timeFunction(EVENT_DATE, 20211006, '-', '<', 172800000)   | 20211006",
+            "JEXL   | CATEGORY == 'fixed' && filter:timeFunction(EVENT_DATE, '20211006', '-', '<', 172800000) | '20211006'",
+            "LUCENE | CATEGORY:fixed AND #TIME_FUNCTION(EVENT_DATE, 20211006, '-', '<', 172800000)            | 20211006",
+            "LUCENE | CATEGORY:fixed AND #TIME_FUNCTION(EVENT_DATE, '20211006', '-', '<', 172800000)          | 20211006"})
+    // @formatter:on
+    public void testLiteralDateMatches(String syntax, String query, String plannedDate) throws Exception {
+        givenParameter(QueryParameters.QUERY_SYNTAX, syntax);
+        givenQuery(query);
+        expectPlanWithInlineTimes("CATEGORY == 'fixed' && filter:timeFunction(EVENT_DATE, " + plannedDate + ", '-', '<', 172800000)");
+        expectUUIDs(Set.of("FIXED"));
+        planAndExecuteQuery();
+    }
+
+    /**
      * Set the expected plan, using {@link #NOW} and {@link #TODAY} in place of the values substituted for {@code arg:now()} and {@code arg:today()}.
      *
      * @param plan
@@ -323,24 +349,24 @@ public class TimeFilterFunctionsTest extends AbstractQueryTest {
         long testEnd = System.currentTimeMillis();
         ASTJexlScript plan = logic.getConfig().getQueryTree();
         String planString = JexlStringBuildingVisitor.buildQuery(plan);
-        Set<Long> numbers = new TreeSet<>();
-        collectNumbers(plan, numbers);
+        Set<Long> times = new TreeSet<>();
+        collectTimes(plan, times);
 
         String expected = expectedPlan;
         Long now = null;
         if (expected.contains(NOW)) {
-            Set<Long> nowValues = numbers.stream().filter(n -> n >= testStart && n <= testEnd).collect(Collectors.toSet());
+            Set<Long> nowValues = times.stream().filter(n -> n >= testStart && n <= testEnd).collect(Collectors.toSet());
             assertEquals(1, nowValues.size(), "Expected one value for arg:now() between " + testStart + " and " + testEnd + " in plan: " + planString);
             now = nowValues.iterator().next();
-            expected = expected.replace(NOW, Long.toString(now));
+            expected = expected.replace(NOW, toDateLiteral(now));
         }
 
         if (expected.contains(TODAY)) {
             // the test may have run across midnight GMT, unless arg:now() pins the instant that was used
             Set<Long> candidates = now != null ? Set.of(endOfDay(now)) : new HashSet<>(List.of(endOfDay(testStart), endOfDay(testEnd)));
-            Set<Long> todayValues = numbers.stream().filter(candidates::contains).collect(Collectors.toSet());
+            Set<Long> todayValues = times.stream().filter(candidates::contains).collect(Collectors.toSet());
             assertEquals(1, todayValues.size(), "Expected one value for arg:today() of " + candidates + " in plan: " + planString);
-            expected = expected.replace(TODAY, Long.toString(todayValues.iterator().next()));
+            expected = expected.replace(TODAY, toDateLiteral(todayValues.iterator().next()));
         }
 
         // Compare the plan as reparsed from its string, as the planner folds a negative literal into a single node where the parser produces a unary minus.
@@ -357,28 +383,35 @@ public class TimeFilterFunctionsTest extends AbstractQueryTest {
     }
 
     private static long endOfDay(long millis) {
-        return ArgumentFunctions.today(Clock.fixed(Instant.ofEpochMilli(millis), ZoneOffset.UTC));
+        return ArgumentFunctions.today(Clock.fixed(Instant.ofEpochMilli(millis), ZoneOffset.UTC)).toEpochMilli();
     }
 
-    private static void collectNumbers(JexlNode node, Set<Long> numbers) {
-        if (node instanceof ASTNumberLiteral) {
-            numbers.add(((ASTNumberLiteral) node).getLiteral().longValue());
+    private static String toDateLiteral(long millis) {
+        return "'" + TimeFunctionIngest.EVENT_DATE_FORMAT.format(Instant.ofEpochMilli(millis)) + "'";
+    }
+
+    private static void collectTimes(JexlNode node, Set<Long> times) {
+        if (node instanceof ASTStringLiteral) {
+            try {
+                times.add(Instant.parse(((ASTStringLiteral) node).getLiteral()).toEpochMilli());
+            } catch (DateTimeParseException e) {
+                // not a substituted time, e.g. an operator
+            }
         }
         for (int i = 0; i < node.jjtGetNumChildren(); i++) {
-            collectNumbers(node.jjtGetChild(i), numbers);
+            collectTimes(node.jjtGetChild(i), times);
         }
     }
 
     /**
-     * Writes one event per entry of {@link Event}, each with an indexed CATEGORY of 'event', a UUID naming the event, and an EVENT_DATE relative to the ingest
-     * time.
+     * Writes one event per entry of {@link Event}, each with an indexed CATEGORY, a UUID naming the event, and an EVENT_DATE. The EVENT_DATE is relative to the
+     * ingest time for events with a CATEGORY of 'event', and fixed for the event with a CATEGORY of 'fixed'.
      */
     private static class TimeFunctionIngest {
 
         static final String DATE = "20250101";
         private static final String SHARD = DATE + "_0";
         private static final String DATATYPE = "test";
-        private static final String CATEGORY = "event";
         private static final ColumnVisibility VISIBILITY = new ColumnVisibility("ALL");
         private static final Value EMPTY_VALUE = new Value(new byte[0]);
         private static final long TIMESTAMP = Instant.parse("2025-01-01T00:00:00Z").toEpochMilli();
@@ -387,12 +420,26 @@ public class TimeFilterFunctionsTest extends AbstractQueryTest {
         private static final Type<?> dateType = new DateType();
 
         private enum Event {
-            LAST_MONTH(-30), LAST_WEEK(-7), NEXT_WEEK(7), NEXT_MONTH(30);
+            LAST_MONTH(-30), LAST_WEEK(-7), NEXT_WEEK(7), NEXT_MONTH(30), FIXED(Instant.parse("2021-10-07T00:00:00Z"));
 
+            private final String category;
             private final int daysFromIngest;
+            private final Instant fixedDate;
 
             Event(int daysFromIngest) {
+                this.category = "event";
                 this.daysFromIngest = daysFromIngest;
+                this.fixedDate = null;
+            }
+
+            Event(Instant fixedDate) {
+                this.category = "fixed";
+                this.daysFromIngest = 0;
+                this.fixedDate = fixedDate;
+            }
+
+            Instant eventDate(Instant ingestTime) {
+                return fixedDate != null ? fixedDate : ingestTime.plus(daysFromIngest, ChronoUnit.DAYS);
             }
 
             String uid() {
@@ -407,12 +454,12 @@ public class TimeFilterFunctionsTest extends AbstractQueryTest {
             try (BatchWriter bw = client.createBatchWriter(TableName.SHARD, config)) {
                 Mutation mutation = new Mutation(SHARD);
                 for (Event event : Event.values()) {
-                    String eventDate = EVENT_DATE_FORMAT.format(ingestTime.plus(event.daysFromIngest, ChronoUnit.DAYS));
+                    String eventDate = EVENT_DATE_FORMAT.format(event.eventDate(ingestTime));
                     String columnFamily = DATATYPE + "\u0000" + event.uid();
                     mutation.put(columnFamily, "UUID\u0000" + event.name(), VISIBILITY, TIMESTAMP, EMPTY_VALUE);
-                    mutation.put(columnFamily, "CATEGORY\u0000" + CATEGORY, VISIBILITY, TIMESTAMP, EMPTY_VALUE);
+                    mutation.put(columnFamily, "CATEGORY\u0000" + event.category, VISIBILITY, TIMESTAMP, EMPTY_VALUE);
                     mutation.put(columnFamily, "EVENT_DATE\u0000" + eventDate, VISIBILITY, TIMESTAMP, EMPTY_VALUE);
-                    mutation.put("fi\u0000CATEGORY", lcNoDiacriticsType.normalize(CATEGORY) + "\u0000" + DATATYPE + "\u0000" + event.uid(), VISIBILITY,
+                    mutation.put("fi\u0000CATEGORY", lcNoDiacriticsType.normalize(event.category) + "\u0000" + DATATYPE + "\u0000" + event.uid(), VISIBILITY,
                                     TIMESTAMP, EMPTY_VALUE);
                 }
                 bw.addMutation(mutation);
@@ -420,15 +467,19 @@ public class TimeFilterFunctionsTest extends AbstractQueryTest {
 
             // The shard index.
             try (BatchWriter bw = client.createBatchWriter(TableName.SHARD_INDEX, config)) {
-                Uid.List.Builder uids = Uid.List.newBuilder();
-                for (Event event : Event.values()) {
-                    uids.addUID(event.uid());
+                for (String category : List.of("event", "fixed")) {
+                    Uid.List.Builder uids = Uid.List.newBuilder();
+                    for (Event event : Event.values()) {
+                        if (event.category.equals(category)) {
+                            uids.addUID(event.uid());
+                        }
+                    }
+                    uids.setCOUNT(uids.getUIDCount());
+                    uids.setIGNORE(false);
+                    Mutation mutation = new Mutation(lcNoDiacriticsType.normalize(category));
+                    mutation.put("CATEGORY", SHARD + "\u0000" + DATATYPE, VISIBILITY, TIMESTAMP, new Value(uids.build().toByteArray()));
+                    bw.addMutation(mutation);
                 }
-                uids.setCOUNT(Event.values().length);
-                uids.setIGNORE(false);
-                Mutation mutation = new Mutation(lcNoDiacriticsType.normalize(CATEGORY));
-                mutation.put("CATEGORY", SHARD + "\u0000" + DATATYPE, VISIBILITY, TIMESTAMP, new Value(uids.build().toByteArray()));
-                bw.addMutation(mutation);
             }
 
             // The metadata.

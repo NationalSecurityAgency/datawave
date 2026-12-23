@@ -1,6 +1,7 @@
 package datawave.query.jexl.functions;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
@@ -32,24 +33,29 @@ public final class ArgumentFunctions {
     }
 
     /**
-     * Return the last millisecond of the current day in GMT, i.e. 23:59:59.999Z, as milliseconds since the epoch.
+     * Return the last millisecond of the current day in GMT, i.e. 23:59:59.999Z.
      *
      * @param clock
      *            the clock supplying the current instant
-     * @return the end of the current day in ms since epoch
+     * @return the end of the current day
      */
-    public static long today(Clock clock) {
-        return LocalDate.now(clock.withZone(ZoneOffset.UTC)).atTime(LocalTime.MAX).truncatedTo(ChronoUnit.MILLIS).toInstant(ZoneOffset.UTC).toEpochMilli();
+    public static Instant today(Clock clock) {
+        // @formatter:off
+        return LocalDate.now(clock.withZone(ZoneOffset.UTC))
+                        .atTime(LocalTime.MAX)
+                        .truncatedTo(ChronoUnit.MILLIS)
+                        .toInstant(ZoneOffset.UTC);
+        // @formatter:on
     }
 
     /**
-     * Return the current time as milliseconds since the epoch.
+     * Return the current time.
      *
      * @param clock
      *            the clock supplying the current instant
-     * @return the current time in ms since epoch
+     * @return the current time
      */
-    public static long now(Clock clock) {
-        return clock.millis();
+    public static Instant now(Clock clock) {
+        return clock.instant();
     }
 }

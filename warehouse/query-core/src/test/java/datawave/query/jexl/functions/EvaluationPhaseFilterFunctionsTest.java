@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.text.DateFormat;
 import java.text.ParseException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -1302,19 +1303,34 @@ public class EvaluationPhaseFilterFunctionsTest {
         }
 
         /**
-         * Verify that numbers, e.g. resolved inline time functions such as arg:today(), are treated as ms since epoch.
+         * Verify that numbers are parsed using the known date formats, the same as strings, and are not treated as ms since epoch.
          */
         @Test
         public void testNumbers() throws ParseException {
-            givenExpectedTime(1798156799999L);
-            assertTime(time(1798156799999L));
+            // yyyyMMdd
+            givenExpectedTime(Instant.parse("2021-10-06T00:00:00Z").toEpochMilli());
+            assertTime(time(20211006));
+            assertTime(time(20211006L));
+            assertTime(time("20211006"));
 
-            givenExpectedTime(0L);
-            assertTime(time(0));
+            // The next time is based on the granularity of the format.
+            givenExpectedTime(Instant.parse("2021-10-07T00:00:00Z").toEpochMilli());
+            assertTime(nextTime(20211006));
 
-            // The next time for a number is the next millisecond.
-            givenExpectedTime(1798156800000L);
-            assertTime(nextTime(1798156799999L));
+            // yyyyMMddHH
+            givenExpectedTime(Instant.parse("2021-10-06T11:00:00Z").toEpochMilli());
+            assertTime(time(2021100611));
+            assertTime(time("2021100611"));
+
+            // yyyyMMddHHmm
+            givenExpectedTime(Instant.parse("2021-10-06T11:12:00Z").toEpochMilli());
+            assertTime(time(202110061112L));
+            assertTime(time("202110061112"));
+
+            // yyyyMMddHHmmss
+            givenExpectedTime(Instant.parse("2021-10-06T11:12:13Z").toEpochMilli());
+            assertTime(time(20211006111213L));
+            assertTime(time("20211006111213"));
         }
 
         private void assertTime(long actual) {
@@ -1989,8 +2005,8 @@ public class EvaluationPhaseFilterFunctionsTest {
     @Nested
     public class TimeFunctionTests {
 
-        // 2026-12-21T23:59:59.999Z, as resolved from arg:today()
-        private final long today = 1797897599999L;
+        // as resolved from arg:today()
+        private final String today = "2026-12-21T23:59:59.999Z";
         private final long threeDays = 259200000L;
 
         @Test
@@ -2008,8 +2024,7 @@ public class EvaluationPhaseFilterFunctionsTest {
 
             FunctionalSet<ValueTuple> result = EvaluationPhaseFilterFunctions.timeFunction(today, eventDate, "-", ">", threeDays);
 
-            // Only the field value is a hit term, not the literal time.
-            assertEquals(Collections.singleton(eventDate), result);
+            assertEquals(Set.of(eventDate, ValueTuple.toValueTuple(today)), result);
         }
 
         @Test
@@ -2018,7 +2033,7 @@ public class EvaluationPhaseFilterFunctionsTest {
 
             FunctionalSet<ValueTuple> result = EvaluationPhaseFilterFunctions.timeFunction(eventDate, today, "-", ">", 0L);
 
-            assertEquals(Collections.singleton(eventDate), result);
+            assertEquals(Set.of(eventDate, ValueTuple.toValueTuple(today)), result);
         }
 
         @Test
@@ -2037,7 +2052,7 @@ public class EvaluationPhaseFilterFunctionsTest {
             // The minimum of the second argument is used, so the older value matches.
             FunctionalSet<ValueTuple> result = EvaluationPhaseFilterFunctions.timeFunction(today, values, "-", ">", threeDays);
 
-            assertEquals(Collections.singleton(older), result);
+            assertEquals(Set.of(older, ValueTuple.toValueTuple(today)), result);
         }
 
         /**
@@ -2064,7 +2079,7 @@ public class EvaluationPhaseFilterFunctionsTest {
         }
 
         /**
-         * Verify that when a multi-valued field is the first argument and a literal time the second, the maximum value of the field is the hit term.
+         * Verify that when a multi-valued field is the first argument and a literal time the second, the maximum value of the field is a hit term.
          */
         @Test
         public void testMultiValuedFieldAndLiteralTime() {
@@ -2074,31 +2089,30 @@ public class EvaluationPhaseFilterFunctionsTest {
 
             FunctionalSet<ValueTuple> result = EvaluationPhaseFilterFunctions.timeFunction(values, today, "-", ">", threeDays);
 
-            assertEquals(Collections.singleton(newer), result);
+            assertEquals(Set.of(newer, ValueTuple.toValueTuple(today)), result);
         }
 
         /**
-         * Verify that a literal time given as an {@link Integer} rather than a {@link Long} is treated as a literal time, and is not a hit term.
+         * Verify that a literal yyyyMMdd date is parsed as a date whether it is given as a number or a string.
          */
         @Test
-        public void testIntegerLiteralTime() {
-            ValueTuple eventDate = new ValueTuple("EVENT_DATE", "2026-12-25 00:00:00", "2026-12-25 00:00:00", null);
+        public void testLiteralDate() {
+            ValueTuple eventDate = new ValueTuple("EVENT_DATE", "2021-10-07 00:00:00", "2021-10-07 00:00:00", null);
+            long twoDays = 172800000L;
 
-            // 0 is the epoch, so any date since then matches.
-            FunctionalSet<ValueTuple> result = EvaluationPhaseFilterFunctions.timeFunction(eventDate, Integer.valueOf(0), "-", ">", 0L);
-
-            assertEquals(Collections.singleton(eventDate), result);
+            for (Object date : List.of(20211006, 20211006L, "20211006")) {
+                assertEquals(Set.of(eventDate, ValueTuple.toValueTuple(date)), EvaluationPhaseFilterFunctions.timeFunction(eventDate, date, "-", "<", twoDays));
+                assertTrue(EvaluationPhaseFilterFunctions.timeFunction(eventDate, date, "-", ">", twoDays).isEmpty());
+            }
         }
 
         /**
-         * Verify that when both arguments are literal times, there are no hit terms even if the comparison is true, so the function does not match. The query
-         * planner rejects such a query before it reaches evaluation.
+         * Verify that two literal dates can be compared.
          */
         @Test
-        public void testLiteralTimeAndLiteralTime() {
-            long sixDaysAgo = today - (2 * threeDays);
-
-            assertTrue(EvaluationPhaseFilterFunctions.timeFunction(today, sixDaysAgo, "-", ">", threeDays).isEmpty());
+        public void testLiteralDateAndLiteralDate() {
+            assertFalse(EvaluationPhaseFilterFunctions.timeFunction(20211007, 20211001, "-", ">", threeDays).isEmpty());
+            assertTrue(EvaluationPhaseFilterFunctions.timeFunction(20211007, 20211006, "-", ">", threeDays).isEmpty());
         }
     }
 
