@@ -9,10 +9,13 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import datawave.core.iterators.DatawaveFieldIndexCachingIteratorJexl.HdfsBackedControl;
+import datawave.core.iterators.querylock.QueryLock;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.PartialKey;
 import org.apache.accumulo.core.data.Range;
@@ -70,6 +73,11 @@ public class WaitWindowObserver {
 
     // Used to record the yield that happens
     protected QuerySpan trackingSpan = null;
+
+    // Used to check if the query is still running
+    private QueryLock queryLock = null;
+    private AtomicBoolean queryRunning = new AtomicBoolean(true);
+    private AtomicLong lastQueryCheck = new AtomicLong(0L);
 
     // Used in logging
     protected String queryId = null;
@@ -130,6 +138,15 @@ public class WaitWindowObserver {
         }
     }
 
+    public void start(String queryId, long yieldThresholdMs, boolean enableYielding) {
+        if (enableYielding) {
+            start(queryId, yieldThresholdMs);
+        }
+        if (queryLock != null) {
+            isQueryRunning();
+        }
+    }
+
     /*
      * Set remainingTimeMs, endOfWaitWindow and start the Timer
      */
@@ -155,6 +172,10 @@ public class WaitWindowObserver {
             this.timerTask.cancel();
             this.timerTask = null;
         }
+        if (queryLock != null) {
+            queryRunning.set(true);
+            lastQueryCheck.set(System.currentTimeMillis());
+        }
     }
 
     /*
@@ -173,7 +194,7 @@ public class WaitWindowObserver {
      * remainingTimeMs get updated periodically in another thread
      */
     public boolean waitWindowOverrun() {
-        return remainingTimeMs.get() <= 0;
+        return remainingTimeMs.get() <= 0 || isQueryRunning();
     }
 
     /*
@@ -581,6 +602,19 @@ public class WaitWindowObserver {
         return createYieldKey(highestKey.getLeft(), !hasEndMarker(highestKey.getLeft()), highestKey.getRight());
     }
 
+    public boolean isQueryRunning() {
+        if (queryRunning.get() && queryLock != null) {
+            long now = System.currentTimeMillis();
+
+            if ((now - lastQueryCheck.get()) >= HdfsBackedControl.CANCELLED_CHECK_INTERVAL) {
+                lastQueryCheck.set(now);
+                queryRunning.set(queryLock.isQueryRunning());
+            }
+        }
+
+        return queryRunning.get();
+    }
+
     public void setResultCountingIterator(ResultCountingIterator resultCountingIterator) {
         this.resultCountingIterator = resultCountingIterator;
     }
@@ -599,5 +633,9 @@ public class WaitWindowObserver {
 
     public void setTrackingSpan(QuerySpan trackingSpan) {
         this.trackingSpan = trackingSpan;
+    }
+
+    public void setQueryLock(QueryLock queryLock) {
+        this.queryLock = queryLock;
     }
 }

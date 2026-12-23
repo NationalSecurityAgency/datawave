@@ -283,6 +283,12 @@ public class QueryIterator extends QueryOptions implements YieldingKeyValueItera
         DatawaveFieldIndexListIteratorJexl.FSTManager.setHdfsFileCompressionCodec(this.getHdfsFileCompressionCodec());
 
         pruneIvaratorCacheDirs();
+
+        try {
+            this.waitWindowObserver.setQueryLock(this.getQueryLock());
+        } catch (ConfigException e) {
+            throw new IOException(e);
+        }
     }
 
     // this method will prune any ivarator cache directories that do not have a valid configuration.
