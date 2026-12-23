@@ -47,13 +47,15 @@ jobs:
     needs: configure-runner
     runs-on: ${{ needs.configure-runner.outputs.runner }}
     steps:
-    - name: Set owner of working dir and m2 dir recursively
+    - &fix-ownership
+      name: Set owner of working dir and m2 dir recursively
       #Needed because compose can leave around files owned by root.
       run: |
         if [[ "${{ needs.configure-runner.outputs.runner }}" == "self-hosted" ]]; then
           sudo chown -R $(whoami) . ~/.m2 || true
         fi
-    - name: Checkout Code
+    - &checkout
+      name: Checkout Code
       uses: actions/checkout@v6
       # Clean up free space
     - uses: ./.github/actions/free-space
@@ -63,10 +65,12 @@ jobs:
         # the layer cache every build depends on and can remove images a co-tenant
         # job is still using. Hosted runners are disposable, so let it run there.
         docker-images: ${{ needs.configure-runner.outputs.runner != 'self-hosted' }}
-    - name: Configure Maven Settings
+    - &maven-settings
+      name: Configure Maven Settings
       run: |
         mkdir -p ~/.m2
-        cat > ~/.m2/settings.xml <<'EOF'
+        maven_settings=$(mktemp ~/.m2/settings.xml.XXXXXX)
+        cat > "$maven_settings" <<'EOF'
         <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
                xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
@@ -87,7 +91,9 @@ jobs:
         </mirrors>
         </settings>
         EOF
-    - name: Set up JDK ${{env.JAVA_VERSION}}
+        mv "$maven_settings" ~/.m2/settings.xml
+    - &setup-java
+      name: Set up JDK ${{env.JAVA_VERSION}}
       uses: actions/setup-java@v5
       with:
         distribution: ${{env.JAVA_DISTRIBUTION}}
@@ -125,4 +131,20 @@ jobs:
           --title 'Microservice Test Report' \
           'microservices/**/target/*-reports/TEST-*.xml'
 
-
+  build-microservice-dist:
+    needs: configure-runner
+    runs-on: ${{ needs.configure-runner.outputs.runner }}
+    steps:
+    - *fix-ownership
+    - *checkout
+    - *maven-settings
+    - *setup-java
+    - name: Build distribution Javadoc
+      working-directory: microservices
+      # Only Java needs to build for Javadoc. The test job builds the dictionary UI.
+      run: |
+        mvn --show-version --batch-mode --errors --no-transfer-progress "-Dstyle.color=always" \
+          -T1C -Ddist -Dstarters -Dservices -Dutils \
+          -Dmaven.source.skip=true -Dskip.installnodenpm -Dskip.npm \
+          -DskipTests -DskipFormat -DskipSpotbugs -Denforcer.skip=true -Dcheckstyle.skip=true \
+          -Dmaven.build.cache.enabled=false clean package

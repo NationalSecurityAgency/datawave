@@ -52,8 +52,9 @@ jobs:
         echo "$FILES"
         echo ""
         
-        # Check for main repo changes (paths-ignore: ['**/*.md', '.github/**', 'CODEOWNERS', 'LICENSE', 'microservices/**'])
-        if echo "$FILES" | grep -qvE '\.(md)$|^\.github/|^CODEOWNERS$|^LICENSE$|^microservices/'; then
+        # Run the main checks for main code changes or edits to their workflow.
+        if grep -Fxq '.github/workflows/datawave-tests.yml' <<< "$FILES" ||
+           echo "$FILES" | grep -qvE '\.(md)$|^\.github/|^CODEOWNERS$|^LICENSE$|^microservices/'; then
           echo "should_run_main=true" >> $GITHUB_OUTPUT
           echo "✓ Main tests should run"
         else
@@ -61,8 +62,9 @@ jobs:
           echo "✗ Main tests will be skipped"
         fi
         
-        # Check for microservices changes (paths: ['microservices/**','!**/*.md', '!.github/**', '!CODEOWNERS', '!LICENSE'])
-        if echo "$FILES" | grep -E '^microservices/' | grep -qvE '\.(md)$|^\.github/|^CODEOWNERS$|^LICENSE$'; then
+        # Run the microservice checks for microservice code changes or edits to their workflow.
+        if grep -Fxq '.github/workflows/microservice-tests.yml' <<< "$FILES" ||
+           echo "$FILES" | grep -E '^microservices/' | grep -qvE '\.(md)$|^\.github/|^CODEOWNERS$|^LICENSE$'; then
           echo "should_run_microservices=true" >> $GITHUB_OUTPUT
           echo "✓ Microservice tests should run"
         else
@@ -125,10 +127,10 @@ jobs:
       if: needs.check-changes.outputs.should_run_main == 'true'
       run: |
         if [[ "${{ needs.call-main-tests.result }}" == "success" ]]; then
-          echo "✓ Main tests passed"
+          echo "✓ Main tests and distribution checks passed"
           exit 0
         else
-          echo "✗ Main tests failed or were cancelled"
+          echo "✗ Main tests or distribution checks failed or were cancelled"
           exit 1
         fi
 
@@ -145,10 +147,10 @@ jobs:
       if: needs.check-changes.outputs.should_run_microservices == 'true'
       run: |
         if [[ "${{ needs.call-microservice-tests.result }}" == "success" ]]; then
-          echo "✓ Microservice tests passed"
+          echo "✓ Microservice tests and distribution checks passed"
           exit 0
         else
-          echo "✗ Microservice tests failed or were cancelled"
+          echo "✗ Microservice tests or distribution checks failed or were cancelled"
           exit 1
         fi
 
