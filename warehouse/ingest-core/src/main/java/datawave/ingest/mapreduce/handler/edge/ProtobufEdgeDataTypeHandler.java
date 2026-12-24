@@ -61,6 +61,7 @@ import datawave.ingest.data.config.ingest.IngestHelperInterface;
 import datawave.ingest.data.normalizer.SimpleGroupFieldNameParser;
 import datawave.ingest.mapreduce.EventMapper;
 import datawave.ingest.mapreduce.handler.ExtendedDataTypeHandler;
+import datawave.ingest.mapreduce.handler.IdentityMemo;
 import datawave.ingest.mapreduce.handler.edge.define.EdgeDataBundle;
 import datawave.ingest.mapreduce.handler.edge.define.EdgeDefinition;
 import datawave.ingest.mapreduce.handler.edge.define.EdgeDefinitionConfigurationHelper;
@@ -147,6 +148,9 @@ public class ProtobufEdgeDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> implements Exten
     protected String metadataTableName = null;
     protected boolean enableMetadata = false;
     protected MarkingFunctions<?> markingFunctions;
+
+    // Edges from the same event commonly share the event visibility, so avoid re-flattening (or even hashing) it for every edge and metadata entry.
+    protected final IdentityMemo<ColumnVisibility,byte[]> eventVisibilities = new IdentityMemo<>(this::flatten);
 
     protected Map<String,EdgeDefinitionConfigurationHelper> edges = null;
 
@@ -1052,25 +1056,27 @@ public class ProtobufEdgeDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> implements Exten
         long counter = 0;
 
         // writing an edge requires writing the edge, the hour activity stat, and the duration stat, and optionally the link stat
+        Text visibility = this.getVisibility(value);
+        Text durationVisibility = value.hasDuration() ? this.getDurationVisibility(value) : null;
 
         /*
          * Regular Edges
          */
         Key edgeKey = createEdgeKey(value, value.getSource(), value.getSource().getValue(ValueType.INDEXED), value.getSink(),
-                        value.getSink().getValue(ValueType.INDEXED), this.getVisibility(value), date_type);
+                        value.getSink().getValue(ValueType.INDEXED), visibility, date_type);
         writeKey(edgeKey, value.getEdgeValue(true, date_type), context, contextWriter);
         counter++;
 
         // source STATS/ACTIVITY row
-        Key sourceActivityKey = createStatsKey(STATS_TYPE.ACTIVITY, value, value.getSource(), value.getSource().getValue(ValueType.INDEXED),
-                        this.getVisibility(value), date_type);
+        Key sourceActivityKey = createStatsKey(STATS_TYPE.ACTIVITY, value, value.getSource(), value.getSource().getValue(ValueType.INDEXED), visibility,
+                        date_type);
         counter += writeKey(sourceActivityKey, value.getStatsActivityValue(true, date_type), context, contextWriter);
 
         // source STATS/DURATION row
 
         if (value.hasDuration()) {
             Key sourceDurationKey = createStatsKey(STATS_TYPE.DURATION, value, value.getSource(), value.getSource().getValue(ValueType.INDEXED),
-                            this.getDurationVisibility(value), date_type);
+                            durationVisibility, date_type);
             counter += writeKey(sourceDurationKey, value.getDurationAsValue(true), context, contextWriter);
         }
 
@@ -1080,19 +1086,19 @@ public class ProtobufEdgeDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> implements Exten
 
         if (value.getEdgeDirection() == EdgeDirection.BIDIRECTIONAL) {
             Key biKey = createEdgeKey(value, value.getSink(), value.getSink().getValue(ValueType.INDEXED), value.getSource(),
-                            value.getSource().getValue(ValueType.INDEXED), this.getVisibility(value), date_type);
+                            value.getSource().getValue(ValueType.INDEXED), visibility, date_type);
 
             counter += writeKey(biKey, value.getEdgeValue(false, date_type), context, contextWriter);
 
             // sink STATS/ACTIVITY row
-            Key sinkActivityKey = createStatsKey(STATS_TYPE.ACTIVITY, value, value.getSink(), value.getSink().getValue(ValueType.INDEXED),
-                            this.getVisibility(value), date_type);
+            Key sinkActivityKey = createStatsKey(STATS_TYPE.ACTIVITY, value, value.getSink(), value.getSink().getValue(ValueType.INDEXED), visibility,
+                            date_type);
             counter += writeKey(sinkActivityKey, value.getStatsActivityValue(false, date_type), context, contextWriter);
 
             // sink STATS/DURATION row
             if (value.hasDuration()) {
                 Key sinkDurationKey = createStatsKey(STATS_TYPE.DURATION, value, value.getSink(), value.getSink().getValue(ValueType.INDEXED),
-                                this.getDurationVisibility(value), date_type);
+                                durationVisibility, date_type);
                 counter += writeKey(sinkDurationKey, value.getDurationAsValue(false), context, contextWriter);
             }
         }
@@ -1335,7 +1341,7 @@ public class ProtobufEdgeDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> implements Exten
     @SuppressWarnings("unchecked")
     protected Text getVisibility(Markings<?> markings, RawRecordContainer event) {
         if (null == markings || markings.isEmpty()) {
-            return new Text(flatten(event.getVisibility()));
+            return new Text(eventVisibilities.get(event.getVisibility()));
         } else {
             AccessExpression ae = AccessExpressionUtil.normalize(markings.toAccessExpression());
             return new Text(ae.getExpression().getBytes(UTF_8));

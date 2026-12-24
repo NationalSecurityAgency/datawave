@@ -1,5 +1,6 @@
 package datawave.ingest.mapreduce.handler.dateindex;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -33,6 +34,7 @@ import datawave.ingest.data.TypeRegistry;
 import datawave.ingest.data.config.NormalizedContentInterface;
 import datawave.ingest.data.config.ingest.IngestHelperInterface;
 import datawave.ingest.mapreduce.handler.DataTypeHandler;
+import datawave.ingest.mapreduce.handler.IdentityMemo;
 import datawave.ingest.mapreduce.handler.shard.ShardIdFactory;
 import datawave.ingest.mapreduce.job.BulkIngestKey;
 import datawave.ingest.metadata.RawRecordMetadata;
@@ -95,6 +97,19 @@ public class DateIndexDataTypeHandler<KEYIN> implements DataTypeHandler<KEYIN>, 
     protected ShardIdFactory shardIdFactory = null;
     protected TaskAttemptContext taskAttemptContext = null;
     protected MarkingFunctions<?> markingFunctions;
+
+    // Date fields on the same event share the event visibility, so avoid re-flattening and re-decoding it for every field.
+    private final IdentityMemo<ColumnVisibility,FlattenedVisibility> eventVisibilities = new IdentityMemo<>(vis -> new FlattenedVisibility(flatten(vis)));
+
+    private static final class FlattenedVisibility {
+        final byte[] bytes;
+        final String expression;
+
+        FlattenedVisibility(byte[] bytes) {
+            this.bytes = bytes;
+            this.expression = new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
 
     public Set<Type> getDataTypes() {
         Set<Type> types = new HashSet<>();
@@ -297,10 +312,10 @@ public class DateIndexDataTypeHandler<KEYIN> implements DataTypeHandler<KEYIN>, 
         String rowDate = DateIndexUtil.format(date);
         String shardDate = ShardIdFactory.getDateString(shardId);
 
-        ColumnVisibility biased = new ColumnVisibility(flatten(visibility));
+        FlattenedVisibility flattened = eventVisibilities.get(visibility);
 
         // The row is the date plus the shard partition
-        String row = rowDate + '_' + getDateIndexShardPartition(rowDate, type, shardDate, dataType, dateField, new String(biased.getExpression()));
+        String row = rowDate + '_' + getDateIndexShardPartition(rowDate, type, shardDate, dataType, dateField, flattened.expression);
 
         // the colf is the type (e.g. LOAD or ACTIVITY)
 
@@ -311,7 +326,8 @@ public class DateIndexDataTypeHandler<KEYIN> implements DataTypeHandler<KEYIN>, 
         Value shardList = createDateIndexValue(ShardIdFactory.getShard(shardId));
 
         // create the key
-        Key key = new Key(row, type, colq, biased, date.getTime());
+        Key key = new Key(row.getBytes(StandardCharsets.UTF_8), type.getBytes(StandardCharsets.UTF_8), colq.getBytes(StandardCharsets.UTF_8), flattened.bytes,
+                        date.getTime());
 
         if (log.isTraceEnabled()) {
             log.trace("Date index key: " + key + " for shardId " + shardId);
