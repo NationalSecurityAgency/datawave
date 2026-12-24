@@ -351,9 +351,9 @@ public class ErrorShardedDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> extends Abstract
     public byte[] getVisibility(RawRecordContainer event, NormalizedContentInterface value) {
         byte[] visibility;
         if (value != null && value.getMarkings() != null && !value.getMarkings().isEmpty()) {
-            visibility = flatten(value.getMarkings().toColumnVisibility());
+            visibility = fieldVisibilities.get(value.getMarkings());
         } else if (event.getVisibility() != null) {
-            visibility = flatten(event.getVisibility());
+            visibility = eventVisibilities.get(event.getVisibility());
         } else {
             visibility = defaultVisibility;
         }

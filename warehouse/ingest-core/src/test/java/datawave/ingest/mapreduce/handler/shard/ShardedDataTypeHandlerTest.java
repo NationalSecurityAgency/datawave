@@ -38,6 +38,8 @@ import datawave.ingest.mapreduce.job.BulkIngestKey;
 import datawave.ingest.protobuf.Uid;
 import datawave.ingest.table.config.ShardTableConfigHelper;
 import datawave.ingest.table.config.TableConfigHelper;
+import datawave.marking.AccessExpressionMarkings;
+import datawave.marking.Markings;
 import datawave.policy.IngestPolicyEnforcer;
 import datawave.query.model.Direction;
 import datawave.table.constants.TableName;
@@ -741,5 +743,70 @@ public class ShardedDataTypeHandlerTest {
         if (!values.isEmpty()) {
             multimap.putAll(expectedKey, values);
         }
+    }
+
+    /**
+     * Counts calls to flatten, which is also the extension point that subclasses may override.
+     */
+    private static class FlattenCountingHandler extends AbstractColumnBasedHandler<Text> {
+        private int flattenCalls = 0;
+
+        @Override
+        protected byte[] flatten(ColumnVisibility vis) {
+            flattenCalls++;
+            return super.flatten(vis);
+        }
+    }
+
+    private static RawRecordContainer eventWithVisibility(String visibility) {
+        RawRecordContainer event = new RawRecordContainerImpl();
+        event.setVisibility(new ColumnVisibility(visibility));
+        return event;
+    }
+
+    private static void assertVisibility(String expected, byte[] actual) {
+        assertEquals(expected, new String(actual, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void testGetVisibilityFlattensOncePerInstance() {
+        FlattenCountingHandler countingHandler = new FlattenCountingHandler();
+        RawRecordContainer event = eventWithVisibility("B&A");
+        Markings<?> markings = AccessExpressionMarkings.create("D&C");
+        NormalizedContentInterface unmarked = new NormalizedFieldAndValue("FIELD", "value");
+        NormalizedContentInterface marked = new NormalizedFieldAndValue("FIELD", "value", markings);
+
+        // interleave to verify that marked and unmarked fields do not evict each other
+        for (int i = 0; i < 5; i++) {
+            assertVisibility("A&B", countingHandler.getVisibility(event, unmarked));
+            assertVisibility("C&D", countingHandler.getVisibility(event, marked));
+        }
+        assertEquals(2, countingHandler.flattenCalls);
+    }
+
+    @Test
+    public void testGetVisibilityWhenVisibilityChanges() {
+        FlattenCountingHandler countingHandler = new FlattenCountingHandler();
+        NormalizedContentInterface unmarked = new NormalizedFieldAndValue("FIELD", "value");
+        NormalizedContentInterface marked1 = new NormalizedFieldAndValue("FIELD", "value", AccessExpressionMarkings.create("C"));
+        NormalizedContentInterface marked2 = new NormalizedFieldAndValue("FIELD", "value", AccessExpressionMarkings.create("D"));
+
+        // the same container is reused with a new visibility
+        RawRecordContainer event = eventWithVisibility("A");
+        assertVisibility("A", countingHandler.getVisibility(event, unmarked));
+        event.setVisibility(new ColumnVisibility("B"));
+        assertVisibility("B", countingHandler.getVisibility(event, unmarked));
+
+        // a different container
+        assertVisibility("E", countingHandler.getVisibility(eventWithVisibility("E"), unmarked));
+
+        // alternating markings
+        assertVisibility("C", countingHandler.getVisibility(event, marked1));
+        assertVisibility("D", countingHandler.getVisibility(event, marked2));
+        assertVisibility("C", countingHandler.getVisibility(event, marked1));
+
+        // empty markings fall back to the event
+        NormalizedContentInterface emptyMarkings = new NormalizedFieldAndValue("FIELD", "value", new AccessExpressionMarkings());
+        assertVisibility("B", countingHandler.getVisibility(event, emptyMarkings));
     }
 }

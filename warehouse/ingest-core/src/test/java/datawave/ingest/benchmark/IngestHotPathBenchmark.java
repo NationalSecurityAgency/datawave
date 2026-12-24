@@ -465,13 +465,13 @@ public class IngestHotPathBenchmark {
     }
 
     /**
-     * The audit predicted the event ColumnVisibility is re-flattened once per field, once per forward term and once per reverse term, rather than once per
-     * event.
+     * The event ColumnVisibility used to be re-flattened once per field, once per forward term and once per reverse term. Now it is flattened once per event,
+     * and the remaining calls come from the marked fields, each of which carries its own markings instance in this pool.
      */
-    public void visibilityIsFlattenedPerFieldNotPerEvent() throws Exception {
+    public void visibilityIsNotFlattenedPerField() throws Exception {
         Result r = measure("flatten-probe", BenchmarkEventGenerator.variableFieldCounts(EVENT_COUNT));
-        check(r.flattenPerPass > r.events, "expected far more flatten calls than events, got " + r.flattenPerPass + " over " + r.events);
-        check(r.flattenPerPass >= 2 * r.totalFieldsPerPass, "expected at least two flatten calls per field");
+        check(r.flattenPerPass >= r.events, "expected at least one flatten call per event, got " + r.flattenPerPass + " over " + r.events);
+        check(r.flattenPerPass < r.totalFieldsPerPass, "expected fewer flatten calls than fields, got " + r.flattenPerPass + " over " + r.totalFieldsPerPass);
         System.out.printf("flatten calls over %d events (%d fields): %d (%.2f per field)%n", r.events, r.totalFieldsPerPass, r.flattenPerPass,
                         r.flattenPerPass / (double) r.totalFieldsPerPass);
     }
@@ -646,7 +646,7 @@ public class IngestHotPathBenchmark {
         } else if ("normalization".equals(scenario)) {
             benchmark.benchmarkNormalizationPhase();
         } else if ("flatten".equals(scenario)) {
-            benchmark.visibilityIsFlattenedPerFieldNotPerEvent();
+            benchmark.visibilityIsNotFlattenedPerField();
         } else if ("normalizer-calls".equals(scenario)) {
             benchmark.normalizerInvocationsPerField();
         } else if ("generator-coverage".equals(scenario)) {
