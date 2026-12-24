@@ -1,6 +1,6 @@
 package datawave.webservice.query.limit;
 
-public class MatchableLimit implements Comparable<MatchableLimit> {
+class MatchableLimit implements Comparable<MatchableLimit> {
 
     private final String pattern;
     private final Matcher matcher;

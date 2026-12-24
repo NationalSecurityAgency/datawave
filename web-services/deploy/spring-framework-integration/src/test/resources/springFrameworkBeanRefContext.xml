@@ -18,6 +18,7 @@
                 <value>classpath*:datawave/query/QueryLimiterFactory.xml</value>
                 <value>classpath*:datawave/query/CachedResults*.xml</value>
                 <value>classpath*:datawave/mapreduce/MapReduceJobs.xml</value>
+                <value>classpath*:ZookeeperTestContext.xml</value>
             </list>
         </constructor-arg>
     </bean>

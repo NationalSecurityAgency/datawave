@@ -1,23 +1,28 @@
 package datawave.springframework.integration;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
 
 import java.io.InputStream;
 import java.util.Properties;
 
+import javax.enterprise.inject.Instance;
 import javax.enterprise.inject.Produces;
 import javax.inject.Inject;
 
+import org.apache.curator.test.TestingServer;
 import org.apache.log4j.Logger;
 import org.jboss.arquillian.container.test.api.Deployment;
 import org.jboss.arquillian.junit5.ArquillianExtension;
 import org.jboss.shrinkwrap.api.ShrinkWrap;
 import org.jboss.shrinkwrap.api.asset.EmptyAsset;
 import org.jboss.shrinkwrap.api.spec.JavaArchive;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.context.ApplicationContext;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import datawave.core.query.logic.QueryLogic;
 import datawave.core.query.logic.composite.CompositeQueryLogic;
@@ -43,19 +48,40 @@ import datawave.security.system.CallerPrincipal;
 import datawave.security.system.ServerPrincipal;
 import datawave.webservice.common.json.DefaultMapperDecorator;
 import datawave.webservice.edgedictionary.RemoteEdgeDictionary;
+import datawave.webservice.query.limit.QueryLimiterImpl;
+import datawave.webservice.query.limit.QueryLimiterImplConfiguration;
+import datawave.webservice.query.limit.QueryLimiterMode;
 import datawave.webservice.query.logic.QueryLogicFactoryImpl;
 import datawave.webservice.results.cached.CachedResultsConfiguration;
 
 /**
- * this test ensures that our various spring contexts can be deployed successfully to Wildfly
+ * This test ensures that our various spring contexts can be deployed successfully to WildFly.
  */
 @ExtendWith(ArquillianExtension.class)
 public class WiredQueryExecutorBeanTest {
 
-    private Logger log = Logger.getLogger(WiredQueryExecutorBeanTest.class);
+    private static final Logger log = Logger.getLogger(WiredQueryExecutorBeanTest.class);
+
+    /**
+     * The system property that ZookeeperTestContext.xml reads the connect string for defaultZkClientBuilder from.
+     */
+    private static final String ZOOKEEPER_HOSTS_PROPERTY = "test.zookeeper.hosts";
+
+    /**
+     * Zookeeper testing server for the query limiter and its limit configuration publisher.
+     */
+    private static TestingServer zookeeperServer;
 
     @Inject
+    @SuppressWarnings("CdiInjectionPointsInspection")
     ApplicationContext ctx;
+
+    /**
+     * The embedded Weld container does not honor the limiter's EJB {@code @Singleton}, so the limiter is looked up only by the test that needs it, rather than
+     * a new one being created and connected to Zookeeper for every test.
+     */
+    @Inject
+    Instance<QueryLimiterImpl> queryLimiterInstance;
 
     @Produces
     @ServerPrincipal
@@ -66,12 +92,17 @@ public class WiredQueryExecutorBeanTest {
     @Deployment
     public static JavaArchive createDeployment() throws Exception {
         System.setProperty("cdi.bean.context", "springFrameworkBeanRefContext.xml");
-        // Set system properties that are normally set by the Wildfly container, and needed for test deployment
+        // Set system properties that are normally set by the WildFly container, and needed for test deployment.
         try (InputStream is = WiredQueryExecutorBeanTest.class.getResourceAsStream("/test-system-properties.properties")) {
             Properties systemProperties = System.getProperties();
             systemProperties.load(is);
             System.setProperties(systemProperties);
         }
+
+        // Start the Zookeeper testing server here rather than in a @BeforeAll method, since Arquillian deploys, and thereby creates the Spring context, before
+        // any @BeforeAll method is called.
+        zookeeperServer = new TestingServer();
+        System.setProperty(ZOOKEEPER_HOSTS_PROPERTY, zookeeperServer.getConnectString());
 
         return ShrinkWrap.create(JavaArchive.class)
                         .addPackages(true, "org.apache.deltaspike", "io.astefanutti.metrics.cdi", "datawave.data.type", "datawave.query.language.parser.jexl",
@@ -81,19 +112,52 @@ public class WiredQueryExecutorBeanTest {
                                         EventQueryDataDecoratorTransformer.class, FieldIndexCountQueryLogic.class, CompositeQueryLogic.class,
                                         QueryMetricQueryLogic.class, TLDQueryLogic.class, ParentQueryLogic.class, DiscoveryLogic.class, IndexQueryLogic.class,
                                         QueryLogicFactoryImpl.class, CachedResultsConfiguration.class, DateIndexHelperFactory.class,
-                                        DefaultMapperDecorator.class)
+                                        DefaultMapperDecorator.class, QueryLimiterImpl.class)
                         .addAsManifestResource(EmptyAsset.INSTANCE, "beans.xml");
     }
 
+    @AfterAll
+    public static void tearDown() throws Exception {
+        if (zookeeperServer != null) {
+            zookeeperServer.close();
+        }
+        System.clearProperty(ZOOKEEPER_HOSTS_PROPERTY);
+    }
+
+    /**
+     * Verify that the query limiter was created from the deployed Spring configuration, and activates against Zookeeper.
+     */
     @Test
-    public void testCreatingContext() throws Exception {
+    public void testQueryLimiterInitialization() {
+        QueryLimiterImpl queryLimiter = queryLimiterInstance.get();
+        try {
+            assertNotNull(queryLimiter);
+            assertEquals(QueryLimiterImpl.State.READY, queryLimiter.getState());
+            QueryLimiterImplConfiguration config = (QueryLimiterImplConfiguration) ReflectionTestUtils.getField(queryLimiter, "config");
+            assertNotNull(config);
+            assertEquals(QueryLimiterMode.ENFORCE, config.getMode());
+        } finally {
+            // Close the limiter, and its Zookeeper client and limit configuration publisher, before the Zookeeper testing server is stopped.
+            queryLimiterInstance.destroy(queryLimiter);
+        }
+    }
+
+    /**
+     * Verify that {@link #ctx} was successfully created and contains relevant beans.
+     */
+    @Test
+    public void testCreatingContext() {
         DefaultQueryPlanner defaultQueryPlanner = ctx.getBean("DefaultQueryPlanner", DefaultQueryPlanner.class);
         assertNotNull(defaultQueryPlanner);
     }
 
-    // This test ensures that we can
-    // 1) generate a query logic via xml configuration
-    // 2) inject an xml generated reference bean into the generated query logic
+    /**
+     * Ensure that we can:
+     * <ol>
+     * <li>Generate a query logic via XML configuration.</li>
+     * <li>Inject an XML-generated reference bean into the generated query logic.</li>
+     * </ol>
+     */
     @Test
     public void testCreatingPrototypeBeans() {
         String[] names = ctx.getBeanNamesForType(QueryLogic.class);
@@ -107,10 +171,9 @@ public class WiredQueryExecutorBeanTest {
         }
     }
 
-    private static SSLStores mockSSLStores = mock(SSLStores.class);
-    private static DatawavePrincipal mockDatawavePrincipal = mock(DatawavePrincipal.class);
-
-    private static RemoteEdgeDictionary mockRemoteEdgeDictionary = mock(RemoteEdgeDictionary.class);
+    private static final SSLStores mockSSLStores = mock(SSLStores.class);
+    private static final DatawavePrincipal mockDatawavePrincipal = mock(DatawavePrincipal.class);
+    private static final RemoteEdgeDictionary mockRemoteEdgeDictionary = mock(RemoteEdgeDictionary.class);
 
     public static class Producer {
         @Produces

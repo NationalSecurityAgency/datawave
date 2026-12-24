@@ -33,7 +33,7 @@ By default, the query limiter will start the mode `DISABLED`. In this mode:
 
 This can be changed by setting the `mode` property of the configured `QueryLimiterImplConfiguration`. See [QueryLimiterMode](QueryLimiterMode.java) for all options.
 
-### Configuration Refresh
+### Spring/CDI Configuration Refresh
 
 After updating configuration, call `Common/Configuration/refresh` to apply the new mode and limits. The limiter applies them together after the Spring context and refreshable CDI scope have finished refreshing.
 
@@ -43,12 +43,15 @@ Switching to `DISABLED` closes tracking resources and clears this server's track
 
 ZooKeeper connection settings, heartbeat cleanup settings, and node creation timeouts are used when tracking resources are initialized. Changing these settings requires restarting the application or disabling and re-enabling the limiter.
 
+The query limit config publisher is replaced only if its configuration changed. If the namespace is unchanged, the current publisher is shut down before the new one is created. Updates published between will not be received. 
+
+:bangbang: **Note**: A configuration refresh will always use the `QueryLimitConfiguration` in the configured `QueryLimiterConfiguration`. This will override any limits that were previously set via the query limit publisher. Trigger the publisher again after a refresh or restart to apply the published limits.
 
 ### Limit Configuration
 
 Limits may be defined and customized on a per-user and per-system basis. They also may be defined for groups of query logics. On a platform-wide basis, the following may be configured:
 - The default concurrent user query limit. This is the total concurrent queries a user may have running across all systems. May be overridden per user.
-- The default concurrent system query limit. Primarily to avoid a system getting overloaded. If the value is set to a negative limit, no limit will be enforced by default on systemsMay be overridden per system.
+- The default concurrent system query limit. Primarily to avoid a system getting overloaded. If the value is set to a negative limit, or not set at all, no limit will be enforced by default on systems. A value of 0 is not permitted. May be overridden per system.
 
 Custom limits for users, systems, and query logic groups are created by defining instances of the following classes and referencing them within the QueryLimitConfiguration bean:
 - [UserLimitConfiguration](UserLimitConfiguration.java) - supports specifying:
@@ -57,8 +60,9 @@ Custom limits for users, systems, and query logic groups are created by defining
   - The user's concurrent query limit for different query logic groups. Overrides the default limits for the groups. Regex matching against group names is supported. Pattern uniqueness per user is enforced.
 - [SystemLimitConfiguration](SystemLimitConfiguration.java) - supports specifying:
   - The system supplied via the `systemFrom` query parameter. Regex matching is supported, pattern uniqueness is enforced.
-  - The systems' concurrent query limit. Overrides the default value. A negative value implies no limit.
+  - The systems' concurrent query limit. Overrides the default value. A negative value implies no limit. A value of 0 is not permitted. If not set, the default system query limit applies.
   - The systems' concurrent query limit for different query logic groups. Regex matching against group names is supported. Pattern uniqueness per system config is enforced.
+  - Wildcard-only regex is forbidden for matching against systems when combined with a value of false for `countsAgainstUserLimits`. By default, systems will always count against user limits.
 - [QueryLogicGroupLimitConfiguration](QueryLogicGroupLimitConfiguration.java) - supports specifying:
   - The group name.
   - The query logics included in the group. Regex matching is supported. Pattern uniqueness is enforced.
@@ -69,6 +73,13 @@ When using regex patterns in the configurations above, there is the possibility 
 1. Exact match: We attempt to find an exact match first and use the associated limit.
 2. Partial regex (non-wildcard-only): If we cannot find an exact match, then we attempt to find all partial matches, and see if any of their limits are met, checking against the lowest limits first.
 3. Wildcard-only regex: In the case of no exact or partial matches, we use the wildcard match with the lowest limit.
+
+## Dynamic Configuration Updates
+
+The `QueryLimitConfiguration` for the `QueryLimiter` may be updated dynamically through Zookeeper. When the `QueryLimiterImplConfiguration` has a configuration for the publisher, the `QueryLimiter` will create a [ZkPojoPublisherImpl](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/ZkPojoPublisherImpl.java) from it when activated, and subscribe to updates from that publisher. See the [ZkPojoPublisher README](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/README.md) for more details.
+- If no publisher configuration is supplied, no publisher will be created.
+- If an error occurs while setting up the publisher, and the `QueryLimiter` has no actively tracked queries, the limiter will enter a `FAILED` state. Otherwise, the error will be logged, and activation for the limiter will be continued. The publisher configuration can only be updated via a restart or Spring/CDI refresh.
+- If a valid `LimitProvider` cannot be created from the published `QueryLimitConfiguration`, no update will be applied to the `QueryLimiter`.
 
 ## Implementation
 
@@ -93,7 +104,7 @@ When a query is marked as active via `QueryLimiter.markActive()`, it will delega
 
 `ActiveQueryTracker.trackQuery()` will return a [QueryHeartbeat](QueryHeartbeat.java) instance that contain a list of `PersistentNode` (provided by the Apache Curator library) wrappers around the ephemeral nodes listed above. The `QueryHeartbeat` will maintain the connection  to Zookeeper and attempt to keep the ephemeral nodes present in Zookeeper until `QueryHeartbeat.stop()` is called. If `QueryHeartbeat.stop()` is called, or the webserver crashes, the ephemeral nodes will automatically be deleted by Zookeeper.
 
-The following HTTP status codes have been added for responses from the webserver:
+The following HTTP status codes are available for responses from the webserver:
 ```
 412-20  - Concurrent query limit exceeded
 500-164 - Error checking concurrent query limits

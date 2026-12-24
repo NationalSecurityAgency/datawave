@@ -4,7 +4,9 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -36,21 +38,28 @@ public class QueryHeartbeatCache {
      */
     private final ScheduledExecutorService executor;
 
+    /**
+     * An executor that stops heartbeats removed from the cache. Stopping a heartbeat deletes its nodes from Zookeeper, which blocks until Zookeeper is
+     * reachable. Doing this in the background ensures callers are not blocked while Zookeeper is unreachable.
+     */
+    private final ExecutorService stopExecutor;
+
     public QueryHeartbeatCache(long cleanupInterval, TimeUnit cleanupUnit) {
         Preconditions.checkArgument(cleanupInterval > 0, "cleanup interval must be greater than 0");
         Preconditions.checkNotNull(cleanupUnit, "cleanup interval unit must not be null");
 
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+        ExecutorService stopExecutor = Executors.newSingleThreadExecutor();
         try {
-            if (log.isDebugEnabled()) {
-                log.debug("Initializing with periodic cleanup of stopped heartbeats every {} {}", cleanupInterval, cleanupUnit);
-            }
+            log.debug("Initializing with periodic cleanup of stopped heartbeats every {} {}", cleanupInterval, cleanupUnit);
             executor.scheduleAtFixedRate(this::removeAllStoppedHeartbeats, cleanupInterval, cleanupInterval, cleanupUnit);
             this.executor = executor;
+            this.stopExecutor = stopExecutor;
         } catch (Exception e) {
             log.error("Failed to initialize QueryHeartbeatCache", e);
-            // If an error occurs, ensure the executor is closed.
+            // If an error occurs, ensure the executors are closed.
             executor.shutdownNow();
+            stopExecutor.shutdownNow();
             throw e;
         }
     }
@@ -73,9 +82,7 @@ public class QueryHeartbeatCache {
         }
         // Invalidate them.
         this.cache.invalidateAll(queryIds);
-        if (log.isTraceEnabled()) {
-            log.trace("Removed stopped heartbeats {}", queryIds);
-        }
+        log.trace("Removed stopped heartbeats {}", queryIds);
     }
 
     /**
@@ -91,9 +98,7 @@ public class QueryHeartbeatCache {
      */
     public void put(QueryHeartbeat heartbeat) {
         Preconditions.checkNotNull(heartbeat, "heartbeat must not be null");
-        if (log.isTraceEnabled()) {
-            log.trace("Adding heartbeat {}", heartbeat);
-        }
+        log.trace("Adding heartbeat {}", heartbeat);
         // Add a listener to the heartbeat that will automatically trigger the heartbeat's eviction if it is ever stopped outside the cache's stop and
         // remove method.
         heartbeat.addListener(new HeartbeatStoppedListener(this));
@@ -114,17 +119,28 @@ public class QueryHeartbeatCache {
     }
 
     /**
-     * Return the set of query ID keys in the cache, or an empty set if this {@link QueryHeartbeatCache} has been closed.
+     * Return the set of query ID keys in the cache, or an empty set if this {@link QueryHeartbeatCache} has been closed. Modifications to the given set will
+     * not be reflected in this {@link QueryHeartbeatCache}.
      *
      * @return the query IDs
      */
     public Set<String> getQueryIds() {
-        return cache.asMap().keySet();
+        return new HashSet<>(cache.asMap().keySet());
     }
 
     /**
-     * If any {@link QueryHeartbeat} values are stored in the cache for the given query IDs, remove them from the cache and stop them via
-     * {@link QueryHeartbeat#stopWithoutNotifyingListener()}.
+     * Return whether this cache is empty of heartbeats.
+     *
+     * @return true if the cache is empty, or false otherwise.
+     */
+    public boolean isEmpty() {
+        return cache.asMap().isEmpty();
+    }
+
+    /**
+     * If any {@link QueryHeartbeat} values are stored in the cache for the given query IDs, remove them from the cache and stop them in the background via
+     * {@link QueryHeartbeat#stopWithoutNotifyingListener()}. The heartbeats are removed from the cache before this method returns, but their nodes may still
+     * exist in Zookeeper until they are stopped.
      *
      * @param queryIds
      *            the query IDs
@@ -134,23 +150,22 @@ public class QueryHeartbeatCache {
      *             if this {@link QueryHeartbeatCache} has been closed
      */
     public void stopAndRemove(Collection<String> queryIds) {
-        if (log.isTraceEnabled()) {
-            log.trace("Stopping heartbeats for {} queries", queryIds.size());
-        }
+        log.trace("Stopping heartbeats for {} queries", queryIds.size());
         if (!queryIds.isEmpty()) {
             ConcurrentMap<String,QueryHeartbeat> map = this.cache.asMap();
             for (String queryId : queryIds) {
                 if (queryId != null) {
                     QueryHeartbeat heartbeat = map.remove(queryId);
-                    stopHeartbeat(heartbeat);
+                    stopHeartbeatInBackground(heartbeat);
                 }
             }
         }
     }
 
     /**
-     * If a {@link QueryHeartbeat} is stored in the cache for the given query ID, remove it from the cache and stop the heartbeat via
-     * {@link QueryHeartbeat#stopWithoutNotifyingListener()}.
+     * If a {@link QueryHeartbeat} is stored in the cache for the given query ID, remove it from the cache and stop the heartbeat in the background via
+     * {@link QueryHeartbeat#stopWithoutNotifyingListener()}. The heartbeat is removed from the cache before this method returns, but its nodes may still exist
+     * in Zookeeper until it is stopped.
      *
      * @param queryId
      *            the query ID
@@ -160,11 +175,27 @@ public class QueryHeartbeatCache {
      *             if this {@link QueryHeartbeatCache} has been closed
      */
     public void stopAndRemove(String queryId) {
-        if (log.isTraceEnabled()) {
-            log.trace("Stopping and removing heartbeat for query {}", queryId);
-        }
+        log.trace("Stopping and removing heartbeat for query {}", queryId);
         QueryHeartbeat heartbeat = this.cache.asMap().remove(queryId);
-        stopHeartbeat(heartbeat);
+        stopHeartbeatInBackground(heartbeat);
+    }
+
+    /**
+     * Submit the given heartbeat to {@link #stopExecutor} to be stopped via {@link #stopHeartbeat(QueryHeartbeat)}. If this cache has been closed, the
+     * heartbeat is stopped in the calling thread instead.
+     *
+     * @param heartbeat
+     *            the heartbeat to stop
+     */
+    private void stopHeartbeatInBackground(QueryHeartbeat heartbeat) {
+        if (heartbeat != null) {
+            try {
+                stopExecutor.execute(() -> stopHeartbeat(heartbeat));
+            } catch (RejectedExecutionException e) {
+                log.debug("Stop executor is shut down, stopping heartbeat for query {} in the calling thread", heartbeat.getQueryId());
+                stopHeartbeat(heartbeat);
+            }
+        }
     }
 
     /**
@@ -184,15 +215,15 @@ public class QueryHeartbeatCache {
     }
 
     /**
-     * Closes this {@link QueryHeartbeatCache} and cleans up its internal resources.
+     * Closes this {@link QueryHeartbeatCache} and cleans up its internal resources. If stopAllHeartbeats is true, this waits up to 1 minute for all heartbeats
+     * to be stopped, including those already submitted to be stopped in the background. Otherwise, heartbeats already submitted to be stopped will continue to
+     * be stopped in the background without waiting.
      *
      * @param stopAllHeartbeats
      *            whether all heartbeats currently in the cache should be stopped before the cache is cleared
      */
     public void close(boolean stopAllHeartbeats) {
-        if (log.isDebugEnabled()) {
-            log.debug("Closing. Heartbeats will {}be stopped.", (stopAllHeartbeats ? "" : "not "));
-        }
+        log.debug("Closing. Heartbeats will {}be stopped.", (stopAllHeartbeats ? "" : "not "));
         // Shut down the executor service.
         if (this.executor != null) {
             try {
@@ -205,19 +236,28 @@ public class QueryHeartbeatCache {
             }
         }
 
-        // If heartbeats should be stopped, remove and stop each heartbeat in the cache.
+        // If heartbeats should be stopped, remove and stop each heartbeat in the cache, and wait for all pending stops to complete.
         if (stopAllHeartbeats) {
             for (String queryId : Set.copyOf(this.cache.asMap().keySet())) {
                 try {
                     QueryHeartbeat heartbeat = this.cache.asMap().remove(queryId);
-                    stopHeartbeat(heartbeat);
+                    stopHeartbeatInBackground(heartbeat);
                 } catch (Exception e) {
                     log.error("Error stopping heartbeat for query {}", queryId, e);
                 }
             }
+            try {
+                boolean shutdown = ThreadUtils.shutdownAndWait(this.stopExecutor, 1, TimeUnit.MINUTES);
+                if (!shutdown) {
+                    log.warn("Stop executor did not terminate within 1 minute");
+                }
+            } catch (Exception e) {
+                log.error("Error shutting down stop executor", e);
+            }
         } else {
-            // Otherwise simply clear the cache.
+            // Otherwise simply clear the cache, and allow any pending stops to complete in the background.
             this.cache.invalidateAll();
+            this.stopExecutor.shutdown();
         }
     }
 

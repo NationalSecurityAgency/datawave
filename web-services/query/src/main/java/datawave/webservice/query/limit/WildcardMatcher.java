@@ -7,7 +7,7 @@ import java.util.Set;
  * {@link Matcher} implementation that represents a pattern that was determined to be wildcard-only. The matching type for this {@link Matcher} will always be
  * {@link Matcher.Type#ALL}.
  */
-public class WildcardMatcher implements Matcher {
+class WildcardMatcher implements Matcher {
 
     private static final WildcardMatcher INSTANCE = new WildcardMatcher();
 

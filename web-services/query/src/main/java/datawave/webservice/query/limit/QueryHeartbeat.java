@@ -24,7 +24,8 @@ public class QueryHeartbeat {
     private final String queryId;
     private final Collection<PersistentNode> nodes;
     private final List<Consumer<String>> listeners = new ArrayList<>();
-    private boolean stopped = false;
+    // Volatile since heartbeats may be stopped by a different thread than the one checking whether they are stopped.
+    private volatile boolean stopped = false;
 
     public QueryHeartbeat(String queryId, Collection<PersistentNode> nodes) {
         Objects.requireNonNull(queryId, "Parameter queryId must not be null");

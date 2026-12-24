@@ -8,7 +8,7 @@ import java.util.StringJoiner;
 /**
  * Represents custom query limits defined for a specific user.
  */
-public class UserLimits {
+class UserLimits {
 
     // The user DN.
     private final String userDn;
