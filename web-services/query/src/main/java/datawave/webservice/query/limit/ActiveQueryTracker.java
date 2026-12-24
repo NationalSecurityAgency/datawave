@@ -1,14 +1,20 @@
 package datawave.webservice.query.limit;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Set;
+import static datawave.webservice.query.limit.QueryLimiterUtils.QUERIES_ROOT_PATH;
+import static datawave.webservice.query.limit.QueryLimiterUtils.QUERY_LOGICS_ROOT_PATH;
+import static datawave.webservice.query.limit.QueryLimiterUtils.normalizeQueryLogic;
+import static datawave.webservice.query.limit.QueryLimiterUtils.normalizeSystem;
+import static datawave.webservice.query.limit.QueryLimiterUtils.normalizeUserDn;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutput;
+import java.io.DataOutputStream;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BiFunction;
-import java.util.function.Function;
+import java.util.function.Predicate;
 
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.recipes.nodes.PersistentNode;
+import org.apache.hadoop.io.WritableUtils;
 import org.apache.zookeeper.CreateMode;
 import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.data.Stat;
@@ -24,54 +30,65 @@ class ActiveQueryTracker {
 
     private static final Logger log = LoggerFactory.getLogger(ActiveQueryTracker.class);
 
-    private static final byte[] EMPTY_DATA = new byte[0];
-
-    private static final String DISTINCT_QUERY_LOGICS_CONTAINER_PATH = "/distinctQueryLogics";
-    private static final String SYSTEMS_CONTAINER_PATH = "/systems";
-    private static final String USERS_CONTAINER_PATH = "/users";
-
     /**
      * The Zookeeper client.
      */
     private final CuratorFramework client;
 
+    /**
+     * The timeout for a node to be created.
+     */
     private final int nodeCreationTimeout;
 
+    /**
+     * The time unit for {@link #nodeCreationTimeout}.
+     */
     private final TimeUnit nodeCreationTimeoutUnit;
 
     /**
-     * Create and return a new {@link ActiveQueryTracker} instance
+     * Returns whether a query logic is already known to be tracked in Zookeeper, used to skip creating query logic nodes that already exist. It is consulted on
+     * every call to {@link #trackQuery(String, String, String, String)}, so that it can reflect the owner's current local mirror of tracked query logics.
+     */
+    private final Predicate<String> isQueryLogicTracked;
+
+    /**
+     * Create and return a new {@link ActiveQueryTracker} instance that always attempts to create the query logic node when tracking a query.
      */
     public ActiveQueryTracker(CuratorFramework client, int nodeCreationTimeout, TimeUnit nodeCreationTimeoutUnit) {
+        this(client, (queryLogic) -> false, nodeCreationTimeout, nodeCreationTimeoutUnit);
+    }
+
+    /**
+     * Create and return a new {@link ActiveQueryTracker} instance that skips creating the query logic node when tracking a query if the given predicate reports
+     * that the query logic is already tracked.
+     *
+     * @param client
+     *            the Zookeeper client
+     * @param isQueryLogicTracked
+     *            returns whether the given query logic is already tracked in Zookeeper, consulted each time a query is tracked
+     * @param nodeCreationTimeout
+     *            the timeout for creating the ephemeral node for a query
+     * @param nodeCreationTimeoutUnit
+     *            the time unit for the node creation timeout
+     */
+    public ActiveQueryTracker(CuratorFramework client, Predicate<String> isQueryLogicTracked, int nodeCreationTimeout, TimeUnit nodeCreationTimeoutUnit) {
         Preconditions.checkNotNull(client, "zookeeper client cannot be null");
+        Preconditions.checkNotNull(isQueryLogicTracked, "isQueryLogicTracked cannot be null");
         Preconditions.checkArgument(nodeCreationTimeout > 0, "nodeCreationTimeout must be greater than 0");
         Preconditions.checkNotNull(nodeCreationTimeoutUnit, "nodeCreationTimeoutUnit must not be null");
         this.client = client;
+        this.isQueryLogicTracked = isQueryLogicTracked;
         this.nodeCreationTimeout = nodeCreationTimeout;
         this.nodeCreationTimeoutUnit = nodeCreationTimeoutUnit;
     }
 
     /**
-     * Begin tracking an active query. The following nodes will be created as containers.
-     *
-     * <pre>
-     * /users/&lt;userDn&gt;/&lt;queryLogic&gt; (Created only if systemCountsAgainstUserLimit is true)
-     * /systems/&lt;systemName&gt;/&lt;queryLogic&gt;
-     * /distinctQueryLogics
-     * </pre>
-     *
-     * The following node will be created if it does not exist.
-     *
-     * <pre>
-     * /distinctQueryLogics/&lt;queryLogic&gt;
-     * </pre>
-     *
-     * The following nodes will be created as ephemeral nodes and will be closeable by the returned {@link QueryHeartbeat}.
-     *
-     * <pre>
-     * /users/&lt;userDn&gt;/&lt;queryLogic&gt;/&lt;queryId&gt; (Created only if systemCountsAgainstUserLimit is true)
-     * /systems/&lt;systemName&gt;/&lt;queryLogic&gt;/&lt;queryId&gt;
-     * </pre>
+     * Begin tracking an active query.
+     * <ul>
+     * <li>The node {@code /queryLogics/<queryLogic>} will be created with empty data if it does not already exist.</li>
+     * <li>An ephemeral node {@code /queries/<queryId>} will be created with data consisting of a byte array with the user DN, system, and query logic written
+     * to it. The node will be closeable by the returned {@link QueryHeartbeat}.</li>
+     * </ul>
      *
      * @param queryId
      *            the query's ID, a UUID
@@ -81,408 +98,189 @@ class ActiveQueryTracker {
      *            the system the query was submitted on
      * @param queryLogic
      *            the query logic of the query
-     * @param systemCountsAgainstUserLimit
-     *            whether queries on the system count towards the user limit
      * @return a new query heartbeat that can close the ephemeral nodes associated with the query
+     * @throws QueryAlreadyTrackedException
+     *             if the given query ID is already being tracked as an active query
+     * @throws IllegalArgumentException
+     *             if the user DN or query logic is null or blank
      */
-    public QueryHeartbeat trackQuery(String queryId, String userDn, String system, String queryLogic, boolean systemCountsAgainstUserLimit) {
+    public QueryHeartbeat trackQuery(String queryId, String userDn, String system, String queryLogic) throws QueryLimitException {
         // Normalize the userDN, system, and queryLogic.
-        userDn = userDn.trim().toLowerCase();
-        system = system.trim();
-        queryLogic = queryLogic.trim();
+        userDn = normalizeUserDn(userDn);
+        system = normalizeSystem(system);
+        queryLogic = normalizeQueryLogic(queryLogic);
 
-        QueryHeartbeat heartbeat;
-
-        log.trace("Tracking query: queryId={}, user='{}', system='{}', queryLogic='{}'", queryId, userDn, system, queryLogic);
-
-        try {
-            // Verify we are not already tracking the query.
-            String systemQueryIdPath = getSystemQueryIdPath(system, queryLogic, queryId);
-            Stat stat = client.checkExists().forPath(systemQueryIdPath);
-            if (stat != null) {
-                throw new QueryAlreadyTrackedException(queryId);
-            }
-
-            // Ensure we create the following container nodes.
-            client.createContainers(getSystemQueryLogicPath(system, queryLogic));
-            client.createContainers(DISTINCT_QUERY_LOGICS_CONTAINER_PATH);
-            // Create the user DN containers only if the system counts against the user limit.
-            if (systemCountsAgainstUserLimit) {
-                client.createContainers(getUserQueryLogicPath(userDn, queryLogic));
-            }
-
-            // Track the query logic as a distinct query logic if it isn't already.
-            try {
-                String distinctQueryLogicPath = getDistinctQueryLogicPath(queryLogic);
-                Stat distinctQueryLogicStat = client.checkExists().forPath(distinctQueryLogicPath);
-                if (distinctQueryLogicStat == null) {
-                    client.create().forPath(distinctQueryLogicPath);
-                }
-            } catch (KeeperException.NodeExistsException e) {
-                // Do nothing, the queryLogic was tracked on another thread.
-            }
-
-            // Create ephemeral nodes for the query ID. These nodes will not persist beyond the lifetime of the tracker's client.
-            // NOTE: If the application-level ActiveQueryTracker or its zookeeper client is closed, all ephemeral nodes created via the ActiveQueryTracker
-            // will be deleted.
-            List<PersistentNode> nodes = new ArrayList<>();
-            nodes.add(new PersistentNode(client, CreateMode.EPHEMERAL, false, systemQueryIdPath, EMPTY_DATA, false));
-            if (systemCountsAgainstUserLimit) {
-                String userQueryIdPath = getUserQueryIdPath(userDn, queryLogic, queryId);
-                nodes.add(new PersistentNode(client, CreateMode.EPHEMERAL, false, userQueryIdPath, EMPTY_DATA, false));
-            }
-
-            // Start the nodes so that they are created in Zookeeper.
-            startNodes(nodes);
-
-            // Initialize the heartbeat.
-            heartbeat = new QueryHeartbeat(queryId, nodes);
-
-        } catch (Exception e) {
-            log.error("Failed to track query {}", queryId, e);
-            throw new QueryLimitException("Failed to track query " + queryId, e);
+        if (log.isTraceEnabled()) {
+            log.trace("Tracking query: queryId={}, user='{}', system='{}', queryLogic='{}'", queryId, userDn, system, queryLogic);
         }
 
-        return heartbeat;
+        try {
+            // Verify that the query is not already being tracked.
+            verifyQueryIsNotTracked(queryId);
+
+            // Track the query logic as a distinct query logic if not already tracked.
+            trackDistinctQueryLogic(queryLogic);
+
+            // Create and return the query heartbeat.
+            return createHeartbeat(queryId, userDn, system, queryLogic);
+        } catch (QueryLimitException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QueryLimitException("Failed to track query '" + queryId + "'", e);
+        }
+    }
+
+    /**
+     * Verify a node is not already present with the given query ID.
+     *
+     * @param queryId
+     *            the query ID
+     * @throws Exception
+     *             if an error occurs with Zookeeper
+     * @throws QueryAlreadyTrackedException
+     *             if the query is already tracked
+     */
+    private void verifyQueryIsNotTracked(String queryId) throws Exception {
+        // Verify we are not already tracking the query.
+        String queryIdPath = getQueryIdPath(queryId);
+        Stat stat = client.checkExists().forPath(queryIdPath);
+        if (stat != null) {
+            throw new QueryAlreadyTrackedException(queryId);
+        }
+    }
+
+    /**
+     * Create the node {@code /queryLogics/<queryLogic>} if it does not already exist.
+     *
+     * @param queryLogic
+     *            the query logic
+     * @throws Exception
+     *             if an error occurs with Zookeeper
+     */
+    private void trackDistinctQueryLogic(String queryLogic) throws Exception {
+        // Skip the round trip to Zookeeper if the query logic is already known to be tracked.
+        if (isQueryLogicTracked.test(queryLogic)) {
+            return;
+        }
+        try {
+            client.create().creatingParentsIfNeeded().forPath(getQueryLogicPath(queryLogic));
+        } catch (KeeperException.NodeExistsException e) {
+            // Do nothing, the queryLogic was tracked on another thread.
+        }
+    }
+
+    /**
+     * Create and return a new {@link QueryHeartbeat} that contains an ephemeral node closeable by the heartbeat. The node will have the path
+     * {@code /queries/<queryId>}, and its data will consist of the userDn, system, and queryLogic written to it. The node will not persist beyond the lifetime
+     * of the client for this {@link ActiveQueryTracker}.
+     *
+     * @param queryId
+     *            the query ID
+     * @param userDn
+     *            the user DN
+     * @param system
+     *            the system
+     * @param queryLogic
+     *            the query logic
+     * @return the new heartbeat
+     * @throws InterruptedException
+     *             if the thread is interrupted while waiting for the ephemeral node to be created
+     */
+    private QueryHeartbeat createHeartbeat(String queryId, String userDn, String system, String queryLogic) throws InterruptedException {
+        byte[] data = createData(userDn, system, queryLogic);
+        PersistentNode node = new PersistentNode(client, CreateMode.EPHEMERAL, false, getQueryIdPath(queryId), data, true);
+
+        // Start the node.
+        startNode(node);
+
+        return new QueryHeartbeat(queryId, node);
     }
 
     /**
      * Start the given nodes.
      *
-     * @param nodes
-     *            the nodes to start
+     * @param node
+     *            the node to start
      * @throws NodeCreationTimeoutException
      *             if the nodes are not created within the configured timeout
      * @throws InterruptedException
      *             if the thread is interrupted
      */
-    private void startNodes(List<PersistentNode> nodes) throws InterruptedException, NodeCreationTimeoutException {
+    private void startNode(PersistentNode node) throws InterruptedException, NodeCreationTimeoutException {
         boolean timedOut = false;
-        // Attempt to start the nodes, waiting for them to be created.
+        // Attempt to start the node.
         try {
-            for (PersistentNode node : nodes) {
-                node.start();
-                boolean started = node.waitForInitialCreate(nodeCreationTimeout, nodeCreationTimeoutUnit);
-                if (!started) {
-                    timedOut = true;
-                    break;
-                }
+            node.start();
+            boolean started = node.waitForInitialCreate(nodeCreationTimeout, nodeCreationTimeoutUnit);
+            if (!started) {
+                timedOut = true;
             }
         } catch (InterruptedException e) {
-            // If the thread is interrupted, close all nodes and rethrow the exception.
-            for (PersistentNode node : nodes) {
-                try {
-                    node.close();
-                } catch (Exception e1) {
-                    e.addSuppressed(new QueryLimitException("Error closing PersistentNode", e1));
-                }
+            // If the thread is interrupted, close the node and rethrow the exception.
+            try {
+                node.close();
+            } catch (Exception e1) {
+                e.addSuppressed(new QueryLimitException("Error closing PersistentNode", e1));
             }
             Thread.currentThread().interrupt();
             throw e;
         }
 
-        // If any of the nodes were not created within the timeout, close all of them and throw an exception.
+        // If the node was not created within the timeout, close it and throw an exception.
         if (timedOut) {
-            for (PersistentNode node : nodes) {
-                try {
-                    node.close();
-                } catch (Exception e) {
-                    log.error("Error closing PersistentNode", e);
-                }
+            try {
+                node.close();
+            } catch (Exception e) {
+                log.error("Error closing PersistentNode", e);
             }
             throw new NodeCreationTimeoutException(
-                            "Failed to create nodes in Zookeeper within timeout of " + nodeCreationTimeout + " " + nodeCreationTimeoutUnit);
+                            "Failed to create node in Zookeeper within timeout of " + nodeCreationTimeout + " " + nodeCreationTimeoutUnit);
         }
     }
 
     /**
-     * Return the total number of active running queries (on systems that count towards the user limit) for the given query logic that were submitted by the
-     * given user.
-     *
-     * @param userDn
-     *            the user DN
-     * @param queryLogic
-     *            the query logic
-     * @return the total active running queries
-     * @throws Exception
-     *             if an error occurs while scanning nodes
-     */
-    public int getTotalUserQueriesForQueryLogic(String userDn, String queryLogic) throws Exception {
-        // Normalize the user DN.
-        userDn = userDn.trim().toLowerCase();
-
-        log.trace("Fetching total queries for user='{}', queryLogic='{}'", userDn, queryLogic);
-
-        return getTotalChildrenWithLock(getUserQueryLogicPath(userDn, queryLogic));
-    }
-
-    /**
-     * Return the total number of active running queries for the given query logic that were submitted on the given system.
-     *
-     * @param system
-     *            the system
-     * @param queryLogic
-     *            the query logic
-     * @return the total active running queries
-     * @throws Exception
-     *             if an error occurs while scanning nodes
-     */
-    public int getTotalSystemQueriesForQueryLogic(String system, String queryLogic) throws Exception {
-        // Normalize the system.
-        system = system.trim();
-
-        log.trace("Fetching total queries for system='{}', queryLogic='{}'", system, queryLogic);
-
-        return getTotalChildrenWithLock(getSystemQueryLogicPath(system, queryLogic));
-    }
-
-    /**
-     * Obtain a lock for the client and return the total children for the given path. If the path does not exist, 0 will be returned.
-     *
-     * @param path
-     *            the node path
-     * @return the total children
-     * @throws Exception
-     *             if an error occurs while scanning nodes
-     */
-    private int getTotalChildrenWithLock(String path) throws Exception {
-        try {
-            return getTotalChildren(path);
-        } catch (Exception e) {
-            log.error("Failed to get total children for path {}", path, e);
-            throw e;
-        }
-    }
-
-    /**
-     * Determine whether the total active queries for the given user meets or exceeds the given limit.
-     *
-     * @param userDn
-     *            the user DN
-     * @param queryLimit
-     *            the query limit
-     * @param queryLogicsAlreadyCounted
-     *            the set of query logics that have already been counted towards the initial total
-     * @param initialTotal
-     *            the initial total already calculated previously when checking query logic limits
-     * @return true if the total active queries meets or exceeds the given limit, or false otherwise
-     * @throws Exception
-     *             if an error occurs while scanning nodes
-     */
-    public boolean totalUserQueriesMeetsLimit(String userDn, int queryLimit, Set<String> queryLogicsAlreadyCounted, int initialTotal) throws Exception {
-        // Normalize the user DN.
-        userDn = userDn.trim().toLowerCase();
-
-        log.trace("Checking if total queries meets limit for user='{}', queryLimit={}, queryLogicsAlreadyCounted={}, initialTotal={}", userDn, queryLimit,
-                        queryLogicsAlreadyCounted, initialTotal);
-
-        return totalQueriesMeetsLimit(userDn, queryLimit, queryLogicsAlreadyCounted, initialTotal, this::getUserPath, this::getUserQueryLogicPath);
-    }
-
-    /**
-     * Determine whether the total active queries for the given system meets or exceeds the given limit.
-     *
-     * @param system
-     *            the system
-     * @param queryLimit
-     *            the query limit
-     * @param queryLogicsAlreadyCounted
-     *            the set of query logics that have already been counted towards the initial total
-     * @param initialTotal
-     *            the initial total already calculated previously when checking query logic limits
-     * @return true if the total active queries meets or exceeds the given limit, or false otherwise
-     * @throws Exception
-     *             if an error occurs while scanning nodes
-     */
-    public boolean totalSystemQueriesMeetsLimit(String system, int queryLimit, Set<String> queryLogicsAlreadyCounted, int initialTotal) throws Exception {
-        // Normalize the system.
-        system = system.trim();
-
-        log.trace("Checking if total queries meets limit for system='{}', queryLimit={}, queryLogicsAlreadyCounted={}, initialTotal={}", system, queryLimit,
-                        queryLogicsAlreadyCounted, initialTotal);
-
-        return totalQueriesMeetsLimit(system, queryLimit, queryLogicsAlreadyCounted, initialTotal, this::getSystemPath, this::getSystemQueryLogicPath);
-    }
-
-    /**
-     * Determine whether the total active queries for the given owner meets or exceeds the given limit.
-     *
-     * @param owner
-     *            the owner ID, either a user DN or a system host name
-     * @param limit
-     *            the query limit
-     * @param queryLogicsAlreadyCounted
-     *            the set of query logics that have already been counted towards the initial total
-     * @param initialTotal
-     *            the initial total already calculated previously when checking query logic limits
-     * @param ownerPathFunction
-     *            the function to obtain the zookeeper path for the owner node
-     * @param queryLogicPathFunction
-     *            the function to obtain the zookeeper path for the query logic node under the owner node
-     * @return true if the total active queries meets or exceeds the given limit, or false otherwise
-     * @throws Exception
-     *             if an error occurs while scanning nodes
-     */
-    private boolean totalQueriesMeetsLimit(String owner, int limit, Set<String> queryLogicsAlreadyCounted, int initialTotal,
-                    Function<String,String> ownerPathFunction, BiFunction<String,String,String> queryLogicPathFunction) throws Exception {
-        try {
-            int total = initialTotal;
-            // Get the set of query logic nodes underneath the owner node.
-            List<String> queryLogics = client.getChildren().forPath(ownerPathFunction.apply(owner));
-            for (String queryLogic : queryLogics) {
-                // If we have not already previously counted the total queries underneath the current query logic, increment the total by the number of
-                // queries for the current query logic.
-                if (!queryLogicsAlreadyCounted.contains(queryLogic)) {
-                    String queryLogicPath = queryLogicPathFunction.apply(owner, queryLogic);
-                    total += getTotalChildren(queryLogicPath);
-                    // If the total is equal to or greater than the limit, return true.
-                    if (total >= limit) {
-                        return true;
-                    }
-                }
-            }
-        } catch (KeeperException.NoNodeException e) {
-            // If this exception occurs, the owner node does not exist. There are no active queries for the owner. Simply return false.
-            return false;
-        } catch (Exception e) {
-            log.error("Failed to count total queries for owner='{}'", owner, e);
-            throw e;
-        }
-
-        return false;
-    }
-
-    /**
-     * Return the total number of children for the path. If the path does not exist, 0 will be returned.
-     *
-     * @param path
-     *            the path
-     * @return the total number of children
-     * @throws Exception
-     *             if an error occurs while scanning nodes
-     */
-    private int getTotalChildren(String path) throws Exception {
-        try {
-            Stat stat = client.checkExists().forPath(path);
-            if (stat == null) {
-                return 0;
-            } else {
-                return stat.getNumChildren();
-            }
-        } catch (Exception e) {
-            log.error("Failed to obtain total children for path='{}'", path, e);
-            throw e;
-        }
-    }
-
-    /**
-     * Return the set of distinct query logics that have been tracked at some point while Zookeeper has been up.
-     *
-     * @return the query logics
-     */
-    public List<String> getDistinctQueryLogics() {
-        log.trace("Fetching distinct query logics");
-        try {
-            // If any query logics were tracked, return them.
-            Stat stat = client.checkExists().forPath(DISTINCT_QUERY_LOGICS_CONTAINER_PATH);
-            if (stat != null) {
-                return client.getChildren().forPath(DISTINCT_QUERY_LOGICS_CONTAINER_PATH);
-            } else {
-                // Otherwise return an empty set.
-                return List.of();
-            }
-        } catch (Exception e) {
-            log.error("Failed to fetch distinct query logics", e);
-            throw new QueryLimitException(e);
-        }
-    }
-
-    /**
-     * Return the path {@code /distinctQueryLogics/<queryLogic>}
+     * Return the path {@code /queryLogics/<queryLogic>}
      *
      * @param queryLogic
      *            the query logic
      * @return the path
      */
-    private String getDistinctQueryLogicPath(String queryLogic) {
-        return DISTINCT_QUERY_LOGICS_CONTAINER_PATH + "/" + queryLogic;
+    private static String getQueryLogicPath(String queryLogic) {
+        return QUERY_LOGICS_ROOT_PATH + "/" + queryLogic;
     }
 
     /**
-     * Return the path {@code /users/<userDn>}
+     * Return the path {@code /queries/<queryId>}
      *
-     * @param userDn
-     *            the user DN
-     * @return the path
-     */
-    private String getUserPath(String userDn) {
-        return USERS_CONTAINER_PATH + "/" + userDn;
-    }
-
-    /**
-     * Return the path {@code /users/<userDn>/<queryLogic>}
-     *
-     * @param userDn
-     *            the user DN
-     * @param queryLogic
-     *            the query logic
-     * @return the path
-     */
-    private String getUserQueryLogicPath(String userDn, String queryLogic) {
-        return getUserPath(userDn) + "/" + queryLogic;
-    }
-
-    /**
-     * Return the path {@code /users/<userDn>/<queryLogic>/<queryId>}
-     *
-     * @param userDn
-     *            the user DN
-     * @param queryLogic
-     *            the query logic
      * @param queryId
      *            the query ID
      * @return the path
      */
-    private String getUserQueryIdPath(String userDn, String queryLogic, String queryId) {
-        return getUserQueryLogicPath(userDn, queryLogic) + "/" + queryId;
+    static String getQueryIdPath(String queryId) {
+        return QUERIES_ROOT_PATH + "/" + queryId;
     }
 
     /**
-     * Return the path {@code /systems/<system>}
+     * Create a byte array that has the given user DN, system, and query logic written to it.
      *
-     * @param system
-     *            the system
-     * @return the path
-     */
-    private String getSystemPath(String system) {
-        return SYSTEMS_CONTAINER_PATH + "/" + system;
-    }
-
-    /**
-     * Return the path {@code /systems/<system>/<queryLogic>}
-     *
+     * @param userDn
+     *            the user DN
      * @param system
      *            the system
      * @param queryLogic
      *            the query logic
-     * @return the path
+     * @return the byte array
      */
-    private String getSystemQueryLogicPath(String system, String queryLogic) {
-        return getSystemPath(system) + "/" + queryLogic;
-    }
-
-    /**
-     * Return the path {@code /systems/<system>/<queryLogic>/<queryId>}
-     *
-     * @param system
-     *            the system
-     * @param queryLogic
-     *            the query logic
-     * @param queryId
-     *            the query ID
-     * @return the path
-     */
-    private String getSystemQueryIdPath(String system, String queryLogic, String queryId) {
-        return getSystemQueryLogicPath(system, queryLogic) + "/" + queryId;
+    private static byte[] createData(String userDn, String system, String queryLogic) {
+        try {
+            ByteArrayOutputStream stream = new ByteArrayOutputStream();
+            DataOutput dataOutput = new DataOutputStream(stream);
+            WritableUtils.writeString(dataOutput, userDn);
+            WritableUtils.writeString(dataOutput, system);
+            WritableUtils.writeString(dataOutput, queryLogic);
+            return stream.toByteArray();
+        } catch (Exception e) {
+            throw new QueryLimitException("Failed to create data byte array", e);
+        }
     }
 }

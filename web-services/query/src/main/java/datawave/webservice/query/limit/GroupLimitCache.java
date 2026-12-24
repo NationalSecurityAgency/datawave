@@ -48,7 +48,7 @@ class GroupLimitCache {
     }
 
     /**
-     * Return a map of groups that match against the query logic to their limits.
+     * Return a map of groups that match against the query logic to their limits. The map will be in order of lowest value to highest.
      *
      * @param queryLogic
      *            the query logic
@@ -111,17 +111,17 @@ class GroupLimitCache {
             return false;
         }
         GroupLimitCache that = (GroupLimitCache) o;
-        return Objects.equals(groupLimits, that.groupLimits) && Objects.equals(cache, that.cache);
+        return Objects.equals(groupLimits, that.groupLimits);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(groupLimits, cache);
+        return Objects.hash(groupLimits);
     }
 
     @Override
     public String toString() {
-        return new StringJoiner(", ", GroupLimitCache.class.getSimpleName() + "[", "]").add("groupLimits=" + groupLimits).add("cache=" + cache).toString();
+        return new StringJoiner(", ", GroupLimitCache.class.getSimpleName() + "[", "]").add("groupLimits=" + groupLimits).toString();
     }
 
 }

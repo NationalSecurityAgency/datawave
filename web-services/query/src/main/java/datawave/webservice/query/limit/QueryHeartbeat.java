@@ -2,8 +2,6 @@ package datawave.webservice.query.limit;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.StringJoiner;
@@ -22,16 +20,17 @@ public class QueryHeartbeat {
     private static final Logger log = LoggerFactory.getLogger(QueryHeartbeat.class);
 
     private final String queryId;
-    private final Collection<PersistentNode> nodes;
+    private final PersistentNode node;
+
     private final List<Consumer<String>> listeners = new ArrayList<>();
     // Volatile since heartbeats may be stopped by a different thread than the one checking whether they are stopped.
     private volatile boolean stopped = false;
 
-    public QueryHeartbeat(String queryId, Collection<PersistentNode> nodes) {
-        Objects.requireNonNull(queryId, "Parameter queryId must not be null");
-        Objects.requireNonNull(nodes, "Parameter node must not be null");
+    public QueryHeartbeat(String queryId, PersistentNode node) {
+        Objects.requireNonNull(queryId, "queryId must not be null");
+        Objects.requireNonNull(node, "node must not be null");
         this.queryId = queryId;
-        this.nodes = Collections.unmodifiableCollection(nodes);
+        this.node = node;
     }
 
     /**
@@ -44,12 +43,12 @@ public class QueryHeartbeat {
     }
 
     /**
-     * Return the underlying nodes. The collection will be unmodifiable.
+     * Return the underlying node.
      *
      * @return the nodes
      */
-    public Collection<PersistentNode> getNodes() {
-        return nodes;
+    public PersistentNode getNode() {
+        return node;
     }
 
     /**
@@ -68,15 +67,14 @@ public class QueryHeartbeat {
      */
     public void stopWithoutNotifyingListener() {
         if (!stopped) {
-            for (PersistentNode node : nodes) {
-                try {
-                    node.close();
-                } catch (Exception e) {
-                    log.error("Error closing ephemeral node", e);
-                }
+            try {
+                this.node.close();
+            } catch (Exception e) {
+                log.error("Error closing ephemeral node", e);
+            } finally {
+                stopped = true;
             }
         }
-        stopped = true;
     }
 
     /**
@@ -85,16 +83,7 @@ public class QueryHeartbeat {
      * @return true if the heartbeat is stopped, or false otherwise
      */
     public boolean isStopped() {
-        if (!stopped) {
-            // The heartbeat is stopped if none of the ephemeral nodes exist.
-            for (PersistentNode node : nodes) {
-                if (node.getActualPath() != null) {
-                    return false;
-                }
-            }
-            this.stopped = true;
-        }
-        return true;
+        return this.node.getActualPath() == null;
     }
 
     /**
@@ -129,17 +118,17 @@ public class QueryHeartbeat {
         if (o == null || getClass() != o.getClass())
             return false;
         QueryHeartbeat heartbeat = (QueryHeartbeat) o;
-        return Objects.equals(queryId, heartbeat.queryId) && Objects.equals(nodes, heartbeat.nodes) && Objects.equals(listeners, heartbeat.listeners);
+        return Objects.equals(queryId, heartbeat.queryId) && Objects.equals(node, heartbeat.node) && Objects.equals(listeners, heartbeat.listeners);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(queryId, nodes, listeners);
+        return Objects.hash(queryId, node, listeners);
     }
 
     @Override
     public String toString() {
-        return new StringJoiner(", ", QueryHeartbeat.class.getSimpleName() + "[", "]").add("queryId=" + queryId).add("nodes=" + nodes)
+        return new StringJoiner(", ", QueryHeartbeat.class.getSimpleName() + "[", "]").add("queryId=" + queryId).add("node=" + node)
                         .add("listener=" + listeners).toString();
     }
 }

@@ -43,7 +43,11 @@ The builder can also be configured as a Spring bean:
 </bean>
 ```
 
+[ZkUtils](ZkUtils.java) provides `start(client, maxWaitTime, timeUnit)`, which starts a client and waits for it to connect, throwing a `TimeoutException` if it does not. Unlike `buildAndStart()`, it does not close the client on failure. `ZkUtils.isConnected(client)` returns whether a client is non-null and currently connected.
+
 # ZkPojoPublisher
+
+### Overview
 
 The interface [ZkPojoPublisher](ZkPojoPublisher.java) and its corresponding implementation [ZkPojoPublisherImpl](ZkPojoPublisherImpl.java) provides the ability to trigger and publish updates of a configured class instance to any subscribers using Zookeeper to listen for updates and triggering events. The class of the object type the publisher will deserialize and publish is supplied to the constructor, e.g. `new ZkPojoPublisherImpl<>(MyPojo.class)`. A publisher instance is configured via `setConfiguration()` with a [ZkPojoPublisherConfiguration](ZkPojoPublisherConfiguration.java), which supports the following:
 * `namespace`: The Zookeeper namespace that the publisher nodes will be managed under. Overrides the namespace of `zkClientBuilder`.
@@ -52,6 +56,8 @@ The interface [ZkPojoPublisher](ZkPojoPublisher.java) and its corresponding impl
 * `zkClientConnectTimeout` and `zkClientConnectTimeoutUnit`: How long setup waits for the Zookeeper client to connect. Defaults to 30 seconds.
 * `zkCacheInitializationTimeout` and `zkCacheInitializationTimeoutUnit`: How long setup waits for the Zookeeper caches to initialize. Defaults to 30 seconds.
 * `namespaceLockTimeout` and `namespaceLockTimeoutUnit`: How long setup waits for another publisher on the same server to release the namespace lock. Defaults to 90 seconds. See [Namespace lock](#namespace-lock).
+* `httpConnectionTimeout` and `httpConnectionTimeoutUnit`: How long to wait to establish an HTTP connection when loading the file from an HTTP(S) URL. Defaults to 15 seconds.
+* `httpRequestTimeout` and `httpRequestTimeoutUnit`: How long to wait for an HTTP request to load the file from an HTTP(S) URL. Defaults to 15 seconds.
 
 A ZkPojoPublisher will attempt to reload and publish a new instance of its configured class when one of the following happens:
 
@@ -63,21 +69,24 @@ Upon receiving a trigger event, the publisher will attempt to read and deseriali
 * HDFS: `hdfs://namenode:8020/config/query-limits.yaml`
 * Local file on each query server: `file:///config/query-limits.yaml` or `/config/query-limits.yaml`
 
-Start YAML files with the document marker `---` on the first line so the publisher can detect the format.
+:bangbang: Start YAML files with the document marker `---` on the first line so the publisher can detect the format.
 Set `hdfsConfigUrls` to the Hadoop configuration URLs when using HDFS. The publisher uses the NameNode host and port or the HA nameservice in the HDFS URI.
 
 The publisher reads the source file. It writes the attempt status to ZooKeeper. After replacing a file at the same location, update `/<namespace>/trigger` to reload it.
 
-If an instance of the class is successfully deserialized from the file, it will be published to all non-closed listeners that have been registered to the publisher via `ZkPojoPublisher.createListener(Consumer<T>)`. The status of any triggered attempt will be recorded under the node `/<namespace>/attempts/<serverIpAddress>/latest`, which will always reflect the latest reload attempt. The data of the node will be JSON serialized from an instance of [PublishAttempt](PublishAttempt.java):
+If an instance of the class is successfully deserialized from the file, it will be published to all non-closed listeners that have been registered to the publisher via `ZkPojoPublisher.createListener(Consumer<T>)`. The status of any triggered attempt will be recorded under the node `/<namespace>/attempts/<serverIpAddress>/latest`, which will always reflect the latest reload attempt. The data of the node will be JSON serialized from an instance of [PublishAttempt](PublishAttempt.java). Its `cause` is a [PublishCause](PublishCause.java), and its `status` is a [PublishStatus](PublishStatus.java):
+
+### PublishAttempt
+
 ```js
 {
     // The epoch timestamp in ms when the publish atempt was triggered.
     "timestamp":1786412869000,
     // The root trigger for the publish attempt. 
-    // See Trigger for possible values.
+    // See PublishCause for possible values.
     "cause":"PATH_NODE_MODIFIED",
     // The final status of the publish attempt.
-    // See Status for possible values.
+    // See PublishStatus for possible values.
     "status":"SUCCESS",
     // A list of of any errors captured during the publish attempt, 
     // and any relevant stacktraces. 
@@ -125,7 +134,7 @@ An example of JSON where one or more listeners threw an error after being suppli
 }
 ```
 
-## Namespace lock
+### Namespace lock
 
 Only one publisher per server IP address can use a namespace at a time, so that publishers do not overwrite each other's `/<namespace>/attempts/<serverIpAddress>/latest` node. When set up, a publisher creates the ephemeral node `/<namespace>/attempts/<serverIpAddress>/lock`:
 * Publishers on servers with different IP addresses use different lock nodes, and never block each other.
@@ -134,3 +143,50 @@ Only one publisher per server IP address can use a namespace at a time, so that 
 * If the publisher's session expires while it is running, the publisher re-acquires the lock when it reconnects. If another session took the lock in the meantime, the publisher skips reloads, without recording attempts or publishing, until it re-acquires the lock.
 
 To replace a running publisher with one that uses the same namespace, shut down the running publisher first.
+
+# ZkMaterializedView
+
+[ZkMaterializedView](ZkMaterializedView.java) is a base class for keeping an in-memory view of a Zookeeper node tree, backed by a Curator `CuratorCache`. Subclasses are expected to implement at a minimum, the method `rebuildLocalCaches()`, and one or more of `handleCreate()`, `handleChange()`, and `handleDelete()`.
+
+### Internal Locking
+
+`ZkMaterializedView` maintains an internal read-write lock that controls access to internal state members. The write lock is obtained by methods that will modify internal members, such as `start()`, `close()`, `rebuild()`, and `rebuildLocalCaches()`. A read lock is obtained by methods that handle a node event, i.e. `handleCreate()`, `handleChange()`, and `handleDelete()`. With a read lock, node events may be handled concurrently with each other, but never during a rebuild.
+
+### Requirements
+
+Subclasses are expected to:
+- Implement `rebuildLocalCaches()`.
+- Call `start()` after the subclass's own fields are initialized.
+- Implement one or more of `handleCreate()`, `handleChange()`, `handleDelete()` to update the in-memory view based on node events.
+- Override `onClose()` to implement closing the subclass's internal fields when `close()` is called.
+
+### Rebuilds and health status
+
+`ZkMaterializedView` internally tracks a health and synced status. Subclasses may access these via:
+- `isHealthy()`: Returns whether the local view has been built from the cache, and no rebuild is currently running or has failed since. A healthy status always implies a synced status.
+- `isSynced()`: Returns whether the current cache has loaded the tree since the connection was last interrupted. Applies only in the case of a RECONNECT.
+
+### Methods
+Subclasses can override the following:
+- `rebuildLocalCaches()`: Rebuilds the in-memory view entirely from the current cache.
+- `createCuratorCache(client)`: Optional. Creates the `CuratorCache` for the node tree to watch with the write lock. Override it to pass `CuratorCache.Options`; the cache must still watch the tree at `getPath()`. It is first called by `start()`, so it may use the subclass's own fields, and is called again each time the cache is replaced.
+- `onClose()`: Optional. Releases the subclass's own resources, such as its in-memory view. It is called by `close()` with the write lock held, after the cache is closed.
+- `handleCreate()`, `handleChange()`, and `handleDelete()`: Optional. Update the in-memory view for a single node event. They are called only for the event types given to the constructor, never for the root node, and with the read lock held, so events may be handled concurrently with each other but never during a rebuild.
+- `onHandlerError(type, node, exception)`: Optional. Called when a handler throws, in which case the in-memory view may no longer reflect the tree. Logs the exception by default. It is called without holding any lock, so it may call `rebuild()` to restore the view. Later events are still handled.
+- `onConnectionStateChanged(newState)`: Optional. Called without holding any lock after the view has handled a connection state change as described below.
+
+Subclasses can use these methods instead of the view's internal state:
+* `readLock()` and `writeLock()`: The view's locks, e.g. to keep a local update from interleaving with event handling.
+* `currentNodes()` and `getNode(path)`: The nodes in the current cache, other than the root node. Hold a lock while using them, so that the cache is not replaced meanwhile. Both are empty before `start()`.
+
+### Lifecycle
+
+The Zookeeper client must be connected when the view is created. Subclasses call `start()` once their own fields are initialized. `start()` can only be called once. It creates the cache, registers a connection state listener with the client, and then starts the cache. If any step fails, the listener is removed, and the cache (if created) and view are closed.
+
+The view is unhealthy until its cache has loaded the node tree, when the view is rebuilt from it and marked healthy. Check `isHealthy()` before relying on the view. Health then follows the client's connection state:
+* `SUSPENDED`, `LOST`, or `READ_ONLY`: the view is marked unhealthy. A read-only connection is to a Zookeeper server that has lost its quorum, and so may serve stale data.
+* `RECONNECTED`: the cache is replaced with a new one that reloads the node tree, since a `CuratorCache` does not signal when it has caught up with changes made while disconnected. The view stays unhealthy until the new cache has loaded, and is then rebuilt and marked healthy. Events still queued by the replaced cache are ignored.
+
+Subclasses can use `isSynced()` to check whether the current cache has loaded the node tree and the connection has not been interrupted since, e.g. to decide whether the cache's contents can be trusted during a rebuild.
+
+`close()` removes the connection state listener, closes the cache, marks the view unhealthy, and calls `onClose()`. It cannot be overridden. Neither `onHandlerError()` nor `onConnectionStateChanged()` is called once the view is closed. A closed view is never rebuilt and cannot be restarted. The caller owns the client and must close it separately.

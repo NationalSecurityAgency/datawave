@@ -63,6 +63,15 @@ final class PreparedResource<R> implements AutoCloseable {
     }
 
     /**
+     * Return the resource without taking it, so that other resources can be prepared from it. {@link #close()} will still release it if it is not taken.
+     *
+     * @return the resource, or null if an error occurred while creating it
+     */
+    R peek() {
+        return resource;
+    }
+
+    /**
      * Take the resource. Once taken, {@link #close()} will not release it.
      *
      * @return the resource

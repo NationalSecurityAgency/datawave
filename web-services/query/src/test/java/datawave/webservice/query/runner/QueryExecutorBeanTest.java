@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -52,6 +53,8 @@ import org.apache.commons.collections4.iterators.TransformIterator;
 import org.apache.commons.lang.StringUtils;
 import org.apache.commons.lang.time.DateUtils;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.recipes.nodes.PersistentNode;
 import org.apache.log4j.Logger;
 import org.jboss.resteasy.mock.MockDispatcherFactory;
 import org.jboss.resteasy.mock.MockHttpRequest;
@@ -326,7 +329,7 @@ public class QueryExecutorBeanTest {
         BaseQueryMetric.Lifecycle originalLifecycle = runningQuery.getMetric().getLifecycle();
         cache.put(queryId, runningQuery);
 
-        QueryHeartbeat heartbeat = new QueryHeartbeat(queryId, Collections.emptyList());
+        QueryHeartbeat heartbeat = new QueryHeartbeat(queryId, mock(PersistentNode.class));
         QueryHeartbeatCache heartbeats = new QueryHeartbeatCache(10, TimeUnit.MINUTES);
         try {
             heartbeats.put(heartbeat);
@@ -361,7 +364,7 @@ public class QueryExecutorBeanTest {
             verify(logic).initialize(eq(client), eq(settings), any());
             verify(transaction).commit();
         } finally {
-            heartbeats.close(true);
+            heartbeats.close(mock(CuratorFramework.class, RETURNS_DEEP_STUBS));
         }
     }
 

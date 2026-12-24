@@ -8,13 +8,22 @@ This package contains the classes necessary for enforcing concurrent query limit
 - The max allowed concurrent queries of the query logic for the user.
 - The max allowed concurrent queries for the system.
 - The max allowed concurrent queries of the query logic for the system.
+- The max allowed concurrent queries from a group of query logics, for the user or the system. See [Limit Configuration](#limit-configuration).
 
-Information about active queries is tracked and managed in Zookeeper where the following information for each query is tracked:
+**Query limits are enforced if and only if all the following conditions are true:**
+- `QueryLimiterImpl.setup()` has been called.
+- The `QueryLimiter` instance is configured with a non-null `QueryLimitConfiguration`.
+- The limiter mode is `ENFORCE`.
+- The `QueryCountsCache` used by the QueryLimiter instance is in a healthy state. If it is not, limit checks fail open and every query is allowed.
 
-- The query ID.
-- The user who submitted the query.
-- The system the query was submitted on.
-- The query logic the query originated from.
+Queries are tracked only while the limiter is connected to Zookeeper. A query marked active while the Zookeeper client is not connected is not tracked, and does not count towards any limits for its lifetime, even after the connection is restored.
+
+Information about active queries is tracked and managed in Zookeeper. The following information for each query is tracked:
+
+- The query ID (required).
+- The user who submitted the query (required).
+- The system the query was submitted on (optional). Defaults to `EMPTY_SYSTEM_FROM` if no system is provided.
+- The query logic the query originated from (required).
 
 ## Configuration
 
@@ -33,6 +42,17 @@ By default, the query limiter will start the mode `DISABLED`. In this mode:
 
 This can be changed by setting the `mode` property of the configured `QueryLimiterImplConfiguration`. See [QueryLimiterMode](QueryLimiterMode.java) for all options.
 
+### Tracking Settings
+
+The `QueryLimiterImplConfiguration` also supports the following settings, used when tracking resources are initialized:
+* `zkClientConnectTimeout` and `zkClientConnectTimeoutUnit`: How long to wait for the Zookeeper client to connect. Defaults to 30 seconds.
+* `nodeCreationTimeout` and `nodeCreationTimeoutUnit`: How long to wait for the Zookeeper node of a query marked active to be created. If it is not created in time, marking the query active fails with an error. Defaults to 1 second.
+* `heartbeatCleanupInterval` and `heartbeatCleanupIntervalUnit`: How often the heartbeat cache removes heartbeats that have been stopped. Defaults to 10 minutes.
+* `queryLogicCacheTimeout` and `queryLogicCacheTimeoutUnit`: How long to wait for the `QueryLogicCache` to load from Zookeeper and become healthy. Defaults to 30 seconds.
+* `queryCountsCacheTimeout` and `queryCountsCacheTimeoutUnit`: How long to wait for the `QueryCountsCache` to load from Zookeeper and become healthy. Defaults to 30 seconds.
+
+If the Zookeeper client does not connect, or a cache does not become healthy, within its timeout, activation fails and the limiter enters the `FAILED` state. The `QueryLimiter` methods fail with an error in any state other than `READY`. A configuration refresh, or publishing a configuration via the query limit publisher, re-attempts activation.
+
 ### Spring/CDI Configuration Refresh
 
 After updating configuration, call `Common/Configuration/refresh` to apply the new mode and limits. The limiter applies them together after the Spring context and refreshable CDI scope have finished refreshing.
@@ -41,11 +61,11 @@ Refreshing in `ENFORCE` or `TRACK_ONLY` preserves the existing ZooKeeper client,
 
 Switching to `DISABLED` closes tracking resources and clears this server's tracked queries. Re-enabling the limiter creates fresh resources and tracks subsequent queries.
 
-ZooKeeper connection settings, heartbeat cleanup settings, and node creation timeouts are used when tracking resources are initialized. Changing these settings requires restarting the application or disabling and re-enabling the limiter.
+ZooKeeper connection settings, heartbeat cleanup settings, node creation timeouts, and cache timeouts are used when tracking resources are initialized. Changing these settings requires restarting the application or disabling and re-enabling the limiter.
 
 The query limit config publisher is replaced only if its configuration changed. If the namespace is unchanged, the current publisher is shut down before the new one is created. Updates published between will not be received. 
 
-:bangbang: **Note**: A configuration refresh will always use the `QueryLimitConfiguration` in the configured `QueryLimiterConfiguration`. This will override any limits that were previously set via the query limit publisher. Trigger the publisher again after a refresh or restart to apply the published limits.
+:bangbang: **Note**: A configuration refresh will always use the `QueryLimitConfiguration` in the configured `QueryLimiterImplConfiguration`. This will override any limits that were previously set via the query limit publisher. Trigger the publisher again after a refresh or restart to apply the published limits.
 
 ### Limit Configuration
 
@@ -55,7 +75,7 @@ Limits may be defined and customized on a per-user and per-system basis. They al
 
 Custom limits for users, systems, and query logic groups are created by defining instances of the following classes and referencing them within the QueryLimitConfiguration bean:
 - [UserLimitConfiguration](UserLimitConfiguration.java) - supports specifying:
-  - The user DN
+  - The user DN.
   - The user's concurrent query limit. Overrides the default limit.
   - The user's concurrent query limit for different query logic groups. Overrides the default limits for the groups. Regex matching against group names is supported. Pattern uniqueness per user is enforced.
 - [SystemLimitConfiguration](SystemLimitConfiguration.java) - supports specifying:
@@ -91,18 +111,39 @@ Checking limits and marking as active/inactive is done through the [QueryLimiter
 When a query is marked as active via `QueryLimiter.markActive()`, it will delegate to the [ActiveQueryTracker](ActiveQueryTracker.java) class, which will in turn create nodes in Zookeeper under the namespace `ActiveQueries`. When `ActiveQueryTracker.trackQuery()` is called, the following nodes will be created:
 
 ```
-# Container nodes (will be eligible for auto-cleanup by Zookeeper if they are empty)
-/users/<userDn>/<queryLogic> # Only for queries on systems that count towards the user limit.
-/systems/<system>/<queryLogic>
-/distinctQueryLogics/<queryLogic> # Only created if it does not exist. The root node /distinctQueryLogics 
-    # will be a container node. The individual queryLogic children will be persistent nodes.
+# Parent of the ephemeral query nodes. Created as a container node, so Zookeeper may remove it automatically when it is empty.
+/queries
 
-# Ephemeral nodes. These will auto-delete themselves if their associated Zookeeper connection ever goes down.
-/users/<userDn>/<queryLogic>/<queryId> # Only for queries on systems that count towards user limit
-/systems/<system>/<queryLogic>/<queryId>
+# An ephemeral node representing the active query. The data will be a byte array containing the user DN, system, and query logic of the query.
+/queries/<queryId>
+
+# Persistent nodes recording each distinct query logic seen in queries. These are never deleted by the query limiter.
+/queryLogics
+/queryLogics/<queryLogic>
 ```
 
-`ActiveQueryTracker.trackQuery()` will return a [QueryHeartbeat](QueryHeartbeat.java) instance that contain a list of `PersistentNode` (provided by the Apache Curator library) wrappers around the ephemeral nodes listed above. The `QueryHeartbeat` will maintain the connection  to Zookeeper and attempt to keep the ephemeral nodes present in Zookeeper until `QueryHeartbeat.stop()` is called. If `QueryHeartbeat.stop()` is called, or the webserver crashes, the ephemeral nodes will automatically be deleted by Zookeeper.
+`ActiveQueryTracker.trackQuery()` will return a [QueryHeartbeat](QueryHeartbeat.java) instance that contains a `PersistentNode` (provided by the Apache Curator library) wrapper around the ephemeral node listed above. The `PersistentNode` keeps the ephemeral node present in Zookeeper, recreating it if it is removed, e.g. after the Zookeeper session expires, until `QueryHeartbeat.stop()` is called. `QueryHeartbeat.stop()` deletes the node. If the webserver crashes, Zookeeper deletes the node automatically once the webserver's session expires.
+
+The [QueryHeartbeatCache](QueryHeartbeatCache.java) holds the `QueryHeartbeat` instances for queries tracked by the server. When it is closed, it stops each heartbeat, and so deletes its ephemeral node, only while the Zookeeper client is connected. If the client is not connected, the heartbeats are not stopped before the cache is cleared. This avoids a slow shutdown while the client retries connecting to Zookeeper; the ephemeral nodes are removed by Zookeeper when the session ends.
+
+NOTE: Only one `QueryHeartbeat` can be active per query ID. `ActiveQueryTracker.trackQuery()` throws a [QueryAlreadyTrackedException](QueryAlreadyTrackedException.java) if the node `/queries/<queryId>` already exists. On a single server, `QueryLimiterImpl` serializes tracking of the same query ID with a local striped lock. There is no lock across servers, since query IDs are UUIDs and collisions are not expected.
+
+NOTE: When a null or blank system is provided to the `QueryLimiter`, the default system `EMPTY_SYSTEM_FROM` will be used instead.
+
+## Caching Layer
+
+The query limiter feature maintains local in-memory caches reflecting the distinct query logics and the total query counts for active queries within two classes:
+- [QueryLogicCache](QueryLogicCache.java) - tracks the distinct query logics seen for all active queries
+- [QueryCountsCache](QueryCountsCache.java) - tracks the total concurrent active queries for users and systems 
+
+Both classes extend [ZkMaterializedView](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/ZkMaterializedView.java), which uses a backing CuratorCache to listen for node creation/deletion events and update the local in-memory collections used when checking limits. See the `ZkMaterializedView` [README](../../../../../../../../../core/common-util/src/main/java/datawave/core/common/zookeeper/README.md) for more details.
+
+When the server marks a query active or inactive, it updates its own caches immediately rather than waiting for the matching Zookeeper events, so its limit checks reflect its own queries right away. Until the matching events arrive, these local changes are kept across rebuilds: queries and query logics the server added are still counted, and queries the server stopped are not. Queries on other servers are reflected only once their Zookeeper events arrive.
+
+The `QueryLogicCache` notifies its listeners, such as the [QueryLogicGroupLimitProvider](QueryLogicGroupLimitProvider.java), when query logics are added or removed, including differences found by a rebuild. These query logics are used when determining if a limit is met for a query logic group.
+
+
+## HTTP Codes
 
 The following HTTP status codes are available for responses from the webserver:
 ```

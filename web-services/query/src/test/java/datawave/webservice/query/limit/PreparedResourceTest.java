@@ -62,6 +62,17 @@ class PreparedResourceTest {
 
             assertThat(released).containsExactly("resource");
         }
+
+        @DisplayName("peek() returns the resource without taking it")
+        @Test
+        void peekDoesNotTakeResource() {
+            PreparedResource<String> prepared = prepare("source");
+
+            assertThat(prepared.peek()).isEqualTo("resource");
+            prepared.close();
+
+            assertThat(released).containsExactly("resource");
+        }
     }
 
     @DisplayName("When creating the resource fails")
@@ -89,6 +100,16 @@ class PreparedResourceTest {
             prepared.close();
 
             assertThat(released).isEmpty();
+        }
+
+        @DisplayName("peek() returns null")
+        @Test
+        void peekReturnsNull() {
+            try (PreparedResource<String> prepared = PreparedResource.of("source", () -> {
+                throw new IllegalStateException("cannot create");
+            }, released::add)) {
+                assertThat(prepared.peek()).isNull();
+            }
         }
     }
 

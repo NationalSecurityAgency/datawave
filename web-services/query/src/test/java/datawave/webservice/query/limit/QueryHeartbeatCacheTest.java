@@ -1,23 +1,30 @@
 package datawave.webservice.query.limit;
 
+import static datawave.webservice.query.limit.QueryLimiterUtils.ZOOKEEPER_NAMESPACE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.framework.recipes.nodes.PersistentNode;
-import org.apache.curator.retry.RetryOneTime;
+import org.apache.curator.retry.RetryNTimes;
 import org.apache.curator.test.TestingServer;
 import org.apache.zookeeper.CreateMode;
 import org.junit.jupiter.api.AfterEach;
@@ -29,18 +36,32 @@ import org.junit.jupiter.api.Test;
 class QueryHeartbeatCacheTest {
 
     private TestingServer server;
+    private CuratorFramework client;
     private QueryHeartbeatCache cache;
 
     @BeforeEach
     void setUp() throws Exception {
         server = new TestingServer();
+        // @formatter:off
+        client = CuratorFrameworkFactory.builder()
+                        .connectString(server.getConnectString())
+                        .namespace(ZOOKEEPER_NAMESPACE)
+                        .sessionTimeoutMs(60000)
+                        .connectionTimeoutMs(60000)
+                        .retryPolicy(new RetryNTimes(10, 1000))
+                        .build();
+        // @formatter:on
+        client.start();
         cache = new QueryHeartbeatCache(10, TimeUnit.MINUTES);
     }
 
     @AfterEach
     void tearDown() throws Exception {
         if (this.cache != null) {
-            this.cache.close(true);
+            this.cache.close(client);
+        }
+        if (this.client != null) {
+            this.client.close();
         }
         if (this.server != null) {
             this.server.close();
@@ -82,6 +103,42 @@ class QueryHeartbeatCacheTest {
             QueryHeartbeat heartbeat = createHeartbeat("queryId");
             cache.put(heartbeat);
             assertThat(cache.get("queryId") == heartbeat).isTrue();
+        }
+
+        @DisplayName("throws an exception without adding or stopping the heartbeat if the cache is closed")
+        @Test
+        void testPutAfterCloseLeavesHeartbeatUntouched() {
+            QueryHeartbeat heartbeat = mock(QueryHeartbeat.class);
+            when(heartbeat.getQueryId()).thenReturn("queryId");
+            cache.close(disconnectedClient());
+
+            assertThatThrownBy(() -> cache.put(heartbeat)).isInstanceOf(IllegalStateException.class).hasMessage("QueryHeartbeatCache has been closed");
+
+            // The heartbeat was rejected before being added, so the caller remains responsible for it.
+            assertThat(cache.isEmpty()).isTrue();
+            verify(heartbeat, never()).addListener(any());
+            verify(heartbeat, never()).stopWithoutNotifyingListener();
+        }
+
+        @DisplayName("removes, stops, and rejects the heartbeat if the cache is closed while it is being added")
+        @Test
+        void testCloseDuringPut() {
+            QueryHeartbeat heartbeat = mock(QueryHeartbeat.class);
+            when(heartbeat.getQueryId()).thenReturn("queryId");
+            // Close the cache after put() has checked that the cache is open, but before the heartbeat is added to the cache. The cache is closed with a
+            // disconnected client so that close() clears the cache without stopping any heartbeats.
+            doAnswer(invocation -> {
+                cache.close(disconnectedClient());
+                return null;
+            }).when(heartbeat).addListener(any());
+
+            assertThatThrownBy(() -> cache.put(heartbeat)).isInstanceOf(IllegalStateException.class).hasMessage("QueryHeartbeatCache has been closed");
+
+            // The heartbeat must not be left in the closed cache, and must be stopped since close() did not see it. The stop executor is shut down, so the
+            // heartbeat is stopped in the calling thread before put() returns.
+            assertThat(cache.get("queryId")).isNull();
+            assertThat(cache.isEmpty()).isTrue();
+            verify(heartbeat).stopWithoutNotifyingListener();
         }
     }
 
@@ -172,7 +229,8 @@ class QueryHeartbeatCacheTest {
             cache.put(heartbeat5);
 
             Set<String> queryIds = Set.of("queryId1", "queryId2", "nonExistentQueryId");
-            cache.stopAndRemove(queryIds);
+            // Only the query IDs that were present in the cache are returned.
+            assertThat(cache.stopAndRemove(queryIds)).containsExactlyInAnyOrder("queryId1", "queryId2");
 
             assertThat(cache.getQueryIds()).containsExactlyInAnyOrder("queryId3", "queryId4", "queryId5");
         }
@@ -183,7 +241,7 @@ class QueryHeartbeatCacheTest {
             QueryHeartbeat heartbeat = createHeartbeat("queryId");
             cache.put(heartbeat);
 
-            cache.stopAndRemove("queryId");
+            assertThat(cache.stopAndRemove("queryId")).isTrue();
 
             // The heartbeat is removed from the cache immediately, and stopped in the background.
             assertThat(cache.get("queryId")).isNull();
@@ -193,7 +251,7 @@ class QueryHeartbeatCacheTest {
         @DisplayName("Does not throw an exception for a non-matching query ID")
         @Test
         void testNoMatchForSingleQueryId() {
-            assertThatNoException().isThrownBy(() -> cache.stopAndRemove("queryId"));
+            assertThatNoException().isThrownBy(() -> assertThat(cache.stopAndRemove("queryId")).isFalse());
         }
 
         @DisplayName("Does not block when Zookeeper is unreachable")
@@ -223,17 +281,14 @@ class QueryHeartbeatCacheTest {
         @DisplayName("Deletes nodes after Zookeeper is reachable")
         @Test
         void deletesNodesAfterZookeeperIsReachable() throws Exception {
-            CuratorFramework client = getClient();
-            PersistentNode node = createNode(client, "/heartbeat");
-            cache.put(new QueryHeartbeat("queryId", List.of(node)));
+            PersistentNode node = createNode(client);
+            cache.put(new QueryHeartbeat("queryId", node));
 
             server.stop();
             cache.stopAndRemove("queryId");
             server.restart();
 
-            CuratorFramework observer = getClient();
-            await().atMost(Duration.ofSeconds(60)).until(() -> observer.checkExists().forPath("/heartbeat") == null);
-            observer.close();
+            await().atMost(Duration.ofSeconds(60)).until(() -> client.checkExists().forPath("/heartbeat") == null);
         }
 
     }
@@ -242,31 +297,89 @@ class QueryHeartbeatCacheTest {
     @Nested
     class CloseTests {
 
-        @DisplayName("Clears the internal cache when stopAllHeartbeats is true")
+        @DisplayName("Clears the internal cache when the client is connected")
         @Test
         void testWithStoppingHeartbeats() throws InterruptedException {
             cache.put(createHeartbeat("queryId1"));
             cache.put(createHeartbeat("queryId2"));
             cache.put(createHeartbeat("queryId3"));
 
-            cache.close(true);
+            cache.close(client);
 
             assertThat(cache.get("queryId1")).isNull();
             assertThat(cache.get("queryId2")).isNull();
             assertThat(cache.get("queryId3")).isNull();
         }
 
-        @DisplayName("Does not clear the internal cache when stopAllHeartbeats is false")
+        @DisplayName("Clears the internal cache without stopping heartbeats when the client is disconnected")
         @Test
         void testWithoutStoppingHeartbeats() throws InterruptedException {
             QueryHeartbeat heartbeat = createHeartbeat("queryId");
             cache.put(heartbeat);
 
-            cache.close(false);
+            cache.close(disconnectedClient());
 
             assertThat(cache.isEmpty()).isTrue();
             assertThat(heartbeat.isStopped()).isFalse();
             heartbeat.stopWithoutNotifyingListener();
+        }
+
+        @DisplayName("Does not wait for pending stops when the client is disconnected")
+        @Test
+        void testDoesNotWaitForPendingStops() throws InterruptedException {
+            // Create a heartbeat whose stop blocks until released.
+            CountDownLatch stopStarted = new CountDownLatch(1);
+            CountDownLatch releaseStop = new CountDownLatch(1);
+            QueryHeartbeat heartbeat = mock(QueryHeartbeat.class);
+            when(heartbeat.getQueryId()).thenReturn("queryId");
+            doAnswer(invocation -> {
+                stopStarted.countDown();
+                releaseStop.await(30, TimeUnit.SECONDS);
+                return null;
+            }).when(heartbeat).stopWithoutNotifyingListener();
+            cache.put(heartbeat);
+
+            try {
+                cache.stopAndRemove("queryId");
+                assertThat(stopStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+                assertTimeout(Duration.ofSeconds(5), () -> cache.close(disconnectedClient()));
+            } finally {
+                releaseStop.countDown();
+            }
+        }
+
+        @DisplayName("Interrupts pending stops that do not complete in time when the client is connected")
+        @Test
+        void testInterruptsPendingStopsAfterTimeout() throws InterruptedException {
+            // Create a heartbeat whose stop blocks until it is interrupted.
+            CountDownLatch stopStarted = new CountDownLatch(1);
+            CountDownLatch stopInterrupted = new CountDownLatch(1);
+            QueryHeartbeat heartbeat = mock(QueryHeartbeat.class);
+            when(heartbeat.getQueryId()).thenReturn("queryId");
+            doAnswer(invocation -> {
+                stopStarted.countDown();
+                try {
+                    new CountDownLatch(1).await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    stopInterrupted.countDown();
+                    throw e;
+                }
+                return null;
+            }).when(heartbeat).stopWithoutNotifyingListener();
+            // Use a short stop executor timeout to avoid waiting out the default.
+            QueryHeartbeatCache shortTimeoutCache = new QueryHeartbeatCache(10, TimeUnit.MINUTES, 1, TimeUnit.SECONDS);
+            shortTimeoutCache.put(heartbeat);
+
+            shortTimeoutCache.stopAndRemove("queryId");
+            assertThat(stopStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // The close only waits for pending stops if the client is connected. The client is started without waiting for it to connect, so wait here.
+            assertThat(client.blockUntilConnected(5, TimeUnit.SECONDS)).isTrue();
+
+            // The close waits for the stop executor's timeout, and then interrupts the blocked stop.
+            assertTimeout(Duration.ofSeconds(5), () -> shortTimeoutCache.close(client));
+            assertThat(stopInterrupted.await(5, TimeUnit.SECONDS)).isTrue();
         }
 
         @DisplayName("Waits for heartbeats to be stopped")
@@ -278,7 +391,7 @@ class QueryHeartbeatCacheTest {
             cache.put(heartbeat2);
 
             cache.stopAndRemove("queryId1");
-            cache.close(true);
+            cache.close(client);
 
             assertThat(heartbeat1.isStopped()).isTrue();
             assertThat(heartbeat2.isStopped()).isTrue();
@@ -286,16 +399,32 @@ class QueryHeartbeatCacheTest {
             assertNodesStopped(heartbeat2);
         }
 
-        @DisplayName("Does not throw exception after cache is closed")
+        @DisplayName("Rejects new heartbeats after the cache is closed")
         @Test
-        void testAfterClose() throws InterruptedException {
-            cache.close(true);
+        void testPutAfterClose() throws InterruptedException {
+            cache.close(client);
+            QueryHeartbeat heartbeat = createHeartbeat("queryId");
+
+            try {
+                assertThatThrownBy(() -> cache.put(heartbeat)).isInstanceOf(IllegalStateException.class).hasMessage("QueryHeartbeatCache has been closed");
+                assertThat(cache.get("queryId")).isNull();
+            } finally {
+                heartbeat.stopWithoutNotifyingListener();
+            }
+        }
+
+        @DisplayName("Allows heartbeats to be stopped after the cache is closed")
+        @Test
+        void testStopAfterClose() throws InterruptedException {
             QueryHeartbeat heartbeat = createHeartbeat("queryId");
             cache.put(heartbeat);
+            // Close with a disconnected client so that the heartbeat is cleared from the cache without being stopped.
+            cache.close(disconnectedClient());
 
+            // Stopping the heartbeat notifies the cache via its listener, which must not throw after the cache is closed.
+            assertThatNoException().isThrownBy(heartbeat::stop);
             assertThatNoException().isThrownBy(() -> cache.stopAndRemove("queryId"));
 
-            assertThat(cache.get("queryId")).isNull();
             assertNodesStopped(heartbeat);
         }
     }
@@ -344,42 +473,37 @@ class QueryHeartbeatCacheTest {
         heartbeat2.clearListeners();
         heartbeat2.stop();
 
-        // Sleep 2 seconds.
-        Thread.sleep(TimeUnit.SECONDS.toMillis(2));
+        // Wait until the cleanup task has run and removed the stopped heartbeats.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            assertThat(cache.get(heartbeat1.getQueryId())).isNull();
+            assertThat(cache.get(heartbeat2.getQueryId())).isNull();
+        });
 
-        // Verify that we no longer see the stopped heartbeats in the cache, but do see the still-active heartbeats.
-        assertThat(cache.get(heartbeat1.getQueryId())).isNull();
-        assertThat(cache.get(heartbeat2.getQueryId())).isNull();
+        // Verify that the still-active heartbeats remain in the cache.
         assertThat(cache.get(heartbeat3.getQueryId())).isNotNull();
         assertThat(cache.get(heartbeat4.getQueryId())).isNotNull();
     }
 
     private QueryHeartbeat createHeartbeat(String queryId) throws InterruptedException {
-        CuratorFramework client = getClient();
-
-        List<PersistentNode> nodes = new ArrayList<>();
-        nodes.add(createNode(client, "/path1"));
-        nodes.add(createNode(client, "/path2"));
-        nodes.add(createNode(client, "/path3"));
-
-        return new QueryHeartbeat(queryId, nodes);
+        PersistentNode node = createNode(client);
+        return new QueryHeartbeat(queryId, node);
     }
 
-    private CuratorFramework getClient() {
-        CuratorFramework client = CuratorFrameworkFactory.newClient(server.getConnectString(), new RetryOneTime(1));
-        client.start();
-        return client;
-    }
-
-    private PersistentNode createNode(CuratorFramework client, String path) throws InterruptedException {
-        PersistentNode node = new PersistentNode(client, CreateMode.EPHEMERAL, false, path, new byte[0], false);
+    private PersistentNode createNode(CuratorFramework client) throws InterruptedException {
+        PersistentNode node = new PersistentNode(client, CreateMode.EPHEMERAL, false, "/path", new byte[0], false);
         node.start();
         node.waitForInitialCreate(1, TimeUnit.SECONDS);
         return node;
     }
 
     private void assertNodesStopped(QueryHeartbeat heartbeat) {
-        // Verify that all the nodes are started.
-        heartbeat.getNodes().forEach(node -> assertThat(node.getActualPath()).isNull());
+        assertThat(heartbeat.getNode().getActualPath()).isNull();
+    }
+
+    /**
+     * Return a mock Zookeeper client that reports it is not connected.
+     */
+    private static CuratorFramework disconnectedClient() {
+        return mock(CuratorFramework.class, RETURNS_DEEP_STUBS);
     }
 }

@@ -1,10 +1,15 @@
 package datawave.webservice.query.limit;
 
+import java.util.Comparator;
 import java.util.HashSet;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Handles aggregating query totals and checking them against limits.
@@ -12,22 +17,21 @@ import java.util.Set;
 class LimitChecker {
 
     private final LimitProvider limitProvider;
-    private final ActiveQueryTracker activeQueryTracker;
+    private final QueryCountsCache queryCountsCache;
     private final String userDn;
     private final String system;
     private final String queryLogic;
 
     private boolean metLimit;
     private String message;
-    private List<String> distinctQueryLogics;
 
     /**
      * Create a new limit checker for a prospective query. The arguments are expected to already be normalized.
      *
      * @param limitProvider
      *            provides the configured limits
-     * @param activeQueryTracker
-     *            provides the totals of active queries
+     * @param queryCountsCache
+     *            provides the current counts of active queries for users and systems
      * @param userDn
      *            the user DN
      * @param system
@@ -35,9 +39,9 @@ class LimitChecker {
      * @param queryLogic
      *            the query logic
      */
-    LimitChecker(LimitProvider limitProvider, ActiveQueryTracker activeQueryTracker, String userDn, String system, String queryLogic) {
+    LimitChecker(LimitProvider limitProvider, QueryCountsCache queryCountsCache, String userDn, String system, String queryLogic) {
         this.limitProvider = limitProvider;
-        this.activeQueryTracker = activeQueryTracker;
+        this.queryCountsCache = queryCountsCache;
         this.userDn = userDn;
         this.system = system;
         this.queryLogic = queryLogic;
@@ -49,7 +53,7 @@ class LimitChecker {
      * @return true if a limit was met, or false otherwise
      */
     boolean metLimit() {
-        return metLimit;
+        return this.metLimit;
     }
 
     /**
@@ -58,13 +62,13 @@ class LimitChecker {
      * @return the message, or null if no limit was met
      */
     String getMessage() {
-        return message;
+        return this.message;
     }
 
     /**
      * Check against any configured limits, and update whether a limit has been met.
      */
-    void checkLimits() throws Exception {
+    void checkLimits() {
         // Check against any configured user limits.
         checkUserLimits();
         if (metLimit) {
@@ -78,9 +82,9 @@ class LimitChecker {
     /**
      * Check the limits configured for the user.
      */
-    private void checkUserLimits() throws Exception {
+    private void checkUserLimits() {
         // If there are custom limits configured for the user, check against them. Otherwise, check against the default user limits.
-        if (limitProvider.userHasCustomLimits(userDn)) {
+        if (limitProvider.userHasCustomLimits(this.userDn)) {
             checkCustomUserLimits();
         } else {
             checkDefaultQueryLogicLimits();
@@ -90,15 +94,15 @@ class LimitChecker {
     /**
      * Check against custom user limits.
      */
-    private void checkCustomUserLimits() throws Exception {
-        UserLimits userLimits = limitProvider.getUserLimits(userDn);
+    private void checkCustomUserLimits() {
+        UserLimits userLimits = limitProvider.getUserLimits(this.userDn);
         Map<String,Integer> groupLimits;
         // If the user has custom query logic group limits, check query logic totals against them. Otherwise, check query logic totals against the default
         // query logic group limits.
         if (userLimits.overridesAnyGroupLimits()) {
-            groupLimits = userLimits.getBestGroupLimits(queryLogic);
+            groupLimits = userLimits.getBestGroupLimits(this.queryLogic);
         } else {
-            groupLimits = limitProvider.getBestGroupLimits(queryLogic);
+            groupLimits = limitProvider.getBestGroupLimits(this.queryLogic);
         }
 
         checkUserLimits(groupLimits, userLimits.getQueryLimit());
@@ -107,8 +111,8 @@ class LimitChecker {
     /**
      * Check against the default user limit and query logic group limits.
      */
-    private void checkDefaultQueryLogicLimits() throws Exception {
-        Map<String,Integer> groupLimits = limitProvider.getBestGroupLimits(queryLogic);
+    private void checkDefaultQueryLogicLimits() {
+        Map<String,Integer> groupLimits = limitProvider.getBestGroupLimits(this.queryLogic);
         checkUserLimits(groupLimits, limitProvider.getDefaultUserQueryLimit());
     }
 
@@ -120,120 +124,137 @@ class LimitChecker {
      * @param queryLimit
      *            the max allowed queries
      */
-    private void checkUserLimits(Map<String,Integer> groupLimits, int queryLimit) throws Exception {
-        Set<String> queryLogics = new HashSet<>();
-        int totalUserQueries = 0;
+    private void checkUserLimits(Map<String,Integer> groupLimits, int queryLimit) {
+        // Check if the total user queries meets the limit.
+        int totalUserQueries = queryCountsCache.getTotalUserQueries(this.userDn);
+        if (totalUserQueries >= queryLimit) {
+            this.metLimit = true;
+            this.message = "User '" + this.userDn + "' has reached limit of " + queryLimit + " running queries";
+            return;
+        }
 
-        // If groupsLimit is not empty, then we found one or more best-matching groups for the query logic.
+        // We're only interested in query logic group limits where the limit is less than or equal to the user's query limit. A greater group limit cannot be
+        // met without first meeting the user's query limit.
+        // @formatter:off
+        groupLimits = groupLimits.entrySet().stream()
+                        .filter(e -> e.getValue() <= queryLimit)
+                        .collect(Collectors.toMap(
+                                        Map.Entry::getKey,
+                                        Map.Entry::getValue,
+                                        (oldValue, newValue) -> oldValue,
+                                        LinkedHashMap::new));
+        // @formatter:on
+
+        // If we have any query logic group limits to check, do so.
         if (!groupLimits.isEmpty()) {
-            // Create a set of limit checkers for each query logic group.
-            Set<QueryLogicGroupLimitChecker> limitCheckers = getQueryLogicLimitCheckers(groupLimits);
+            // Create a set of limit checkers for each query logic group. This set will be in order of lowest limit to highest.
+            SortedSet<QueryLogicGroupLimitChecker> limitCheckers = getQueryLogicLimitCheckers(groupLimits);
 
-            // Load the distinct query logics, and fetch all query logics that fall within the target groups.
-            loadDistinctQueryLogics();
-            limitCheckers.forEach(limitChecker -> queryLogics.addAll(limitChecker.matcher.getMatches(distinctQueryLogics)));
+            // Identify all query logics that fall within the target groups.
+            Set<String> queryLogics = new HashSet<>();
+            limitCheckers.forEach(limitChecker -> queryLogics.addAll(limitProvider.getQueryLogicsForGroup(limitChecker.group)));
 
             // Fetch the total running queries for each query logic for the user.
             for (String queryLogic : queryLogics) {
-                int totalQueriesForQueryLogic = activeQueryTracker.getTotalUserQueriesForQueryLogic(userDn, queryLogic);
+                int totalQueriesForQueryLogic = queryCountsCache.getTotalUserQueries(this.userDn, queryLogic);
                 // Update each group limit checker with the total. If we met a limit after doing so, update our status and return early.
                 for (QueryLogicGroupLimitChecker limitChecker : limitCheckers) {
                     limitChecker.incrementTotal(queryLogic, totalQueriesForQueryLogic);
                     if (limitChecker.limitMet()) {
                         this.metLimit = true;
-                        this.message = "User '" + userDn + "' has reached limit of " + limitChecker.limit + " running queries for query logic group '"
+                        this.message = "User '" + this.userDn + "' has reached limit of " + limitChecker.limit + " running queries for query logic group '"
                                         + limitChecker.group + "'";
                         return;
                     }
                 }
-
-                // Update the current total user queries, and check if we've met a limit. If so, update our status the return early.
-                totalUserQueries += totalQueriesForQueryLogic;
-                if (totalUserQueries >= queryLimit) {
-                    this.metLimit = true;
-                    this.message = "User '" + userDn + "' has reached limit of " + queryLimit + " running queries";
-                    return;
-                }
             }
-        }
-
-        // If we've reached this point, we did not meet any user limits configured for the query logic. Check if the total number of queries for the user
-        // meets their max query limit. Pass in the query logics we already counted as well as the current total to avoid unnecessary scanning in Zookeeper.
-        if (activeQueryTracker.totalUserQueriesMeetsLimit(userDn, queryLimit, queryLogics, totalUserQueries)) {
-            this.metLimit = true;
-            this.message = "User '" + userDn + "' has reached limit of " + queryLimit + " running queries";
         }
     }
 
     /**
      * Check if the system has met the limit for either the target query logic or their max query limit.
      */
-    private void checkSystemLimits() throws Exception {
-        Set<String> queryLogics = new HashSet<>();
-        int totalSystemQueries = 0;
-        int queryLimit = limitProvider.getDefaultSystemQueryLimit();
+    private void checkSystemLimits() {
+        int queryLimit;
+        Map<String,Integer> groupLimits = null;
 
-        // Check if any custom limits apply for the system.
-        Optional<SystemLimits> optional = limitProvider.getSystemLimits(system);
+        // Check if custom limits were configured for the system.
+        Optional<SystemLimits> optional = limitProvider.getSystemLimits(this.system);
         if (optional.isPresent()) {
+            // If so, fetch the custom system query limit and any configured query logic group limits.
             SystemLimits systemLimits = optional.get();
-            // If so, update the system query limit to use the custom value.
             queryLimit = systemLimits.getQueryLimit();
-
-            // If the system has any custom query logic group limits, check if the query logic applies to any of the groups.
+            // Fetch any custom query logic group limits defined for the system for the query's logic.
             if (systemLimits.overridesAnyGroupLimits()) {
-                Map<String,Integer> groupLimits = systemLimits.getBestGroupLimits(queryLogic);
-                // If groupsLimit is not empty, then we found one or more best-matching groups for the query logic.
-                if (!groupLimits.isEmpty()) {
-                    // Create a set of limit checkers for each query logic group.
-                    Set<QueryLogicGroupLimitChecker> limitCheckers = getQueryLogicLimitCheckers(groupLimits);
+                Map<String,Integer> bestGroupLimits = systemLimits.getBestGroupLimits(this.queryLogic);
+                if (!bestGroupLimits.isEmpty()) {
+                    groupLimits = bestGroupLimits;
+                }
+            }
+        } else {
+            queryLimit = limitProvider.getDefaultSystemQueryLimit();
+        }
 
-                    // Load the distinct query logics, and fetch all query logics that fall within the target groups.
-                    loadDistinctQueryLogics();
-                    limitCheckers.forEach(limitChecker -> queryLogics.addAll(limitChecker.matcher.getMatches(distinctQueryLogics)));
-
-                    // Fetch the total running queries for each query logic for the system.
-                    for (String queryLogic : queryLogics) {
-                        int totalQueriesForQueryLogic = activeQueryTracker.getTotalSystemQueriesForQueryLogic(system, queryLogic);
-                        // Update each group limit checker with the total. If we met a limit after doing so, update our status and return early.
-                        for (QueryLogicGroupLimitChecker limitChecker : limitCheckers) {
-                            limitChecker.incrementTotal(queryLogic, totalQueriesForQueryLogic);
-                            if (limitChecker.limitMet()) {
-                                this.metLimit = true;
-                                this.message = "System '" + system + "' has reached limit of " + limitChecker.limit + " running queries for query logic group '"
-                                                + limitChecker.group + "'";
-                                return;
-                            }
-                        }
-
-                        // If the system has a query limit, check if we've reached it.
-                        if (queryLimit != QueryLimiterUtils.NO_LIMIT) {
-                            // Update the current total system queries, and check if we've met a limit. If so, update our status the return early.
-                            totalSystemQueries += totalQueriesForQueryLogic;
-                            if (totalSystemQueries >= queryLimit) {
-                                this.metLimit = true;
-                                this.message = "System '" + system + "' has reached limit of " + queryLimit + " running queries";
-                                return;
-                            }
-                        }
-                    }
+        // If the system has a query limit, check if we've met it.
+        if (queryLimit != QueryLimiterUtils.NO_LIMIT) {
+            int totalSystemQueries = queryCountsCache.getTotalSystemQueries(this.system);
+            // We've met the total system query limit. Update the status and return early.
+            if (totalSystemQueries >= queryLimit) {
+                this.metLimit = true;
+                this.message = "System '" + this.system + "' has reached limit of " + queryLimit + " running queries";
+                return;
+            } else {
+                // We're only interested in query logic group limits where the limit is less than or equal to the system's query limit. A greater group limit
+                // cannot be met without first meeting the system's query limit.
+                if (groupLimits != null) {
+                    // @formatter:off
+                    groupLimits = groupLimits.entrySet().stream()
+                                    .filter(e -> e.getValue() <= queryLimit)
+                                    .collect(Collectors.toMap(
+                                                    Map.Entry::getKey,
+                                                    Map.Entry::getValue,
+                                                    (oldValue, newValue) -> oldValue,
+                                                    LinkedHashMap::new));
+                    // @formatter:on
                 }
             }
         }
 
-        // If we've reached this point, we did not meet any system limits configured for the query logic. Check if the total number of queries for the
-        // system meets their max query limit. Pass in the query logics we already counted as well as the current total to avoid unnecessary scanning in
-        // Zookeeper.
-        if (queryLimit != QueryLimiterUtils.NO_LIMIT) {
-            if (activeQueryTracker.totalSystemQueriesMeetsLimit(system, queryLimit, queryLogics, totalSystemQueries)) {
-                this.metLimit = true;
-                this.message = "System '" + system + "' has reached limit of " + queryLimit + " running queries";
+        // If we have any query logic group limits, check them.
+        if (groupLimits != null && !groupLimits.isEmpty()) {
+            // Create a set of limit checkers for each query logic group. This set will be in order of lowest limit to highest.
+            SortedSet<QueryLogicGroupLimitChecker> limitCheckers = getQueryLogicLimitCheckers(groupLimits);
+
+            // Identify all query logics that fall within the target groups.
+            Set<String> queryLogics = new HashSet<>();
+            limitCheckers.forEach(limitChecker -> queryLogics.addAll(limitProvider.getQueryLogicsForGroup(limitChecker.group)));
+
+            // Fetch the total running queries for each query logic for the system.
+            for (String queryLogic : queryLogics) {
+                int totalQueriesForQueryLogic = queryCountsCache.getTotalSystemQueries(this.system, queryLogic);
+                // Update each group limit checker with the total. If we met a limit after doing so, update our status and return early.
+                for (QueryLogicGroupLimitChecker limitChecker : limitCheckers) {
+                    limitChecker.incrementTotal(queryLogic, totalQueriesForQueryLogic);
+                    if (limitChecker.limitMet()) {
+                        this.metLimit = true;
+                        this.message = "System '" + this.system + "' has reached limit of " + limitChecker.limit + " running queries for query logic group '"
+                                        + limitChecker.group + "'";
+                        return;
+                    }
+                }
             }
         }
     }
 
-    private Set<QueryLogicGroupLimitChecker> getQueryLogicLimitCheckers(Map<String,Integer> groupsToLimits) {
-        Set<QueryLogicGroupLimitChecker> checkers = new HashSet<>();
+    /**
+     * Return a set of {@link QueryLogicGroupLimitChecker} for the given groups to group limits map, in order of lowest limit to highest.
+     *
+     * @param groupsToLimits
+     *            the groups to group limits map
+     * @return a sorted set of limit checkers
+     */
+    private SortedSet<QueryLogicGroupLimitChecker> getQueryLogicLimitCheckers(Map<String,Integer> groupsToLimits) {
+        SortedSet<QueryLogicGroupLimitChecker> checkers = new TreeSet<>();
 
         // If any relevant groups were found, include any other query logics that match against at least one of the relevant groups.
         // We track query logics that we have seen before (on this system and others) in Zookeeper.
@@ -247,18 +268,10 @@ class LimitChecker {
     }
 
     /**
-     * Load the set of distinct query logics from Zookeeper if not yet loaded.
+     * Contains logic for making it easier to aggregate totals against a query logic group limit. If sorted, {@link QueryLogicGroupLimitChecker} will be sorted
+     * by the limit in ascending order, and then the group name.
      */
-    private void loadDistinctQueryLogics() {
-        if (distinctQueryLogics == null) {
-            distinctQueryLogics = activeQueryTracker.getDistinctQueryLogics();
-        }
-    }
-
-    /**
-     * Contains logic for making it easier to aggregate totals against a query logic group limit.
-     */
-    private static class QueryLogicGroupLimitChecker {
+    private static class QueryLogicGroupLimitChecker implements Comparable<QueryLogicGroupLimitChecker> {
 
         private final String group;
         private final Matcher matcher;
@@ -285,5 +298,15 @@ class LimitChecker {
             return total >= limit;
         }
 
+        @Override
+        public int compareTo(QueryLogicGroupLimitChecker other) {
+            int result = Objects.compare(this.limit, other.limit, Comparator.naturalOrder());
+
+            if (result == 0) {
+                result = Objects.compare(this.group, other.group, Comparator.naturalOrder());
+            }
+
+            return result;
+        }
     }
 }
