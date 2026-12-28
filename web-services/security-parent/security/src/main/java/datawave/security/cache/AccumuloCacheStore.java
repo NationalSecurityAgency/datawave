@@ -69,7 +69,7 @@ public class AccumuloCacheStore<K extends Serializable,V> implements AdvancedLoa
 
     /**
      * Infinispan 14 renamed (@code CacheLoader.load(Object)} to {@code loadEntry(Object)} and changed the return type from {@code MarshalledEntry} to
-     * {@code MarshallableEntry}.  This is the read path for the cache store, so it must delegate to the real lookup -- returning null unconditionally makes the
+     * {@code MarshallableEntry}. This is the read path for the cache store, so it must delegate to the real lookup -- returning null unconditionally makes the
      * store write-only and every cache miss would fall through to a fresh authorization lookup.
      */
     @Override
