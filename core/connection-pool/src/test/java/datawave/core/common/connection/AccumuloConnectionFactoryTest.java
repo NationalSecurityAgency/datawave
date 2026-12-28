@@ -31,7 +31,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
 
-import datawave.accumulo.inmemory.InMemoryInstance;
+import datawave.accumulo.inmemory.InMemoryAccumulo;
 import datawave.core.common.cache.AccumuloTableCache;
 import datawave.core.common.result.ConnectionPoolProperties;
 import datawave.core.common.result.ConnectionPoolsProperties;
@@ -43,7 +43,7 @@ public class AccumuloConnectionFactoryTest {
     @Mock
     private AccumuloTableCache cache;
 
-    private InMemoryInstance instance = new InMemoryInstance();
+    private InMemoryAccumulo instance = new InMemoryAccumulo();
 
     private AccumuloConnectionFactoryImpl factory = mock(AccumuloConnectionFactoryImpl.class, CALLS_REAL_METHODS);
 
@@ -128,7 +128,7 @@ public class AccumuloConnectionFactoryTest {
 
     @Test
     public void testGetWarehouseConnection() throws Exception {
-        doReturn(new InMemoryInstance()).when(cache).getInstance();
+        doReturn(new InMemoryAccumulo()).when(cache).getInstance();
         AccumuloClient con = factory.getClient(null, null, "WAREHOUSE", AccumuloConnectionFactory.Priority.HIGH, new HashMap<>());
         verify(cache, times(1)).getInstance();
         assertNotNull(con);
@@ -148,7 +148,7 @@ public class AccumuloConnectionFactoryTest {
     @Test
     public void testGetContextConnection() throws Exception {
         System.setProperty("dw.accumulo.classLoader.context", "alternateContext");
-        doReturn(new InMemoryInstance()).when(cache).getInstance();
+        doReturn(new InMemoryAccumulo()).when(cache).getInstance();
         AccumuloClient con = factory.getClient(null, null, "WAREHOUSE", AccumuloConnectionFactory.Priority.HIGH, new HashMap<>());
         verify(cache, times(1)).getInstance();
         assertNotNull(con);
@@ -168,7 +168,7 @@ public class AccumuloConnectionFactoryTest {
 
     @Test
     public void testGetMetricsConnection() throws Exception {
-        doReturn(new InMemoryInstance()).when(cache).getInstance();
+        doReturn(new InMemoryAccumulo()).when(cache).getInstance();
         AccumuloClient con = factory.getClient(null, null, "METRICS", AccumuloConnectionFactory.Priority.HIGH, new HashMap<>());
         verify(cache, times(1)).getInstance();
         assertNotNull(con);

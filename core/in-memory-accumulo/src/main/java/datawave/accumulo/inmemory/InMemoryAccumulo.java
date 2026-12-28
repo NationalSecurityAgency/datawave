@@ -48,7 +48,14 @@ public class InMemoryAccumulo {
     final FileSystem fs;
     final AtomicInteger tableIdCounter = new AtomicInteger(0);
 
-    InMemoryAccumulo(FileSystem fs) {
+    /**
+     * Creates an InMemoryAccumulo with the default local filesystem.
+     */
+    public InMemoryAccumulo() {
+        this(getDefaultFileSystem());
+    }
+
+    public InMemoryAccumulo(FileSystem fs) {
         InMemoryUser root = new InMemoryUser("root", new PasswordToken(new byte[0]), Authorizations.EMPTY);
         root.permissions.add(SystemPermission.SYSTEM);
         users.put(root.name, root);
@@ -58,6 +65,17 @@ public class InMemoryAccumulo {
         createTable("root", MetadataTable.NAME, true, TimeType.LOGICAL);
         createTable("root", ReplicationTable.NAME, true, TimeType.LOGICAL);
         this.fs = fs;
+    }
+
+    private static FileSystem getDefaultFileSystem() {
+        try {
+            org.apache.hadoop.conf.Configuration conf = new org.apache.hadoop.conf.Configuration();
+            conf.set("fs.file.impl", "org.apache.hadoop.fs.LocalFileSystem");
+            conf.set("fs.default.name", "file:///");
+            return FileSystem.get(conf);
+        } catch (java.io.IOException ex) {
+            throw new RuntimeException(ex);
+        }
     }
 
     public FileSystem getFileSystem() {

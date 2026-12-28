@@ -42,8 +42,8 @@ import org.springframework.context.annotation.ComponentScan;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import datawave.accumulo.inmemory.InMemoryAccumulo;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
-import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.data.normalizer.PointNormalizer;
 import datawave.query.attributes.Attribute;
 import datawave.query.attributes.Attributes;
@@ -97,7 +97,7 @@ public class MixedGeoAndGeoWaveTest extends AbstractQueryTest {
     public static void beforeAll() throws Exception {
         System.setProperty("subject.dn.pattern", "(?:^|,)\\s*OU\\s*=\\s*My Department\\s*(?:,|$)");
 
-        InMemoryInstance instance = new InMemoryInstance();
+        InMemoryAccumulo instance = new InMemoryAccumulo();
         client = new InMemoryAccumuloClient("root", instance);
 
         SecurityOperations sops = client.securityOperations();
@@ -360,7 +360,7 @@ public class MixedGeoAndGeoWaveTest extends AbstractQueryTest {
         // Metadata cache keys do not distinguish the isolated instance from the shared fixture.
         MetadataCacheManager metadataCacheManager = new MetadataCacheManager(metadataHelperCacheManager);
         metadataCacheManager.evictCaches();
-        try (AccumuloClient boundaryClient = new InMemoryAccumuloClient("root", new InMemoryInstance())) {
+        try (AccumuloClient boundaryClient = new InMemoryAccumuloClient("root", new InMemoryAccumulo())) {
             boundaryClient.securityOperations().changeUserAuthorizations("root", auths);
             MixedGeoAndGeoWaveIngest.ingestData(boundaryClient, POINT_FIELD, boundaryPoints, 0, BEGIN_DATE);
             new IndexIngestUtil().write(boundaryClient, auths);

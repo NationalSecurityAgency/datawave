@@ -19,8 +19,8 @@ import org.springframework.context.annotation.ComponentScan;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import datawave.accumulo.inmemory.InMemoryAccumuloCache;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
-import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.ingest.data.TypeRegistry;
 import datawave.ingest.protobuf.Uid;
@@ -59,7 +59,7 @@ public class RegexFunctionQueryTest extends AbstractQueryTest {
 
     @BeforeAll
     public static void beforeAll() throws Exception {
-        client = new InMemoryAccumuloClient("root", new InMemoryInstance(RegexFunctionQueryTest.class.getName()));
+        client = new InMemoryAccumuloClient("root", InMemoryAccumuloCache.getDefault().getOrCreate(RegexFunctionQueryTest.class.getName()));
         for (String table : Set.of(TableName.SHARD, TableName.SHARD_INDEX, TableName.SHARD_RINDEX, TableName.METADATA)) {
             client.tableOperations().create(table);
         }
