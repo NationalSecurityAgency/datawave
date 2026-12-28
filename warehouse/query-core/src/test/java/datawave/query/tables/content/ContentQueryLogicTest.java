@@ -1,8 +1,11 @@
 package datawave.query.tables.content;
 
+import static datawave.microservice.query.QueryParameters.QUERY_STRING;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
@@ -13,6 +16,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.AbstractMap;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -128,6 +132,101 @@ public class ContentQueryLogicTest {
         ContentQueryLogic clone = (ContentQueryLogic) contentQueryLogic.clone();
 
         assertEquals(4, clone.getMaxIds());
+    }
+
+    @Test
+    public void rejectsTooManyIdsDuringRequestValidation() {
+        contentQueryLogic.setMaxIds(2);
+
+        String id = "DOCUMENT:20241218_0/samplecsv/1.2.3";
+        String twoIds = "  " + id + "   \t  " + id + "  ";
+        assertDoesNotThrow(() -> contentQueryLogic.validate(Map.of(QUERY_STRING, List.of(twoIds))));
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                        () -> contentQueryLogic.validate(Map.of(QUERY_STRING, List.of("malformed " + twoIds))));
+        assertEquals("Query has requested greater than " + ContentQueryLogic.MAX_IDS + " of 2 record IDs", exception.getMessage());
+    }
+
+    @Test
+    public void rejectsMalformedIdDuringRequestValidation() {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                        () -> contentQueryLogic.validate(Map.of(QUERY_STRING, List.of("malformed"))));
+        assertEquals("Each space-delimited term should be of the form 'DOCUMENT:shardId/datatype/eventUID'.", exception.getMessage());
+    }
+
+    @Test
+    public void initializesFromValidatedQuery() throws Exception {
+        String query = "DOCUMENT:20241218_0/samplecsv/1.2.3 DOCUMENT:20241218_1/samplecsv/1.2.4";
+        contentQueryLogic.validate(Map.of(QUERY_STRING, List.of(query)));
+        Query settings = new QueryImpl();
+        settings.setQuery(query);
+
+        contentQueryLogic.initialize(mock(AccumuloClient.class), settings, Collections.emptySet());
+
+        assertEquals(2, contentQueryLogic.getConfig().getRanges().size());
+    }
+
+    @Test
+    public void enforcesCurrentLimitEvenForPreviouslyValidatedQuery() {
+        String query = "DOCUMENT:20241218_0/samplecsv/1.2.3 DOCUMENT:20241218_0/samplecsv/1.2.4";
+        contentQueryLogic.validate(Map.of(QUERY_STRING, List.of(query)));
+        contentQueryLogic.setMaxIds(1);
+        Query settings = new QueryImpl();
+        settings.setQuery(query);
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                        () -> contentQueryLogic.initialize(null, settings, Collections.emptySet()));
+        assertEquals("Query has requested greater than " + ContentQueryLogic.MAX_IDS + " of 1 record IDs", exception.getMessage());
+    }
+
+    @Test
+    public void validatesTheQueryUsedForInitialization() {
+        contentQueryLogic.setMaxIds(1);
+        String id = "DOCUMENT:20241218_0/samplecsv/1.2.3";
+        contentQueryLogic.validate(Map.of(QUERY_STRING, List.of(id)));
+        Query settings = new QueryImpl();
+        settings.setQuery("malformed " + id);
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                        () -> contentQueryLogic.initialize(null, settings, Collections.emptySet()));
+        assertEquals("Query has requested greater than " + ContentQueryLogic.MAX_IDS + " of 1 record IDs", exception.getMessage());
+    }
+
+    @Test
+    public void enforcesIdLimitDuringInitializationWithoutRequestValidation() {
+        contentQueryLogic.setMaxIds(1);
+        String oversizedQuery = "DOCUMENT:20241218_0/samplecsv/1.2.3 DOCUMENT:20241218_0/samplecsv/1.2.4";
+        Query settings = new QueryImpl();
+        settings.setQuery(oversizedQuery);
+        AccumuloClient client = mock(AccumuloClient.class);
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                        () -> contentQueryLogic.initialize(client, settings, Collections.emptySet()));
+        assertEquals("Query has requested greater than " + ContentQueryLogic.MAX_IDS + " of 1 record IDs", exception.getMessage());
+    }
+
+    @Test
+    public void rejectsOversizedQueryBeforeScannerSetupEvenWithMalformedId() {
+        contentQueryLogic.setMaxIds(1);
+        Query settings = new QueryImpl();
+        settings.setQuery("malformed DOCUMENT:20241218_0/samplecsv/1.2.3");
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                        () -> contentQueryLogic.initialize(null, settings, Collections.emptySet()));
+
+        assertEquals("Query has requested greater than " + ContentQueryLogic.MAX_IDS + " of 1 record IDs", exception.getMessage());
+        assertSame(mockScannerFactory, contentQueryLogic.scannerFactory);
+    }
+
+    @Test
+    public void rejectsMalformedIdWhenQueryIsWithinLimit() {
+        contentQueryLogic.setMaxIds(1);
+        Query settings = new QueryImpl();
+        settings.setQuery("malformed");
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                        () -> contentQueryLogic.initialize(null, settings, Collections.emptySet()));
+
+        assertEquals("Each space-delimited term should be of the form 'DOCUMENT:shardId/datatype/eventUID'.", exception.getMessage());
     }
 
     @Test
