@@ -182,6 +182,9 @@ public class ContentFunctions {
      * @return a collection of fields that satisfy the content function
      */
     public static Collection<String> phrase(TermOffsetMap termOffsetMap, String... terms) {
+        if (termOffsetMap != null && terms != null && !termOffsetMap.hasTermFrequencies()) {
+            return Collections.emptySet();
+        }
         return new ContentOrderedEvaluator(Collections.emptySet(), 1, Float.NEGATIVE_INFINITY, termOffsetMap, terms).evaluate();
     }
 

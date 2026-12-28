@@ -63,6 +63,15 @@ public class TermOffsetMap {
     }
 
     /**
+     * Return whether this map contains any term-frequency lists.
+     *
+     * @return true if the map contains at least one list
+     */
+    public boolean hasTermFrequencies() {
+        return !termFrequencies.isEmpty();
+    }
+
+    /**
      * Return whether phrases indexes should be recorded and the given field is am excerpt field.
      *
      * @param field
