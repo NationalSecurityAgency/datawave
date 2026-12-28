@@ -51,7 +51,6 @@ import org.apache.accumulo.core.data.PartialKey;
 import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.IteratorEnvironment;
-import org.apache.accumulo.core.util.ConfigurationImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -63,6 +62,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
 
+import datawave.accumulo.core.util.AccumuloConfigurationWrapper;
 import datawave.data.type.LcNoDiacriticsType;
 import datawave.data.type.Type;
 import datawave.ingest.protobuf.TermWeight;
@@ -178,7 +178,7 @@ public class QueryIteratorIT {
         pluginEnv = mock(PluginEnvironment.class);
         lenient().doReturn(DefaultConfiguration.getInstance()).when(iterEnv).getConfig();
         lenient().doReturn(pluginEnv).when(iterEnv).getPluginEnv();
-        lenient().doReturn(new ConfigurationImpl(DefaultConfiguration.getInstance())).when(pluginEnv).getConfiguration();
+        lenient().doReturn(new AccumuloConfigurationWrapper(DefaultConfiguration.getInstance())).when(pluginEnv).getConfiguration();
         filter = mock(EventDataQueryFilter.class);
     }
 
