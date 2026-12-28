@@ -69,9 +69,15 @@ Users must possess the **AnnotationWriter** role to access the `POST` and `PUT` 
 
 ### Successful response rewriting
 
-API and combined deployments must provide one Spring bean qualified as `annotationResponseRewriter` with the JDK type
+API and combined deployments require one Spring bean qualified as `annotationResponseRewriter` with the JDK type
 `UnaryOperator<ResponseEntity<?>>`. It receives the complete controller response and returns the response to send.
 No request context or custom `ResponseRewriter` interface is required.
+
+Set `annotation.enable-noop-response-rewriter=true` to have `AnnotationServiceConfig` supply a stateless, thread-safe no-op
+rewriter that returns the complete response unchanged. The property defaults to `false`.
+`docker/config/application-compose.yml` enables it for the `compose` profile, which both `docker/docker-compose.yml` and
+`docker/docker-compose-annotation-split.yml` activate. The bean is registered only for API and combined roles; the split
+writer role does not register it.
 
 Register a lambda or method reference in the consuming project's Spring configuration:
 
@@ -101,8 +107,8 @@ authorization, routing, and other framework-generated responses do not pass thro
 only in `api` and `combined` roles; `writer`-only deployments are unaffected.
 
 The controller's `@PostConstruct` validation fails startup if no rewriter is configured. Ambiguous rewriter beans also
-prevent startup. Deployments that intentionally return unchanged responses must explicitly register a no-op rewriter
-instead of the encryption adapter:
+prevent startup. When the no-op property is disabled or omitted, deployments must supply their own rewriter. They can also
+register a no-op rewriter explicitly instead of the encryption adapter:
 
 ```java
 @Bean("annotationResponseRewriter")
@@ -112,7 +118,7 @@ UnaryOperator<ResponseEntity<?>> annotationResponseRewriter() {
 ```
 
 A rewriter exception or a null result produces a generic `500` response without the original body. The service requires
-an explicit rewriter but does not verify that it performs encryption; deployments that require encryption must configure
+a configured rewriter but does not verify that it performs encryption; deployments that require encryption must configure
 and verify the appropriate implementation.
 For encrypted bodies, serialize using the application's configured `ObjectMapper`, including
 `AnnotationJsonConfiguration`, return the transformed bytes with an appropriate content type, and remove or recalculate
