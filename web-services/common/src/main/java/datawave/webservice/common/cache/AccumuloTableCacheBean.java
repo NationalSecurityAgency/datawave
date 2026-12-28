@@ -85,6 +85,9 @@ public class AccumuloTableCacheBean implements AccumuloTableCache {
     @ConfigProperty(name = "dw.cache.reloadInterval", defaultValue = "86400000")
     private long reloadInterval;
     @Inject
+    @ConfigProperty(name = "dw.cache.maxLoadTime", defaultValue = "3600000")
+    private long maxLoadTime;
+    @Inject
     @ConfigProperty(name = "dw.cacheCoordinator.evictionReaperIntervalSeconds", defaultValue = "30")
     private int evictionReaperIntervalInSeconds;
     @Inject
@@ -102,7 +105,7 @@ public class AccumuloTableCacheBean implements AccumuloTableCache {
     private void setup() {
         AccumuloTableCacheProperties config = new AccumuloTableCacheProperties().withTableNames(tableNames).withPoolName(poolName).withNumLocks(numLocks)
                         .withZookeepers(zookeepers).withMaxRetries(maxRetries).withReloadInterval(reloadInterval)
-                        .withEvictionReaperIntervalInSeconds(evictionReaperIntervalInSeconds);
+                        .withEvictionReaperIntervalInSeconds(evictionReaperIntervalInSeconds).withTableCacheMaxLoadTime(maxLoadTime);
 
         log.debug("Called AccumuloTableCacheBean and accumuloTableCacheConfiguration = " + config);
 
