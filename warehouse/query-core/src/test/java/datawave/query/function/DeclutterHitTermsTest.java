@@ -31,10 +31,12 @@ public class DeclutterHitTermsTest {
     private final Content dog = new Content("dog", KEY, true);
 
     private Attributes hitTerms;
+    private Set<String> explicitTerms;
 
     @BeforeEach
     public void beforeEach() {
         hitTerms = new Attributes(true);
+        explicitTerms = Set.of();
     }
 
     @Test
@@ -76,6 +78,47 @@ public class DeclutterHitTermsTest {
         addPhrase("TOK", "big red", big, red);
 
         assertHitTerms("TOK:big red", "FOO:big");
+    }
+
+    @Test
+    public void testExplicitWordKept() {
+        explicitTerms = Set.of("TOK:big");
+        addWord("TOK", big);
+        addWord("TOK", red);
+        addPhrase("TOK.123", "big red", big, red);
+
+        assertHitTerms("TOK.123:big red", "TOK:big");
+    }
+
+    @Test
+    public void testExplicitUnfieldedWordKept() {
+        explicitTerms = Set.of("_ANYFIELD_:big");
+        addWord("TOK", big);
+        addWord("TOK", red);
+        addPhrase("TOK", "big red", big, red);
+
+        assertHitTerms("TOK:big red", "TOK:big");
+    }
+
+    @Test
+    public void testExplicitWordComparedByNormalizedValue() {
+        Content original = new Content("BIG", KEY, true);
+        explicitTerms = Set.of("TOK:big");
+        addWord("TOK", original);
+        addWord("TOK", red);
+        addPhrase("TOK", "big red", original, red);
+
+        assertHitTerms("TOK:big red", "TOK:BIG");
+    }
+
+    @Test
+    public void testExplicitWordInOtherField() {
+        explicitTerms = Set.of("FOO:big");
+        addWord("TOK", big);
+        addWord("TOK", red);
+        addPhrase("TOK", "big red", big, red);
+
+        assertHitTerms("TOK:big red");
     }
 
     @Test
@@ -127,13 +170,13 @@ public class DeclutterHitTermsTest {
     public void testMissingHitTerm() {
         Document document = new Document();
         document.put("TOK", big);
-        new DeclutterHitTerms().apply(Maps.immutableEntry(KEY, document));
+        new DeclutterHitTerms(explicitTerms).apply(Maps.immutableEntry(KEY, document));
         assertFalse(document.containsKey(HIT_TERM_FIELD));
     }
 
     @Test
     public void testNullEntry() {
-        assertNull(new DeclutterHitTerms().apply(null));
+        assertNull(new DeclutterHitTerms(explicitTerms).apply(null));
     }
 
     private void addWord(String field, Content source) {
@@ -154,7 +197,7 @@ public class DeclutterHitTermsTest {
         Document document = new Document();
         document.put(HIT_TERM_FIELD, hitTerm);
         Map.Entry<Key,Document> entry = Maps.immutableEntry(KEY, document);
-        return new DeclutterHitTerms().apply(entry).getValue();
+        return new DeclutterHitTerms(explicitTerms).apply(entry).getValue();
     }
 
     private void assertHitTerms(String... expected) {

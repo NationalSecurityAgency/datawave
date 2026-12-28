@@ -27,6 +27,8 @@ import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.data.type.LcType;
 import datawave.query.attributes.Attribute;
 import datawave.query.attributes.Attributes;
+import datawave.query.planner.DatePartitionedQueryPlanner;
+import datawave.query.planner.QueryPlanner;
 import datawave.query.tables.ShardQueryLogic;
 import datawave.query.util.AbstractIngest;
 import datawave.query.util.AbstractQueryTest;
@@ -197,16 +199,67 @@ public class TermFrequencyContextIT extends AbstractQueryTest {
     }
 
     /**
-     * A word that is searched for explicitly is not reported separately when a phrase covers it.
+     * A word that is searched for explicitly is reported in addition to the phrase that contains it.
      */
     @Test
     public void testPhraseAndExplicitWordHitTerm() throws Exception {
         givenDate(ingest.getDate());
         givenQuery("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'park'");
+        // The explicit word cannot be told apart from the expanded words in the plan. Explicit terms are tracked separately and provided to the query iterator.
+        expectPlan("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'to' && TF == 'the' && TF == 'park'");
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("TF.123:to the park", "TF:park");
+        planAndExecuteQuery();
+    }
+
+    @Test
+    public void testPhraseAndExplicitWordHitTermWithLucene() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("TF:\"to the park\" AND TF:PARK");
+        givenParameter(QueryParameters.QUERY_SYNTAX, "LUCENE");
         disableQueryPlanAssertion();
         expectResultCount(1);
-        expectHitTermsRequiredAllOf("TF.123:to the park");
+        expectHitTermsRequiredAllOf("TF.123:to the park", "TF:park");
         planAndExecuteQuery();
+    }
+
+    @Test
+    public void testPhraseOrExplicitWordHitTerm() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("ID == '3' && (content:phrase(TF, termOffsetMap, 'to', 'the', 'park') || TF == 'park')");
+        disableQueryPlanAssertion();
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("ID:3", "TF.123:to the park", "TF:park");
+        planAndExecuteQuery();
+    }
+
+    @Test
+    public void testPhraseAndExplicitUnfieldedWordHitTerm() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && _ANYFIELD_ == 'park'");
+        disableQueryPlanAssertion();
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("TF.123:to the park", "TF:park");
+        planAndExecuteQuery();
+    }
+
+    /**
+     * The partitioned planner plans a query in two passes. The second pass starts from an expanded phrase, and must use the explicit terms from the first.
+     */
+    @Test
+    public void testPhraseAndExplicitWordHitTermWithPartitionedPlanner() throws Exception {
+        QueryPlanner original = logic.getQueryPlanner();
+        try {
+            logic.setQueryPlanner(new DatePartitionedQueryPlanner());
+            givenDate(ingest.getDate());
+            givenQuery("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'park'");
+            disableQueryPlanAssertion();
+            expectResultCount(1);
+            expectHitTermsRequiredAllOf("TF.123:to the park", "TF:park");
+            planAndExecuteQuery();
+        } finally {
+            logic.setQueryPlanner(original);
+        }
     }
 
     /**

@@ -3,6 +3,7 @@ package datawave.query.iterator;
 import static datawave.query.iterator.QueryOptions.DOC_AGGREGATION_THRESHOLD_MS;
 import static datawave.query.iterator.QueryOptions.EVENT_FIELD_SEEK;
 import static datawave.query.iterator.QueryOptions.EVENT_NEXT_SEEK;
+import static datawave.query.iterator.QueryOptions.EXPLICIT_TERMS;
 import static datawave.query.iterator.QueryOptions.FI_FIELD_SEEK;
 import static datawave.query.iterator.QueryOptions.FI_NEXT_SEEK;
 import static datawave.query.iterator.QueryOptions.QUERY;
@@ -45,6 +46,23 @@ public class QueryOptionsTest {
     @BeforeAll
     public static void setupClass() {
         Logger.getLogger(QueryOptions.class).setLevel(Level.TRACE);
+    }
+
+    @Test
+    public void testExplicitTerms() {
+        Set<String> terms = Set.of("FIELD:a", "FIELD:b", "_ANYFIELD_:c:d");
+        Map<String,String> optionsMap = new HashMap<>();
+        optionsMap.put(QUERY, "FIELD == 'a'");
+        optionsMap.put(QueryOptions.INDEX_ONLY_FIELDS, "");
+        optionsMap.put(QueryOptions.INDEXED_FIELDS, "FIELD");
+        optionsMap.put(QueryOptions.START_TIME, "0");
+        optionsMap.put(QueryOptions.END_TIME, "1");
+        optionsMap.put(EXPLICIT_TERMS, QueryOptions.buildFieldStringFromSet(terms));
+
+        QueryOptions options = new QueryOptions();
+        assertTrue(options.getExplicitTerms().isEmpty());
+        assertTrue(options.validateOptions(optionsMap));
+        assertEquals(terms, options.getExplicitTerms());
     }
 
     @Test

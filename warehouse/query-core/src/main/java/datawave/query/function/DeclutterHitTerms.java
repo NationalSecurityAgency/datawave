@@ -2,7 +2,9 @@ package datawave.query.function;
 
 import static datawave.query.function.JexlEvaluation.HIT_TERM_FIELD;
 
+import java.util.Collections;
 import java.util.Map.Entry;
+import java.util.Set;
 
 import org.apache.accumulo.core.data.Key;
 
@@ -10,10 +12,12 @@ import com.google.common.base.Function;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.SetMultimap;
 
+import datawave.query.Constants;
 import datawave.query.attributes.Attribute;
 import datawave.query.attributes.Attributes;
 import datawave.query.attributes.Content;
 import datawave.query.attributes.Document;
+import datawave.query.attributes.ValueTuple;
 import datawave.query.jexl.JexlASTHelper;
 
 /**
@@ -22,11 +26,22 @@ import datawave.query.jexl.JexlASTHelper;
  * A phrase {@code FIELD:"a b"} is planned as {@code content:phrase(FIELD, termOffsetMap, 'a', 'b') && FIELD == 'a' && FIELD == 'b'}, which generates the hit
  * terms {@code FIELD:a b}, {@code FIELD:a} and {@code FIELD:b}. Only {@code FIELD:a b} is retained by this function.
  * <p>
- * A word that is also searched for explicitly, e.g. {@code FIELD:"a b" AND FIELD:b} cannot be told apart from an expanded one, and will be removed as well.
+ * A word that is also searched for explicitly, e.g. {@code FIELD:"a b" AND FIELD:b}, is retained. It cannot be told apart from an expanded one in the planned
+ * query, so the explicit terms must be provided by the planner.
  * <p>
  * This must run after excerpts are generated and fields are limited because both need the individual words.
  */
 public class DeclutterHitTerms implements Function<Entry<Key,Document>,Entry<Key,Document>> {
+
+    private final Set<String> explicitTerms;
+
+    /**
+     * @param explicitTerms
+     *            the terms the user searched for explicitly, in the form {@code FIELD:normalizedValue}
+     */
+    public DeclutterHitTerms(Set<String> explicitTerms) {
+        this.explicitTerms = explicitTerms;
+    }
 
     @Override
     public Entry<Key,Document> apply(Entry<Key,Document> entry) {
@@ -48,7 +63,7 @@ public class DeclutterHitTerms implements Function<Entry<Key,Document>,Entry<Key
 
         Attributes retained = new Attributes(hitTerms.isToKeep());
         for (Attribute<? extends Comparable<?>> hitTerm : hitTerms.getAttributes()) {
-            if (!isPhraseWord(hitTerm, phraseWords)) {
+            if (!isPhraseWord(hitTerm, phraseWords) || isExplicitTerm(hitTerm)) {
                 retained.add(hitTerm);
             }
         }
@@ -75,6 +90,24 @@ public class DeclutterHitTerms implements Function<Entry<Key,Document>,Entry<Key
     private boolean isPhraseWord(Attribute<?> hitTerm, SetMultimap<String,Attribute<?>> phraseWords) {
         Attribute<?> source = getSource(hitTerm);
         return source != null && phraseWords.containsEntry(getField(hitTerm), source);
+    }
+
+    /**
+     * Determine if the user searched for this term, either in this field or unfielded. The hit term may contain the original value, so compare the normalized
+     * values of its source.
+     */
+    private boolean isExplicitTerm(Attribute<?> hitTerm) {
+        if (explicitTerms.isEmpty()) {
+            return false;
+        }
+        String field = getField(hitTerm);
+        for (ValueTuple tuple : getSource(hitTerm).visit(Collections.singleton(field), null)) {
+            String value = ValueTuple.getNormalizedStringValue(tuple);
+            if (explicitTerms.contains(field + ':' + value) || explicitTerms.contains(Constants.ANY_FIELD + ':' + value)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Attribute<?> getSource(Attribute<?> hitTerm) {

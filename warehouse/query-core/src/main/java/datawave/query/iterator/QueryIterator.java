@@ -938,9 +938,9 @@ public class QueryIterator extends QueryOptions implements YieldingKeyValueItera
         if (this.arithmetic instanceof HitListArithmetic) {
             if (gatherTimingDetails()) {
                 documents = Iterators.transform(documents,
-                                new EvaluationTrackingFunction<>(QuerySpan.Stage.DeclutterHitTerms, trackingSpan, new DeclutterHitTerms()));
+                                new EvaluationTrackingFunction<>(QuerySpan.Stage.DeclutterHitTerms, trackingSpan, new DeclutterHitTerms(getExplicitTerms())));
             } else {
-                documents = Iterators.transform(documents, new DeclutterHitTerms());
+                documents = Iterators.transform(documents, new DeclutterHitTerms(getExplicitTerms()));
             }
         }
 

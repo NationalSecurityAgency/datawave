@@ -328,6 +328,8 @@ public class ShardQueryConfigurationTest {
         updatedValues.put("limitFieldsPreQueryEvaluation", true);
         defaultValues.put("limitFieldsField", null);
         updatedValues.put("limitFieldsField", "LIMITED");
+        defaultValues.put("explicitTerms", Sets.newHashSet());
+        updatedValues.put("explicitTerms", Sets.newHashSet("FIELD_A:a"));
         defaultValues.put("hitList", false);
         updatedValues.put("hitList", true);
         defaultValues.put("stripHitTermGroupingContext", false);

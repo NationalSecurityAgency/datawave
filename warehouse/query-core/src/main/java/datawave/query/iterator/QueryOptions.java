@@ -157,6 +157,7 @@ public class QueryOptions implements OptionDescriber {
 
     public static final String HITS_ONLY = "hits.only";
     public static final String HIT_LIST = "hit.list";
+    public static final String EXPLICIT_TERMS = "explicit.terms";
     public static final String START_TIME = "start.time";
     public static final String END_TIME = "end.time";
     public static final String YIELD_THRESHOLD_MS = "yield.threshold.ms";
@@ -325,6 +326,10 @@ public class QueryOptions implements OptionDescriber {
     protected Set<Set<String>> matchingFieldSets = new HashSet<>();
     protected boolean limitFieldsPreQueryEvaluation = false;
     protected String limitFieldsField = null;
+
+    // The terms the user searched for explicitly, only populated when the query contains a phrase. This allows us to filter out terms included due to being
+    // part of a phrase, while retaining the phrase itself, and explicitly searched terms.
+    protected Set<String> explicitTerms = Collections.emptySet();
 
     protected GroupFields groupFields = new GroupFields();
     protected int groupFieldsBatchSize = Integer.MAX_VALUE;
@@ -560,6 +565,7 @@ public class QueryOptions implements OptionDescriber {
         this.matchingFieldSets = other.matchingFieldSets;
         this.limitFieldsPreQueryEvaluation = other.limitFieldsPreQueryEvaluation;
         this.limitFieldsField = other.limitFieldsField;
+        this.explicitTerms = other.explicitTerms;
         this.groupFields = other.groupFields;
         this.groupFieldsBatchSize = other.groupFieldsBatchSize;
         this.hitsOnlySet = other.hitsOnlySet;
@@ -1215,6 +1221,14 @@ public class QueryOptions implements OptionDescriber {
         this.limitFieldsPreQueryEvaluation = limitFieldsPreQueryEvaluation;
     }
 
+    public Set<String> getExplicitTerms() {
+        return explicitTerms;
+    }
+
+    public void setExplicitTerms(Set<String> explicitTerms) {
+        this.explicitTerms = explicitTerms;
+    }
+
     public String getLimitFieldsField() {
         return limitFieldsField;
     }
@@ -1380,6 +1394,7 @@ public class QueryOptions implements OptionDescriber {
         options.put(GROUP_FIELDS_BATCH_SIZE, "group fields.batch.size");
         options.put(UNIQUE_FIELDS, "unique fields");
         options.put(HIT_LIST, "hit list");
+        options.put(EXPLICIT_TERMS, "comma-delimited list of the FIELD:value terms that were searched for explicitly in a query that contains a phrase");
         options.put(NON_INDEXED_DATATYPES, "Normalizers to apply only at aggregation time");
         options.put(CONTAINS_INDEX_ONLY_TERMS, "Does the query being evaluated contain any terms which are index-only");
         options.put(ALLOW_FIELD_INDEX_EVALUATION,
@@ -1783,6 +1798,10 @@ public class QueryOptions implements OptionDescriber {
             }
         } else {
             log.debug("options does not include key 'hit.list'");
+        }
+
+        if (options.containsKey(EXPLICIT_TERMS)) {
+            this.setExplicitTerms(buildFieldSetFromString(options.get(EXPLICIT_TERMS)));
         }
 
         if (options.containsKey(DATE_INDEX_TIME_TRAVEL)) {
