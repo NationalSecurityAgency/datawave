@@ -154,7 +154,7 @@ public class RunningQueryTest {
         when(timing.getMaxLongRunningTimeoutRetries()).thenReturn(2);
         AccumuloConnectionFactory connectionFactory = mock(AccumuloConnectionFactory.class);
         ExecutorService executor = Executors.newSingleThreadExecutor();
-        try (AccumuloClient client = new InMemoryAccumuloClient("root", new InMemoryInstance("terminal page timeout"))) {
+        try (AccumuloClient client = new InMemoryAccumuloClient("root", new InMemoryAccumulo("terminal page timeout"))) {
             RunningQuery query = createAsyncQuery(client, executor, iterator, timing, allowIntermediateEmptyPages);
             try {
                 if (allowIntermediateEmptyPages) {
