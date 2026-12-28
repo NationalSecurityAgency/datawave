@@ -17,6 +17,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -120,6 +121,7 @@ import datawave.webservice.query.cache.QueryTraceCache;
 import datawave.webservice.query.configuration.LookupUUIDConfiguration;
 import datawave.webservice.query.exception.DatawaveErrorCode;
 import datawave.webservice.query.exception.QueryException;
+import datawave.webservice.query.exception.QueryExceptionType;
 import datawave.webservice.query.factory.Persister;
 import datawave.webservice.query.limit.QueryHeartbeat;
 import datawave.webservice.query.limit.QueryHeartbeatCache;
@@ -446,6 +448,28 @@ public class QueryExecutorBeanTest {
         RunningQuery rq2 = (RunningQuery) cachedRunningQuery;
         assertEquals(q, rq2.getSettings());
 
+    }
+
+    @Test
+    public void testCreateRejectsInvalidLogicParametersBeforeAcquiringConnection() throws Exception {
+        MultivaluedMap<String,String> parameters = createNewQueryParameterMap();
+        DatawavePrincipal principal = mock(DatawavePrincipal.class);
+        QueryLogic<?> logic = mock(QueryLogic.class);
+        String message = "Query has requested greater than content.query.max.ids of 1 record IDs";
+
+        when(ctx.getCallerPrincipal()).thenReturn(principal);
+        doReturn(logic).when(queryLogicFactory).getQueryLogic(queryLogicName, principal);
+        doThrow(new IllegalArgumentException(message)).when(logic).validate(parameters);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> bean.createQuery(queryLogicName, parameters));
+
+        assertEquals(HttpServletResponse.SC_BAD_REQUEST, exception.getResponse().getStatus());
+        GenericResponse<?> errorResponse = (GenericResponse<?>) exception.getResponse().getEntity();
+        List<QueryExceptionType> errors = errorResponse.getExceptions();
+        assertEquals(1, errors.size());
+        assertEquals(message, errors.get(0).getMessage());
+        assertEquals(DatawaveErrorCode.INVALID_PARAMETER_FORMAT.getErrorCode(), errors.get(0).getCode());
+        verifyNoInteractions(persister, connectionFactory);
     }
 
     @SuppressWarnings("unchecked")
