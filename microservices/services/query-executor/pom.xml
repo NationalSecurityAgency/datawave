@@ -4,11 +4,11 @@
     <parent>
         <groupId>gov.nsa.datawave.microservice</groupId>
         <artifactId>datawave-microservice-parent</artifactId>
-        <version>4.0.14</version>
+        <version>4.0.14-java17</version>
         <relativePath>../../microservice-parent/pom.xml</relativePath>
     </parent>
     <artifactId>query-executor-service-parent</artifactId>
-    <version>1.0.2-SNAPSHOT</version>
+    <version>1.0.2-java17</version>
     <packaging>pom</packaging>
     <url>https://github.com/NationalSecurityAgency/datawave-query-executor-service</url>
     <modules>
