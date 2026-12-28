@@ -177,7 +177,7 @@ public class ShardReindexJobTest {
         RFileUtil rFileUtil = mock(RFileUtil.class);
 
         doThrow(new RuntimeException("some error", new AccumuloException("table not found"))).when(accumuloUtil).getFilesFromMetadataBySplit("myShardTable",
-                        "20241121", "20241122");
+                        "20241121", "20241122", true);
 
         assertThrows(AccumuloException.class, () -> {
             try {
@@ -188,7 +188,7 @@ public class ShardReindexJobTest {
             }
         });
 
-        verify(accumuloUtil, times(1)).getFilesFromMetadataBySplit("myShardTable", "20241121", "20241122");
+        verify(accumuloUtil, times(1)).getFilesFromMetadataBySplit("myShardTable", "20241121", "20241122", true);
 
         if (accumuloUtil != null && mockingDetails(accumuloUtil).isMock()) {
             verifyNoMoreInteractions(ignoreStubs(accumuloUtil));
@@ -203,12 +203,12 @@ public class ShardReindexJobTest {
         AccumuloUtil accumuloUtil = mock(AccumuloUtil.class);
         RFileUtil rFileUtil = mock(RFileUtil.class);
 
-        doReturn(Collections.emptyList()).when(accumuloUtil).getFilesFromMetadataBySplit("myShardTable", "20241121", "20241122");
+        doReturn(Collections.emptyList()).when(accumuloUtil).getFilesFromMetadataBySplit("myShardTable", "20241121", "20241122", true);
 
         Collection<Range> ranges = ShardReindexJob.buildSplittableRanges(accumuloUtil, rFileUtil, 1, -1, ShardReindexMapper.BatchMode.NONE, "myShardTable",
                         "20241121", "20241122");
 
-        verify(accumuloUtil, times(1)).getFilesFromMetadataBySplit("myShardTable", "20241121", "20241122");
+        verify(accumuloUtil, times(1)).getFilesFromMetadataBySplit("myShardTable", "20241121", "20241122", true);
 
         assertTrue(ranges.size() == 0);
 
@@ -224,7 +224,7 @@ public class ShardReindexJobTest {
         List<Map.Entry<String,List<String>>> results = new ArrayList<>();
         results.add(new AbstractMap.SimpleImmutableEntry<>("20241121", Collections.singletonList("/some/path/to/an/rfile")));
 
-        doReturn(results).when(accumuloUtil).getFilesFromMetadataBySplit("myShardTable", "20241121", "20241122");
+        doReturn(results).when(accumuloUtil).getFilesFromMetadataBySplit("myShardTable", "20241121", "20241122", true);
         doReturn(Collections.singletonList(result)).when(rFileUtil).getRangeSplits(Collections.singletonList("/some/path/to/an/rfile"), new Key("20241121"),
                         new Key("20241121", "" + '\uFFFF', "" + '\uFFFF'), -1, Function.identity());
     }
