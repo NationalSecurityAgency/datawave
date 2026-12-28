@@ -45,14 +45,12 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import org.apache.accumulo.core.client.PluginEnvironment;
-import org.apache.accumulo.core.conf.DefaultConfiguration;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.PartialKey;
 import org.apache.accumulo.core.data.Range;
 import org.apache.accumulo.core.data.TableId;
 import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.iterators.IteratorEnvironment;
-import org.apache.accumulo.core.util.ConfigurationImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -179,8 +177,8 @@ public class QueryIteratorIT {
         pluginEnv = mock(PluginEnvironment.class);
         lenient().doReturn(TableId.of("test")).when(iterEnv).getTableId();
         lenient().doReturn(pluginEnv).when(iterEnv).getPluginEnv();
-        lenient().doReturn(new ConfigurationImpl(DefaultConfiguration.getInstance())).when(pluginEnv).getConfiguration(TableId.of("test"));
-        lenient().doReturn(new ConfigurationImpl(DefaultConfiguration.getInstance())).when(pluginEnv).getConfiguration();
+        lenient().doReturn(PluginEnvironment.Configuration.from(Map.of(), true)).when(pluginEnv).getConfiguration(TableId.of("test"));
+        lenient().doReturn(PluginEnvironment.Configuration.from(Map.of(), true)).when(pluginEnv).getConfiguration();
         filter = mock(EventDataQueryFilter.class);
     }
 
