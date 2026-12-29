@@ -59,9 +59,14 @@ public class AnnotationHelper {
 
     public static final String TRUTHMARK_TNAME = "truthmark.table.name";
     private final String truthmarkTableName;
+    private final Text truthmarkTableNameText;
 
     public static final String TRUTHMARK_SOURCE_TNAME = "truthmark.source.table.name";
     private final String truthmarkSourceTableName;
+    private final Text truthmarkSourceTableNameText;
+
+    public static final String TRUTHMARK_ENGINE = "annotation.truthmark.engine";
+    private final String truthmarkEngine;
 
     public static final String ANNOTATION_TABLE_LOAD_PRIORITY = "annotation.table.loader.priority";
     private final int annotationTableLoaderPriority;
@@ -98,8 +103,12 @@ public class AnnotationHelper {
         this.annotationSourceTableNameText = new Text(annotationSourceTableName);
 
         this.truthmarkTableName = conf.get(TRUTHMARK_TNAME, "datawave.truthmark");
+        this.truthmarkTableNameText = new Text(truthmarkTableName);
 
         this.truthmarkSourceTableName = conf.get(TRUTHMARK_SOURCE_TNAME, "datawave.truthmarkSource");
+        this.truthmarkSourceTableNameText = new Text(truthmarkSourceTableName);
+
+        this.truthmarkEngine = conf.get(TRUTHMARK_ENGINE, "");
 
         this.annotationTableLoaderPriority = conf.getInt(ANNOTATION_TABLE_LOAD_PRIORITY, 50);
         this.annotationSourceTableLoaderPriority = conf.getInt(ANNOTATION_SOURCE_TABLE_LOAD_PRIORITY, 60);
@@ -172,6 +181,10 @@ public class AnnotationHelper {
         }
     }
 
+    private boolean routesToTruthmark(Annotation annotation) {
+        return !truthmarkEngine.isEmpty() && truthmarkEngine.equals(annotation.getSource().getEngine());
+    }
+
     /**
      * to be used in processBulk() as a part of DataTypeHandler
      *
@@ -185,12 +198,16 @@ public class AnnotationHelper {
 
         try {
             Annotation annotation = buildAnnotation(jsonInBytes, event);
+            boolean truthmark = routesToTruthmark(annotation);
+            Text annotationTable = truthmark ? truthmarkTableNameText : annotationTableNameText;
+            Text sourceTable = truthmark ? truthmarkSourceTableNameText : annotationSourceTableNameText;
+
             AnnotationSerializer<Iterator<Map.Entry<Key,Value>>,Annotation> serializer = new AccumuloAnnotationSerializer();
             Iterator<Map.Entry<Key,Value>> annotationKeyIterator = serializer.serialize(annotation);
 
             while (annotationKeyIterator.hasNext()) {
                 Map.Entry<Key,Value> entry = annotationKeyIterator.next();
-                values.put(new BulkIngestKey(annotationTableNameText, entry.getKey()), entry.getValue());
+                values.put(new BulkIngestKey(annotationTable, entry.getKey()), entry.getValue());
             }
 
             AccumuloAnnotationSourceSerializer annotationSourceSerializer = new AccumuloAnnotationSourceSerializer();
@@ -198,7 +215,7 @@ public class AnnotationHelper {
 
             while (annotationSourceKeyIterator.hasNext()) {
                 Map.Entry<Key,Value> entry = annotationSourceKeyIterator.next();
-                values.put(new BulkIngestKey(annotationSourceTableNameText, entry.getKey()), entry.getValue());
+                values.put(new BulkIngestKey(sourceTable, entry.getKey()), entry.getValue());
             }
 
         } catch (InvalidProtocolBufferException | AnnotationSerializationException | SaxonApiException e) {
@@ -232,12 +249,16 @@ public class AnnotationHelper {
                     byte[] shardId, byte[] rawData) throws IOException, InterruptedException {
         try {
             Annotation annotation = buildAnnotation(rawData, shardId, uid, visibility, event);
+            boolean truthmark = routesToTruthmark(annotation);
+            Text annotationTable = truthmark ? truthmarkTableNameText : annotationTableNameText;
+            Text sourceTable = truthmark ? truthmarkSourceTableNameText : annotationSourceTableNameText;
+
             AnnotationSerializer<Iterator<Map.Entry<Key,Value>>,Annotation> annotationSerializer = new AccumuloAnnotationSerializer();
             Iterator<Map.Entry<Key,Value>> annotationKeyIterator = annotationSerializer.serialize(annotation);
 
             while (annotationKeyIterator.hasNext()) {
                 Map.Entry<Key,Value> entry = annotationKeyIterator.next();
-                contextWriter.write(new BulkIngestKey(annotationTableNameText, entry.getKey()), entry.getValue(), context);
+                contextWriter.write(new BulkIngestKey(annotationTable, entry.getKey()), entry.getValue(), context);
             }
 
             AccumuloAnnotationSourceSerializer annotationSourceSerializer = new AccumuloAnnotationSourceSerializer();
@@ -246,7 +267,7 @@ public class AnnotationHelper {
 
             while (annotationSourceKeyIterator.hasNext()) {
                 Map.Entry<Key,Value> entry = annotationSourceKeyIterator.next();
-                contextWriter.write(new BulkIngestKey(annotationSourceTableNameText, entry.getKey()), entry.getValue(), context);
+                contextWriter.write(new BulkIngestKey(sourceTable, entry.getKey()), entry.getValue(), context);
             }
         } catch (InvalidProtocolBufferException | AnnotationSerializationException | SaxonApiException e) {
             log.error(e);

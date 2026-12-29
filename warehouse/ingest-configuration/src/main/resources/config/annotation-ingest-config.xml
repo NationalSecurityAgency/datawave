@@ -66,6 +66,14 @@
     </property>
 
     <property>
+        <name>annotation.truthmark.engine</name>
+        <value></value>
+        <description>Route an annotation and its source to the Truthmark tables when the source engine exactly matches
+            this value (case-sensitive). Leave empty to keep all writes on the default annotation tables.
+        </description>
+    </property>
+
+    <property>
         <name>annotation.source.visibility.inherit.event</name>
         <value>false</value>
         <description>enable setting the visibility for annotation source from event</description>
