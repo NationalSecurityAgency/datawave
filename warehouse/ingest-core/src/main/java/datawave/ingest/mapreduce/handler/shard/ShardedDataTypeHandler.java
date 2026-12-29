@@ -33,6 +33,7 @@ import datawave.ingest.data.config.MaskedFieldHelper;
 import datawave.ingest.data.config.NormalizedContentInterface;
 import datawave.ingest.data.config.ingest.IngestHelperInterface;
 import datawave.ingest.mapreduce.handler.DataTypeHandler;
+import datawave.ingest.mapreduce.handler.IdentityMemo;
 import datawave.ingest.mapreduce.handler.dateindex.DateIndexUtil;
 import datawave.ingest.mapreduce.job.BulkIngestKey;
 import datawave.ingest.mapreduce.job.statsd.StatsDEnabledDataTypeHandler;
@@ -195,6 +196,12 @@ public abstract class ShardedDataTypeHandler<KEYIN> extends StatsDEnabledDataTyp
     private ShardIdFactory shardIdFactory = null;
     private LoadingCache<String,String> dCache = null;
     protected MarkingFunctions<?> markingFunctions;
+
+    // Fields commonly share the event visibility or a markings instance, so avoid re-flattening (or even hashing) the same visibility for every field.
+    // These are separate so that marked and unmarked fields do not evict each other.
+    protected final IdentityMemo<ColumnVisibility,byte[]> eventVisibilities = new IdentityMemo<>(this::flatten);
+    protected final IdentityMemo<Markings<?>,byte[]> fieldVisibilities = new IdentityMemo<>(markings -> flatten(markings.toColumnVisibility()));
+
     protected IngestConfiguration ingestConfig = IngestConfigurationFactory.getIngestConfiguration();
 
     // default setting is a standard index with uid and event keys
@@ -933,7 +940,7 @@ public abstract class ShardedDataTypeHandler<KEYIN> extends StatsDEnabledDataTyp
     }
 
     /**
-     * A helper routine to determine the visibility for a field.
+     * A helper routine to determine the visibility for a field. The returned array may be shared between calls and must not be modified.
      *
      * @param event
      *            the event
@@ -942,12 +949,11 @@ public abstract class ShardedDataTypeHandler<KEYIN> extends StatsDEnabledDataTyp
      * @return the visibility
      */
     public byte[] getVisibility(RawRecordContainer event, NormalizedContentInterface value) {
-        ColumnVisibility visibility = event.getVisibility();
         Markings<?> markings = value.getMarkings();
         if (markings != null && !markings.isEmpty()) {
-            visibility = markings.toColumnVisibility();
+            return fieldVisibilities.get(markings);
         }
-        return flatten(visibility);
+        return eventVisibilities.get(event.getVisibility());
     }
 
     /**

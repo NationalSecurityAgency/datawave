@@ -34,6 +34,7 @@ import datawave.ingest.data.config.MarkingsHelper;
 import datawave.ingest.data.config.NormalizedContentInterface;
 import datawave.ingest.data.config.ingest.IngestHelperInterface;
 import datawave.ingest.mapreduce.handler.ExtendedDataTypeHandler;
+import datawave.ingest.mapreduce.handler.IdentityMemo;
 import datawave.ingest.mapreduce.job.BulkIngestKey;
 import datawave.ingest.mapreduce.job.writer.ContextWriter;
 import datawave.ingest.metadata.RawRecordMetadata;
@@ -112,6 +113,9 @@ public class ErrorDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> implements ExtendedData
     private byte[] defaultVisibility = null;
     protected MarkingsHelper markingsHelper;
     protected MarkingFunctions<?> markingFunctions;
+
+    // Fields commonly share the event visibility, so avoid re-flattening (or even hashing) it for every field.
+    protected final IdentityMemo<ColumnVisibility,byte[]> eventVisibilities = new IdentityMemo<>(this::flatten);
 
     private String tableName = null;
 
@@ -311,10 +315,10 @@ public class ErrorDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> implements ExtendedData
     }
 
     /**
-     * A helper routine to determine the visibility for a field.
+     * A helper routine to determine the visibility for a field. The returned array may be shared between calls and must not be modified.
      *
      * @param event
-     *            the evenht container
+     *            the event container
      * @param value
      *            the value holding the markings
      * @return the visibility
@@ -324,7 +328,7 @@ public class ErrorDataTypeHandler<KEYIN,KEYOUT,VALUEOUT> implements ExtendedData
         if (value != null && value.getMarkings() != null && !value.getMarkings().isEmpty()) {
             visibility = flatten(value.getMarkings().toColumnVisibility());
         } else if (event.getVisibility() != null) {
-            visibility = flatten(event.getVisibility());
+            visibility = eventVisibilities.get(event.getVisibility());
         } else {
             visibility = defaultVisibility;
         }
