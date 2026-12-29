@@ -105,6 +105,39 @@ class TimeFunctionRuleTest extends ShardQueryRuleTest {
         assertResult();
     }
 
+    /**
+     * Test a query with a time function that references a date type field and an inline time function.
+     */
+    @Test
+    void testTimeFunctionWithDateTypeFieldAndInlineTimeFunction() throws Exception {
+        givenQuery("filter:timeFunction(DATE1,arg:today(),'-','>',2522880000000L) && filter:timeFunction(arg:now(),DATE1,'-','>',2522880000000L)");
+        givenMetadataHelper(new MockMetadataHelper());
+
+        TypeMetadata typeMetadata = new TypeMetadata();
+        typeMetadata.put("DATE1", "test", DateType.class.getName());
+        givenTypeMetadata(typeMetadata);
+
+        // Do not expect any messages.
+        assertResult();
+    }
+
+    /**
+     * Test a query with a time function that references a non-date type field and an inline time function.
+     */
+    @Test
+    void testTimeFunctionWithNonDateTypeFieldAndInlineTimeFunction() throws Exception {
+        givenQuery("filter:timeFunction(NON_DATE1,arg:now(),'-','>',2522880000000L)");
+        givenMetadataHelper(new MockMetadataHelper());
+
+        TypeMetadata typeMetadata = new TypeMetadata();
+        typeMetadata.put("NON_DATE1", "test", LcNoDiacriticsType.class.getName());
+        givenTypeMetadata(typeMetadata);
+
+        expectMessage("Function #TIME_FUNCTION (filter:timeFunction) found with fields that are not date types: NON_DATE1");
+
+        assertResult();
+    }
+
     @Override
     protected Object parseQuery() throws Exception {
         return parseQueryToJexl();

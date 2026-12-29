@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.Date;
@@ -108,6 +109,18 @@ public class DateHelperTest {
     public void testFailsIfMissingDigits() {
         String dateStrMissingADayDigit = "2013020_1";
         assertThrows(DateTimeParseException.class, () -> DateHelper.parse(dateStrMissingADayDigit));
+    }
+
+    @Test
+    public void testFormat8601() {
+        Instant instant = Instant.parse("2014-01-07T12:01:01.123Z");
+        assertEquals("2014-01-07T12:01:01.123Z", DateHelper.format8601(instant));
+        assertEquals("2014-01-07T12:01:01.123Z", DateHelper.format8601(Date.from(instant)));
+
+        // zero milliseconds are retained
+        Instant zeroMillis = Instant.parse("2014-01-07T12:01:01Z");
+        assertEquals("2014-01-07T12:01:01.000Z", DateHelper.format8601(zeroMillis));
+        assertEquals("2014-01-07T12:01:01.000Z", DateHelper.format8601(Date.from(zeroMillis)));
     }
 
     @Test

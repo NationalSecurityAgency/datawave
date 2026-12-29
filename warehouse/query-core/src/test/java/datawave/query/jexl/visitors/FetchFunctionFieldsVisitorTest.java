@@ -244,6 +244,20 @@ public class FetchFunctionFieldsVisitorTest {
     }
 
     @Test
+    public void testFilterTimeFunctionWithInlineTimeFunction() throws ParseException {
+        givenQuery("filter:timeFunction(DEATH_DATE,arg:today(),'-','>',2522880000000L)");
+        expect(FetchFunctionFieldsVisitor.FunctionFields.of("filter", "timeFunction", "DEATH_DATE"));
+        assertResults();
+    }
+
+    @Test
+    public void testFilterTimeFunctionWithResolvedInlineTimeFunction() throws ParseException {
+        givenQuery("filter:timeFunction('2026-12-24T23:59:59.999Z',BIRTH_DATE,'-','>',2522880000000L)");
+        expect(FetchFunctionFieldsVisitor.FunctionFields.of("filter", "timeFunction", "BIRTH_DATE"));
+        assertResults();
+    }
+
+    @Test
     public void testFilterIsNullFunction() throws ParseException {
         givenQuery("filter:isNull(FOO)");
         expect(FetchFunctionFieldsVisitor.FunctionFields.of("filter", "isNull", "FOO"));

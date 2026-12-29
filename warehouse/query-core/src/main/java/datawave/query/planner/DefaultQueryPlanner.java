@@ -106,6 +106,7 @@ import datawave.query.iterator.logic.IndexIterator;
 import datawave.query.jexl.JexlASTHelper;
 import datawave.query.jexl.JexlNodeFactory;
 import datawave.query.jexl.NodeTypeCount;
+import datawave.query.jexl.functions.ArgumentFunctions;
 import datawave.query.jexl.functions.EvaluationPhaseFilterFunctions;
 import datawave.query.jexl.functions.QueryFunctions;
 import datawave.query.jexl.lookups.IndexLookup;
@@ -130,6 +131,7 @@ import datawave.query.jexl.visitors.GeoWavePruningVisitor;
 import datawave.query.jexl.visitors.IndexedTermCountingVisitor;
 import datawave.query.jexl.visitors.IngestTypePruningVisitor;
 import datawave.query.jexl.visitors.IngestTypeVisitor;
+import datawave.query.jexl.visitors.InlineTimeFunctionVisitor;
 import datawave.query.jexl.visitors.InvertNodeVisitor;
 import datawave.query.jexl.visitors.IsNotNullIntentVisitor;
 import datawave.query.jexl.visitors.IsNotNullPruningVisitor;
@@ -897,6 +899,16 @@ public class DefaultQueryPlanner extends QueryPlanner implements Cloneable {
         }
 
         stopwatch.stop();
+
+        if (query.contains(ArgumentFunctions.ARG_FUNCTION_NAMESPACE + ':')) {
+            // resolve inline time functions, e.g. arg:today(), once up front so that no other visitor sees them and all tservers use the same value
+            stopwatch = timers.newStartedStopwatch("DefaultQueryPlanner - Replace inline time functions");
+            config.setQueryTree(InlineTimeFunctionVisitor.replace(config.getQueryTree()));
+            if (log.isDebugEnabled()) {
+                logQuery(config.getQueryTree(), "Query after replacing inline time functions:");
+            }
+            stopwatch.stop();
+        }
 
         Map<String,String> optionsMap = new HashMap<>();
         if (query.contains(QueryFunctions.QUERY_FUNCTION_NAMESPACE + ':')) {
