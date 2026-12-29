@@ -14,9 +14,9 @@ import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyDedupeCombiner;
 /**
  * This is a caching context writer that will use the BulkIngestDedupeCombiner to do the actual context writing.
  *
- *
- *
+ * @deprecated Retained as-is for legacy fallback ({@code ingest.context.writer.legacy=true}). Use {@link InlineCombiningContextWriter} instead.
  */
+@Deprecated
 public class DedupeContextWriter<OK,OV> extends AbstractContextWriter<OK,OV> implements ChainedContextWriter<OK,OV> {
 
     public static final String CONTEXT_WRITER_CLASS = BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CLASS;

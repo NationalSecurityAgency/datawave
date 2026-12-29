@@ -17,9 +17,9 @@ import datawave.ingest.mapreduce.job.BulkIngestKey;
 /**
  * A simple context writer that simply passes the key, value as a text, mutation to the context.
  *
- *
- *
+ * @deprecated Retained as-is for legacy fallback ({@code ingest.context.writer.legacy=true}). Use {@link StreamingLiveContextWriter} instead.
  */
+@Deprecated
 public class LiveContextWriter extends AbstractContextWriter<Text,Mutation> {
 
     @Override

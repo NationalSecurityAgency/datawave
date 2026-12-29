@@ -24,6 +24,8 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
     // computed hashcode. we won't write this through the writable interface
     // to avoid increasing the size of our spilled data
     protected int hashCode = 31;
+    private long hashTimestamp = Long.MIN_VALUE;
+    private boolean hashDeleted = false;
 
     public BulkIngestKey() {
         this.tableName = new Text();
@@ -57,6 +59,13 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
         result = prime * result + ((key == null) ? 0 : key.hashCode());
         result = prime * result + ((tableName == null) ? 0 : tableName.hashCode());
         hashCode = result;
+        if (key != null) {
+            hashTimestamp = key.getTimestamp();
+            hashDeleted = key.isDeleted();
+        } else {
+            hashTimestamp = Long.MIN_VALUE;
+            hashDeleted = false;
+        }
     }
 
     @Override
@@ -140,6 +149,9 @@ public class BulkIngestKey implements WritableComparable<BulkIngestKey> {
 
     @Override
     public int hashCode() {
+        if (key != null && (key.getTimestamp() != hashTimestamp || key.isDeleted() != hashDeleted)) {
+            buildHashCode();
+        }
         return hashCode;
     }
 

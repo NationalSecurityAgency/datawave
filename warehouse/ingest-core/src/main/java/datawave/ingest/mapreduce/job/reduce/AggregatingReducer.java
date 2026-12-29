@@ -5,7 +5,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -46,8 +45,12 @@ import datawave.ingest.mapreduce.job.TableConfigurationUtil;
 @SuppressWarnings("deprecation")
 public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,OV> {
 
+    /** @deprecated Timestamp-based deduplication has been removed. */
+    @Deprecated
     public static final String INGEST_VALUE_DEDUP_BY_TIMESTAMP_KEY = "ingest.value.dedup.by.timestamp";
 
+    /** @deprecated Timestamp-based deduplication has been removed. */
+    @Deprecated
     public static final String INGEST_VALUE_DEDUP_AGGREGATION_KEY = "ingest.value.dedup.aggregation";
 
     // this property can turn off the aggregation in the reducer for a specific table
@@ -60,13 +63,13 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
 
     public static Text ALL_COLUMN_FAMILIES = new Text("*");
 
+    /** @deprecated Timestamp-based deduplication has been removed. */
+    @Deprecated
     public static final long MILLISPERDAY = 1000l * 60l * 60l * 24l;
 
     // Map of table names to aggregator map. The embedded map is a map of column families to aggregator instances
     protected Map<Text,SortedSet<CustomColumnToClassMapping>> combiners = new HashMap<>();
     protected Map<Text,Boolean> useAggregators = new HashMap<>();
-    protected HashSet<Text> noTSDedupTables = new HashSet<>();
-    protected HashSet<Text> TSDedupTables = new HashSet<>();
     TableConfigurationUtil tcu;
 
     private static final Logger log = Logger.getLogger(AggregatingReducer.class);
@@ -94,34 +97,14 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
      *             if the thread is interrupted
      */
     public void setup(Configuration conf) throws IOException, InterruptedException {
-
-        /*
-         * Grab the tables that do not require timestamp deduping, but require aggregating
-         */
         tcu = new TableConfigurationUtil(conf);
         tcu.setTableItersPrioritiesAndOpts();
-        String[] tables = conf.getStrings(INGEST_VALUE_DEDUP_AGGREGATION_KEY);
-        if (tables != null) {
-            for (String table : tables) {
-                noTSDedupTables.add(new Text(table));
-            }
-        }
-        /*
-         * Grab tables that will be deduped by timestamp
-         */
-        tables = conf.getStrings(INGEST_VALUE_DEDUP_BY_TIMESTAMP_KEY);
-        if (tables != null) {
-            for (String table : tables) {
-                TSDedupTables.add(new Text(table));
-            }
-        }
         configureReductionInterface(conf);
 
         // turn off aggregation for tables so configured
         for (String table : TableConfigurationUtil.getJobOutputTableNames(conf)) {
             useAggregators.put(new Text(table), conf.getBoolean(table + USE_AGGREGATOR_PROPERTY, true));
         }
-
     }
 
     /**
@@ -199,7 +182,7 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
                     }
 
                 }
-                combiners.put(new Text(table), list);
+                combiners.computeIfAbsent(new Text(table), k -> Sets.newTreeSet()).addAll(list);
             }
         }
 
@@ -224,7 +207,7 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
                     CustomColumnToClassMapping mapping = new CustomColumnToClassMapping(entry.getKey(), options);
                     list.add(mapping);
                 }
-                combiners.put(new Text(table), list);
+                combiners.computeIfAbsent(new Text(table), k -> Sets.newTreeSet()).addAll(list);
             }
         }
 
@@ -341,7 +324,7 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
      *            the table
      * @return true if aggregation should be performed, false otherwise
      */
-    protected boolean useAggregators(Text table) {
+    public boolean useAggregators(Text table) {
         return (useAggregators.get(table) != null ? useAggregators.get(table) : true);
     }
 
@@ -354,7 +337,7 @@ public abstract class AggregatingReducer<IK,IV,OK,OV> extends Reducer<IK,IV,OK,O
      *            the key to use for locating a set of aggregators that apply to the values for key
      * @return a list (either empty or filled, but never null) of aggregators to apply to the values for {@code key}
      */
-    protected List<Combiner> getAggregators(Text table, Key key) {
+    public List<Combiner> getAggregators(Text table, Key key) {
         SortedSet<CustomColumnToClassMapping> mappings = combiners.get(table);
         ArrayList<Combiner> aggList = new ArrayList<>();
         if (mappings != null) {

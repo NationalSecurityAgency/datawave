@@ -30,11 +30,25 @@ import java.util.function.Function;
 import org.apache.accumulo.core.client.AccumuloException;
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Range;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.mapreduce.Job;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import datawave.ingest.mapreduce.EventMapper;
+import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyAggregatingReducer;
+import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyDedupeCombiner;
 import datawave.ingest.mapreduce.job.util.AccumuloUtil;
+import datawave.ingest.mapreduce.job.writer.AbstractCrossEventCombiningContextWriter;
+import datawave.ingest.mapreduce.job.writer.BulkContextWriter;
+import datawave.ingest.mapreduce.job.writer.ContextWriter;
+import datawave.ingest.mapreduce.job.writer.DedupeContextWriter;
+import datawave.ingest.mapreduce.job.writer.InlineCombiningContextWriter;
+import datawave.ingest.mapreduce.job.writer.SpillingSortedContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingBulkContextWriter;
+import datawave.ingest.mapreduce.job.writer.TableCachingContextWriter;
+import datawave.ingest.mapreduce.job.writer.TieredSpillingSortedContextWriter;
 import datawave.util.accumulo.RFileUtil;
 
 public class ShardReindexJobTest {
@@ -621,5 +635,49 @@ public class ShardReindexJobTest {
 
         assertTrue(new2.isStartKeyInclusive());
         assertTrue(new2.getStartKey().equals(exclude.getEndKey()));
+    }
+
+    @Test
+    public void configureContextWriters_tieredModeTests() throws Exception {
+        // reducers > 0 with combiner: no MR combiner property collision
+        Job j1 = Job.getInstance(new Configuration(false));
+        ShardReindexJob.configureContextWriters(j1, true, 4, "/work");
+        Configuration c1 = j1.getConfiguration();
+        assertEquals(InlineCombiningContextWriter.class, c1.getClass(EventMapper.CONTEXT_WRITER_CLASS, null));
+        assertEquals(StreamingBulkContextWriter.class, c1.getClass(InlineCombiningContextWriter.CONTEXT_WRITER_CLASS, null));
+        assertEquals(BulkIngestKeyDedupeCombiner.class, j1.getCombinerClass());
+        assertEquals(StreamingBulkContextWriter.class, c1.getClass(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CLASS, null));
+        assertEquals(StreamingBulkContextWriter.class, c1.getClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, null));
+
+        // reducers == 0 with combiner: uses TieredSpillingSortedContextWriter + fixed cache suffix & table names
+        Job j2 = Job.getInstance(new Configuration(false));
+        ShardReindexJob.configureContextWriters(j2, true, 0, "/work0");
+        Configuration c2 = j2.getConfiguration();
+        assertEquals(InlineCombiningContextWriter.class, c2.getClass(EventMapper.CONTEXT_WRITER_CLASS, null));
+        assertEquals(TieredSpillingSortedContextWriter.class, c2.getClass(InlineCombiningContextWriter.CONTEXT_WRITER_CLASS, null));
+        assertEquals("/work0", c2.get(TieredSpillingSortedContextWriter.WORK_DIR));
+        assertEquals(10000, c2.getInt("shard" + AbstractCrossEventCombiningContextWriter.TABLES_TO_CACHE_SUFFIX, -1));
+        assertEquals(10000, c2.getInt("shardIndex" + AbstractCrossEventCombiningContextWriter.TABLES_TO_CACHE_SUFFIX, -1));
+        assertEquals(10000, c2.getInt("shardReverseIndex" + AbstractCrossEventCombiningContextWriter.TABLES_TO_CACHE_SUFFIX, -1));
+        assertNull(j2.getCombinerClass());
+
+        // reducers == 0 without combiner
+        Job j3 = Job.getInstance(new Configuration(false));
+        ShardReindexJob.configureContextWriters(j3, false, 0, "/work0");
+        assertEquals(TieredSpillingSortedContextWriter.class, j3.getConfiguration().getClass(EventMapper.CONTEXT_WRITER_CLASS, null));
+    }
+
+    @SuppressWarnings("deprecation")
+    @Test
+    public void configureContextWriters_legacyFallbackTest() throws Exception {
+        Configuration base = new Configuration(false);
+        base.setBoolean(ContextWriter.LEGACY_CONTEXT_WRITERS, true);
+        Job j = Job.getInstance(base);
+        ShardReindexJob.configureContextWriters(j, true, 0, "/workLegacy");
+        Configuration c = j.getConfiguration();
+        assertEquals(DedupeContextWriter.class, c.getClass(EventMapper.CONTEXT_WRITER_CLASS, null));
+        assertEquals(TableCachingContextWriter.class, c.getClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, null));
+        assertEquals(SpillingSortedContextWriter.class, c.getClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, null));
+        assertEquals(BulkContextWriter.class, c.getClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, null));
     }
 }

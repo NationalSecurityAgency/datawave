@@ -9,8 +9,10 @@ import org.apache.accumulo.core.data.Value;
 import org.apache.accumulo.core.security.ColumnVisibility;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.mapreduce.TaskInputOutputContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import com.google.common.collect.Multimap;
 import com.google.common.collect.TreeMultimap;
@@ -18,7 +20,10 @@ import com.google.common.collect.TreeMultimap;
 import datawave.ingest.mapreduce.StandaloneTaskAttemptContext;
 import datawave.ingest.mapreduce.job.writer.AbstractContextWriter;
 import datawave.ingest.mapreduce.job.writer.BulkContextWriter;
+import datawave.ingest.mapreduce.job.writer.EventStagingContextWriter;
 import datawave.ingest.mapreduce.job.writer.LiveContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingBulkContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingLiveContextWriter;
 
 /**
  * Tests verifying that Constraints are used properly within both BulkContextWriter and LiveContextWriter.
@@ -42,6 +47,9 @@ public class ContextWriterConstraintTest {
 
     private BulkContextWriter bulkContextWriter;
     private LiveContextWriter liveContextWriter;
+    private StreamingBulkContextWriter streamingBulkContextWriter;
+    private StreamingLiveContextWriter streamingLiveContextWriter;
+    private EventStagingContextWriter<BulkIngestKey,Value> stagingContextWriter;
 
     @BeforeEach
     public void setup() throws Exception {
@@ -58,6 +66,15 @@ public class ContextWriterConstraintTest {
 
         liveContextWriter = new LiveContextWriter();
         liveContextWriter.setup(conf, false);
+
+        streamingBulkContextWriter = new StreamingBulkContextWriter();
+        streamingBulkContextWriter.setup(conf, false);
+
+        streamingLiveContextWriter = new StreamingLiveContextWriter();
+        streamingLiveContextWriter.setup(conf, false);
+
+        stagingContextWriter = new EventStagingContextWriter<>(new StreamingBulkContextWriter());
+        stagingContextWriter.setup(conf, false);
     }
 
     @Test
@@ -104,5 +121,45 @@ public class ContextWriterConstraintTest {
     @Test
     public void shouldPassLiveIngestOnNonconfiguredTables() throws Exception {
         liveContextWriter.write(indexBadKey, value, liveContext);
+    }
+
+    @Test
+    public void shouldFailStreamingBulkIngestOnConstraintViolation() throws Exception {
+        assertThrows(ConstraintChecker.ConstraintViolationException.class, () -> streamingBulkContextWriter.write(badKey, value, bulkContext));
+    }
+
+    @Test
+    public void shouldFailStreamingLiveIngestOnConstraintViolation() throws Exception {
+        assertThrows(ConstraintChecker.ConstraintViolationException.class, () -> streamingLiveContextWriter.write(badKey, value, liveContext));
+    }
+
+    @Test
+    public void shouldFailStagingWriterOnConstraintViolation() throws Exception {
+        assertThrows(ConstraintChecker.ConstraintViolationException.class, () -> stagingContextWriter.write(badKey, value, bulkContext));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void shouldAllowBypassWhenCheckConstraintsDisabled() throws Exception {
+        TaskInputOutputContext<?,?,BulkIngestKey,Value> mockCtx = Mockito.mock(TaskInputOutputContext.class);
+        StreamingBulkContextWriter unchecked = new StreamingBulkContextWriter();
+        unchecked.setup(bulkContext.getConfiguration(), false, false);
+        unchecked.write(badKey, value, mockCtx);
+        Mockito.verify(mockCtx).write(badKey, value);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void shouldPassStreamingBulkAndLiveOnConstraintSatisfied() throws Exception {
+        TaskInputOutputContext<?,?,BulkIngestKey,Value> mockBulkCtx = Mockito.mock(TaskInputOutputContext.class);
+        streamingBulkContextWriter.write(goodKey, value, mockBulkCtx);
+        streamingBulkContextWriter.write(indexBadKey, value, mockBulkCtx);
+        Mockito.verify(mockBulkCtx).write(goodKey, value);
+        Mockito.verify(mockBulkCtx).write(indexBadKey, value);
+
+        TaskInputOutputContext<?,?,Text,Mutation> mockLiveCtx = Mockito.mock(TaskInputOutputContext.class);
+        streamingLiveContextWriter.write(goodKey, value, mockLiveCtx);
+        streamingLiveContextWriter.write(indexBadKey, value, mockLiveCtx);
+        Mockito.verify(mockLiveCtx, Mockito.times(2)).write(Mockito.any(Text.class), Mockito.any(Mutation.class));
     }
 }

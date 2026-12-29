@@ -13,9 +13,9 @@ import datawave.ingest.mapreduce.job.BulkIngestKey;
 /**
  * A simple context writer that simply passes the key and value directly to the context.
  *
- *
- *
+ * @deprecated Retained as-is for legacy fallback ({@code ingest.context.writer.legacy=true}). Use {@link StreamingBulkContextWriter} instead.
  */
+@Deprecated
 public class BulkContextWriter extends AbstractContextWriter<BulkIngestKey,Value> {
 
     @Override

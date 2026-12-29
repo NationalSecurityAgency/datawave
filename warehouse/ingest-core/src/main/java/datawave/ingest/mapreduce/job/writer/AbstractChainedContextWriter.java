@@ -19,6 +19,13 @@ public abstract class AbstractChainedContextWriter<OK,OV> extends StatsDHelper i
     protected ContextWriter<OK,OV> contextWriter = null;
 
     /**
+     * @return the chained downstream context writer
+     */
+    public ContextWriter<OK,OV> getContextWriter() {
+        return contextWriter;
+    }
+
+    /**
      * Get the option used to configure the chained context writer after this one
      *
      * @return the object (e.g. ingest.mytype.index.context.writer.class)
@@ -70,6 +77,11 @@ public abstract class AbstractChainedContextWriter<OK,OV> extends StatsDHelper i
     @Override
     public void rollback() throws IOException, InterruptedException {
         contextWriter.rollback();
+    }
+
+    @Override
+    public void flush(TaskInputOutputContext<?,?,OK,OV> context) throws IOException, InterruptedException {
+        contextWriter.flush(context);
     }
 
     @Override

@@ -58,6 +58,7 @@ import datawave.ingest.mapreduce.handler.shard.ShardedDataTypeHandler;
 import datawave.ingest.mapreduce.job.BulkIngestKey;
 import datawave.ingest.mapreduce.job.writer.BulkContextWriter;
 import datawave.ingest.mapreduce.job.writer.ContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingBulkContextWriter;
 import datawave.ingest.mapreduce.partition.MultiTableRangePartitioner;
 import datawave.ingest.metadata.EventMetadata;
 import datawave.ingest.protobuf.Uid;
@@ -303,8 +304,12 @@ public class ShardReindexMapper extends Mapper<Key,Value,BulkIngestKey,Value> {
         }
 
         // create a context
+        boolean legacy = config.getBoolean(ContextWriter.LEGACY_CONTEXT_WRITERS, false);
+        @SuppressWarnings("deprecation")
+        Class<? extends ContextWriter> defaultWriter = legacy ? BulkContextWriter.class : StreamingBulkContextWriter.class;
+        @SuppressWarnings("unchecked")
         Class<? extends ContextWriter<BulkIngestKey,Value>> contextWriterClass = (Class<ContextWriter<BulkIngestKey,Value>>) context.getConfiguration()
-                        .getClass(CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
+                        .getClass(CONTEXT_WRITER_CLASS, defaultWriter, ContextWriter.class);
         try {
             contextWriter = contextWriterClass.getDeclaredConstructor().newInstance();
 

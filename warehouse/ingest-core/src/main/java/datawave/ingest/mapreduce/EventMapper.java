@@ -58,9 +58,13 @@ import datawave.ingest.mapreduce.job.metrics.MetricsConfiguration;
 import datawave.ingest.mapreduce.job.metrics.MetricsService;
 import datawave.ingest.mapreduce.job.metrics.ReusableMetricsLabels;
 import datawave.ingest.mapreduce.job.statsd.StatsDEnabledMapper;
+import datawave.ingest.mapreduce.job.writer.AbstractChainedContextWriter;
 import datawave.ingest.mapreduce.job.writer.BulkContextWriter;
 import datawave.ingest.mapreduce.job.writer.ContextWriter;
+import datawave.ingest.mapreduce.job.writer.EventStagingContextWriter;
 import datawave.ingest.mapreduce.job.writer.LiveContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingBulkContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingLiveContextWriter;
 import datawave.ingest.mapreduce.partition.MultiTableRangePartitioner;
 import datawave.ingest.metric.IngestInput;
 import datawave.ingest.metric.IngestOutput;
@@ -231,14 +235,22 @@ public class EventMapper<K1,V1 extends RawRecordContainer,K2,V2> extends StatsDE
             }
         }
 
+        boolean legacyContextWriters = filterConf.getBoolean(ContextWriter.LEGACY_CONTEXT_WRITERS, false);
         Class<? extends ContextWriter<K2,V2>> contextWriterClass;
 
         if (Mutation.class.equals(context.getMapOutputValueClass())) {
-            contextWriterClass = (Class<ContextWriter<K2,V2>>) context.getConfiguration().getClass(CONTEXT_WRITER_CLASS, LiveContextWriter.class,
-                            ContextWriter.class);
+            @SuppressWarnings("deprecation")
+            Class<? extends ContextWriter> defaultClass = legacyContextWriters ? LiveContextWriter.class : StreamingLiveContextWriter.class;
+            contextWriterClass = (Class<ContextWriter<K2,V2>>) context.getConfiguration().getClass(CONTEXT_WRITER_CLASS, defaultClass, ContextWriter.class);
         } else {
-            contextWriterClass = (Class<ContextWriter<K2,V2>>) context.getConfiguration().getClass(CONTEXT_WRITER_CLASS, BulkContextWriter.class,
-                            ContextWriter.class);
+            @SuppressWarnings("deprecation")
+            Class<? extends ContextWriter> defaultClass = legacyContextWriters ? BulkContextWriter.class : StreamingBulkContextWriter.class;
+            contextWriterClass = (Class<ContextWriter<K2,V2>>) context.getConfiguration().getClass(CONTEXT_WRITER_CLASS, defaultClass, ContextWriter.class);
+        }
+
+        if (!legacyContextWriters && !EventStagingContextWriter.class.isAssignableFrom(contextWriterClass)) {
+            filterConf.setClass(EventStagingContextWriter.CONTEXT_WRITER_CLASS, contextWriterClass, ContextWriter.class);
+            contextWriterClass = (Class<? extends ContextWriter<K2,V2>>) (Class<?>) EventStagingContextWriter.class;
         }
 
         if (lastFilter != null) {
@@ -264,9 +276,19 @@ public class EventMapper<K1,V1 extends RawRecordContainer,K2,V2> extends StatsDE
 
         if (metricsEnabled) {
             try {
-                // important that MetricsService gets the unwrapped contextWriter
-                // we don't want metrics on our metrics
-                metricsService = new MetricsService<>(contextWriter, context);
+                // important that MetricsService gets the unwrapped contextWriter (and in non-legacy mode,
+                // the post-staging delegate so mid-event metric flushes are immune to event rollback)
+                ContextWriter<K2,V2> metricsTarget = contextWriter;
+                if (!legacyContextWriters) {
+                    ContextWriter<K2,V2> cursor = contextWriter;
+                    while (cursor instanceof AbstractChainedContextWriter) {
+                        cursor = ((AbstractChainedContextWriter<K2,V2>) cursor).getContextWriter();
+                    }
+                    if (cursor instanceof EventStagingContextWriter) {
+                        metricsTarget = ((EventStagingContextWriter<K2,V2>) cursor).getMetricsDelegate();
+                    }
+                }
+                metricsService = new MetricsService<>(metricsTarget, context);
                 metricsLabels = new ReusableMetricsLabels();
 
                 contextWriter = new KeyValueCountingContextWriter<>(contextWriter, metricsService);
@@ -573,7 +595,8 @@ public class EventMapper<K1,V1 extends RawRecordContainer,K2,V2> extends StatsDE
                     context.progress();
                 } catch (Exception e2) {
                     // This is a real bummer, we had a critical exception attempting to throw the event into the error table.
-                    // lets terminate this job
+                    // Roll back any partial error-handler writes before terminating this job.
+                    contextWriter.rollback();
                     log.error("Failed to process error data handlers for an event", e2);
                     throw new IOException("Failed to process error data handlers for an event", e2);
                 }

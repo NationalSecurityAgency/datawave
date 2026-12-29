@@ -87,6 +87,11 @@ public class DatawaveMetadataOnlyContext implements ContextWriter<BulkIngestKey,
     }
 
     @Override
+    public void flush(TaskInputOutputContext<?,?,BulkIngestKey,Value> context) throws IOException, InterruptedException {
+        delegate.flush(context);
+    }
+
+    @Override
     public void cleanup(TaskInputOutputContext<?,?,BulkIngestKey,Value> context) throws IOException, InterruptedException {
         delegate.cleanup(context);
     }

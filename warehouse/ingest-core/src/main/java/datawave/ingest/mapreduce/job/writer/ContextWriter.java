@@ -13,6 +13,13 @@ import datawave.ingest.mapreduce.job.BulkIngestKey;
 public interface ContextWriter<OK,OV> {
 
     /**
+     * Configuration property to fall back to the legacy {@link AbstractContextWriter}-based writer implementations ({@link BulkContextWriter},
+     * {@link LiveContextWriter}, {@link DedupeContextWriter}, {@link TableCachingContextWriter}, {@link AggregatingContextWriter},
+     * {@link SpillingSortedContextWriter}). Defaults to {@code false} (new two-tier + streaming architecture).
+     */
+    String LEGACY_CONTEXT_WRITERS = "ingest.context.writer.legacy";
+
+    /**
      * Initialize this context writer.
      *
      * @param conf
@@ -78,6 +85,21 @@ public interface ContextWriter<OK,OV> {
      *             if the process is interrupted
      */
     void rollback() throws IOException, InterruptedException;
+
+    /**
+     * Explicitly flush any buffered or cross-event aggregated state downstream without closing this context writer. Default implementation is a no-op for
+     * streaming writers.
+     *
+     * @param context
+     *            the context to write to
+     * @throws IOException
+     *             if there is an issue
+     * @throws InterruptedException
+     *             if the process is interrupted
+     */
+    default void flush(TaskInputOutputContext<?,?,OK,OV> context) throws IOException, InterruptedException {
+        // default no-op
+    }
 
     /**
      * Clean up the context writer. Default implementation executes the flush method.

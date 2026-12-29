@@ -2,7 +2,6 @@ package datawave.ingest.mapreduce.job.reduce;
 
 import static datawave.ingest.mapreduce.job.TableConfigurationUtil.ITERATOR_CLASS_MARKER;
 import static datawave.ingest.mapreduce.job.TableConfigurationUtil.JOB_OUTPUT_TABLE_NAMES;
-import static datawave.ingest.mapreduce.job.reduce.AggregatingReducer.MILLISPERDAY;
 import static datawave.ingest.mapreduce.job.reduce.AggregatingReducer.USE_AGGREGATOR_PROPERTY;
 import static datawave.ingest.mapreduce.job.reduce.BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS;
 import static datawave.ingest.mapreduce.job.reduce.BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS;
@@ -12,7 +11,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -47,6 +45,7 @@ import datawave.ingest.mapreduce.job.BulkIngestKey;
 import datawave.ingest.mapreduce.job.TableConfigurationUtil;
 import datawave.ingest.mapreduce.job.writer.BulkContextWriter;
 import datawave.ingest.mapreduce.job.writer.ContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingBulkContextWriter;
 import datawave.ingest.metric.IngestOutput;
 
 public class BulkIngestKeyAggregatingReducerTest {
@@ -72,7 +71,6 @@ public class BulkIngestKeyAggregatingReducerTest {
     private Counter tab3Counter;
     private Counter combinerCounter;
     private Counter negativeTimestampCounter;
-    private Counter dupCounter;
 
     private int expectedDuplicateKey;
     private int expectedR1Counter;
@@ -83,7 +81,6 @@ public class BulkIngestKeyAggregatingReducerTest {
     private int expectedTab3Counter;
     private int expectedCombinerCounter;
     private int expectedNegativeTimestampCounter;
-    private int expectedDupCounter;
 
     private TaskID taskID;
     private TaskAttemptID taskAttemptID;
@@ -107,7 +104,6 @@ public class BulkIngestKeyAggregatingReducerTest {
         tab3Counter = (Counter) new GenericCounter();
         combinerCounter = (Counter) new GenericCounter();
         negativeTimestampCounter = (Counter) new GenericCounter();
-        dupCounter = (Counter) new GenericCounter();
 
         expectedDuplicateKey = 0;
         expectedR1Counter = 0;
@@ -118,7 +114,6 @@ public class BulkIngestKeyAggregatingReducerTest {
         expectedTab3Counter = 0;
         expectedCombinerCounter = 0;
         expectedNegativeTimestampCounter = 0;
-        expectedDupCounter = 0;
 
         // Use a real Configuration and set properties as needed
         conf = new Configuration(false);
@@ -198,36 +193,12 @@ public class BulkIngestKeyAggregatingReducerTest {
 
     }
 
-    private void setupTimestampDedup() {
-        conf.setBoolean("table1" + USE_AGGREGATOR_PROPERTY, true);
-        conf.setBoolean("table2" + USE_AGGREGATOR_PROPERTY, true);
-        conf.setBoolean("table3" + USE_AGGREGATOR_PROPERTY, true);
-        Mockito.when(context.getCounter(IngestOutput.TIMESTAMP_DUPLICATE)).thenReturn(dupCounter);
-
-        reducer.TSDedupTables.addAll(Arrays.asList(new Text("table1"), new Text("table2"), new Text("table3")));
-
-        Map<String,String> optMap;
-        optMap = new HashMap<>();
-        optMap.put(ITERATOR_CLASS_MARKER, "datawave.ingest.mapreduce.job.reduce.BulkIngestKeyAggregatingReducerTest$testCombiner");
-
-        Map<Integer,Map<String,String>> table1CombinerMap = new HashMap<>();
-        table1CombinerMap.put(1, optMap);
-        Mockito.when(tcu.getTableCombiners(Mockito.eq("table1"))).thenReturn(table1CombinerMap);
-
-        Map<Integer,Map<String,String>> table2CombinerMap = new HashMap<>();
-        optMap.put(ITERATOR_CLASS_MARKER, "datawave.ingest.mapreduce.job.reduce.BulkIngestKeyAggregatingReducerTest$testCombiner");
-        table2CombinerMap.put(1, optMap);
-
-        Mockito.when(tcu.getTableCombiners(Mockito.eq("table2"))).thenReturn(table2CombinerMap);
-    }
-
     private void setupUsingCombiner() {
         combinerCounter = new GenericCounter();
 
         conf.setBoolean("table1" + USE_AGGREGATOR_PROPERTY, true);
         conf.setBoolean("table2" + USE_AGGREGATOR_PROPERTY, true);
         conf.setBoolean("table3" + USE_AGGREGATOR_PROPERTY, true);
-        conf.setBoolean(BulkIngestKeyDedupeCombiner.USING_COMBINER, true);
         Mockito.when(context.getCounter(IngestOutput.MERGED_VALUE)).thenReturn(combinerCounter);
 
         Map<String,String> optMap;
@@ -398,86 +369,21 @@ public class BulkIngestKeyAggregatingReducerTest {
     }
 
     @Test
-    public void testTimestampDedup() throws Exception {
-        setupTimestampDedup();
+    public void testStreamingContextWriterSkipsPerKeyCommit() throws Exception {
+        StreamingBulkContextWriter spyWriter = Mockito.spy(new StreamingBulkContextWriter());
+        conf.setBoolean("table1" + USE_AGGREGATOR_PROPERTY, true);
         reducer.setup(conf);
+        spyWriter.setup(conf, false);
+        reducer.setContextWriter(spyWriter);
 
-        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.NO_VALUE);
-        performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.NO_VALUE);
-        performDoReduce("table2", "r3", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table3", "r2", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table4", "r2", 4, 3 * MILLISPERDAY, ExpectedValueType.ALL_VALUES);
+        performDoReduce("table1", "r1", 3, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table1", "r2", 2, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table2", "r1", 2, ExpectedValueType.ALL_VALUES);
 
-        expectedDuplicateKey = 1;
-        expectedDupCounter = 13;
+        expectedDuplicateKey = 2;
         checkCounterValues();
         assertEquals(expected, output);
-    }
-
-    @Test
-    public void testTimestampDedupWithVerboseCounters() throws Exception {
-        setupTimestampDedup();
-        setupVerboseCounters();
-        reducer.setup(conf);
-
-        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.NO_VALUE);
-        performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.NO_VALUE);
-        performDoReduce("table2", "r3", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table3", "r2", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-
-        expectedDuplicateKey = 1;
-        expectedDupCounter = 13;
-        expectedTab1Counter = 13;
-        expectedTab2Counter = 8;
-        expectedTab3Counter = 3;
-        checkCounterValues();
-        assertEquals(expected, output);
-    }
-
-    @Test
-    public void testTimestampDedupWithVerbosePartitioningCounters() throws Exception {
-        setupTimestampDedup();
-        setupVerbosePartitioningCounters();
-        reducer.setup(conf);
-
-        Mockito.when(taskID.getId()).thenReturn(1);
-        performDoReduce("table1", "r1", 4, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r1", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table1", "r2", 2, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        Mockito.when(taskID.getId()).thenReturn(2);
-        performDoReduce("table1", "r3", 1, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r1", 2, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.NO_VALUE);
-        performDoReduce("table2", "r2", 0, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.NO_VALUE);
-        Mockito.when(taskID.getId()).thenReturn(3);
-        performDoReduce("table2", "r3", 3, 4 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table3", "r2", 3, 3 * MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-
-        expectedDupCounter = 13;
-        expectedR1Counter = 4;
-        expectedR2Counter = 4;
-        expectedR3Counter = 2;
-        expectedTab1Counter = 5;
-        expectedTab2Counter = 4;
-        expectedTab3Counter = 1;
-        expectedDuplicateKey = 1;
-        checkCounterValues();
-        assertEquals(expected, output);
+        Mockito.verify(spyWriter, Mockito.never()).commit(Mockito.any());
     }
 
     @Test
@@ -556,19 +462,20 @@ public class BulkIngestKeyAggregatingReducerTest {
 
     @Test
     public void testUsingCombinerWithNegativeTimestamps() throws Exception {
+        long dayMs = 86_400_000L;
         setupUsingCombiner();
         reducer.setup(conf);
 
-        performDoReduce("table1", "r1", 4, -3 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.COMBINED_VALUES);
-        performDoReduce("table1", "r2", 3, 3 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.COMBINED_VALUES);
-        performDoReduce("table1", "r3", 1, -3 * MILLISPERDAY, ExpectedValueType.COMBINED_VALUES);
-        performDoReduce("table2", "r1", 2, -2 * MILLISPERDAY + MILLISPERDAY, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table2", "r2", 0, -2 * MILLISPERDAY + MILLISPERDAY, ExpectedValueType.ALL_VALUES);
-        performDoReduce("table2", "r3", 3, -2 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.FIRST_VALUE);
-        performDoReduce("table3", "r1", 3, -4 * MILLISPERDAY + MILLISPERDAY / 3, ExpectedValueType.COMBINED_VALUES);
-        performDoReduce("table3", "r2", 0, -4 * MILLISPERDAY, ExpectedValueType.COMBINED_VALUES);
-        performDoReduce("table1", "r1", 4, 4 * MILLISPERDAY + MILLISPERDAY / 2, ExpectedValueType.COMBINED_VALUES);
-        performDoReduce("table1", "r2", 3, 2 * MILLISPERDAY + MILLISPERDAY, ExpectedValueType.COMBINED_VALUES);
+        performDoReduce("table1", "r1", 4, -3 * dayMs + dayMs / 2, ExpectedValueType.COMBINED_VALUES);
+        performDoReduce("table1", "r2", 3, 3 * dayMs + dayMs / 3, ExpectedValueType.COMBINED_VALUES);
+        performDoReduce("table1", "r3", 1, -3 * dayMs, ExpectedValueType.COMBINED_VALUES);
+        performDoReduce("table2", "r1", 2, -2 * dayMs + dayMs, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table2", "r2", 0, -2 * dayMs + dayMs, ExpectedValueType.ALL_VALUES);
+        performDoReduce("table2", "r3", 3, -2 * dayMs + dayMs / 3, ExpectedValueType.FIRST_VALUE);
+        performDoReduce("table3", "r1", 3, -4 * dayMs + dayMs / 3, ExpectedValueType.COMBINED_VALUES);
+        performDoReduce("table3", "r2", 0, -4 * dayMs, ExpectedValueType.COMBINED_VALUES);
+        performDoReduce("table1", "r1", 4, 4 * dayMs + dayMs / 2, ExpectedValueType.COMBINED_VALUES);
+        performDoReduce("table1", "r2", 3, 2 * dayMs + dayMs, ExpectedValueType.COMBINED_VALUES);
 
         expectedDuplicateKey = 2;
         expectedCombinerCounter = 7;

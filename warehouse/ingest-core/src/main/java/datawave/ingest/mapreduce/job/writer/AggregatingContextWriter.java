@@ -12,11 +12,11 @@ import datawave.ingest.mapreduce.job.BulkIngestKey;
 import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyAggregatingReducer;
 
 /**
- * This is a caching context writer that will use the BulkIngestDedupeCombiner to do the actual context writing.
+ * This is a caching context writer that will use the BulkIngestAggregatingReducer to do the actual context writing.
  *
- *
- *
+ * @deprecated Retained as-is for legacy fallback ({@code ingest.context.writer.legacy=true}). Use {@link CrossEventAggregatingContextWriter} instead.
  */
+@Deprecated
 public class AggregatingContextWriter<OK,OV> extends AbstractContextWriter<OK,OV> implements ChainedContextWriter<OK,OV> {
 
     public static final String CONTEXT_WRITER_CLASS = BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS;

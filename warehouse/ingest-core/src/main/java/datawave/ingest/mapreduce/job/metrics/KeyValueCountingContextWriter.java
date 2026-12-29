@@ -96,7 +96,13 @@ public class KeyValueCountingContextWriter<OK,OV> implements ContextWriter<OK,OV
 
     @Override
     public void rollback() throws IOException, InterruptedException {
+        counts.clear();
         inner.rollback();
+    }
+
+    @Override
+    public void flush(TaskInputOutputContext<?,?,OK,OV> context) throws IOException, InterruptedException {
+        inner.flush(context);
     }
 
     @Override

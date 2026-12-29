@@ -181,4 +181,26 @@ public class BulkIngestKeyTest {
         assertNotEquals(bik1.hashCode(), bik2.hashCode());
     }
 
+    @Test
+    public void testHashCodeRecomputesAfterKeyMutation() {
+        Text table = new Text("edge");
+        Key k1 = new Key("row", "cf", "cq", "A", 1000L);
+        Key k2 = new Key("row", "cf", "cq", "A", 2000L);
+        BulkIngestKey bik1 = new BulkIngestKey(table, k1);
+        BulkIngestKey bik2 = new BulkIngestKey(table, k2);
+
+        assertNotEquals(bik1, bik2);
+
+        k1.setTimestamp(5000L);
+        k2.setTimestamp(5000L);
+        assertEquals(bik1, bik2);
+        assertEquals(bik1.hashCode(), bik2.hashCode());
+
+        k1.setDeleted(true);
+        assertFalse(bik1.equals(bik2));
+        k2.setDeleted(true);
+        assertEquals(bik1, bik2);
+        assertEquals(bik1.hashCode(), bik2.hashCode());
+    }
+
 }

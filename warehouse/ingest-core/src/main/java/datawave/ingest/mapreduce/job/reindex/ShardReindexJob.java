@@ -1,5 +1,8 @@
 package datawave.ingest.mapreduce.job.reindex;
 
+import static datawave.ingest.mapreduce.handler.shard.ShardedDataTypeHandler.SHARD_GIDX_TNAME;
+import static datawave.ingest.mapreduce.handler.shard.ShardedDataTypeHandler.SHARD_GRIDX_TNAME;
+import static datawave.ingest.mapreduce.handler.shard.ShardedDataTypeHandler.SHARD_TNAME;
 import static datawave.ingest.mapreduce.job.SplitsFile.SPLIT_WORK_DIR;
 import static datawave.ingest.mapreduce.job.TableConfigurationUtil.JOB_OUTPUT_TABLE_NAMES;
 import static datawave.ingest.mapreduce.job.TableConfigurationUtil.TABLES_CONFIGS_TO_CACHE;
@@ -65,12 +68,16 @@ import datawave.ingest.mapreduce.job.SplitsFile;
 import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyAggregatingReducer;
 import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyDedupeCombiner;
 import datawave.ingest.mapreduce.job.util.AccumuloUtil;
+import datawave.ingest.mapreduce.job.writer.AbstractCrossEventCombiningContextWriter;
 import datawave.ingest.mapreduce.job.writer.BulkContextWriter;
 import datawave.ingest.mapreduce.job.writer.ChainedContextWriter;
 import datawave.ingest.mapreduce.job.writer.ContextWriter;
 import datawave.ingest.mapreduce.job.writer.DedupeContextWriter;
+import datawave.ingest.mapreduce.job.writer.InlineCombiningContextWriter;
 import datawave.ingest.mapreduce.job.writer.SpillingSortedContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingBulkContextWriter;
 import datawave.ingest.mapreduce.job.writer.TableCachingContextWriter;
+import datawave.ingest.mapreduce.job.writer.TieredSpillingSortedContextWriter;
 import datawave.util.StringUtils;
 import datawave.util.accumulo.RFileUtil;
 
@@ -327,25 +334,9 @@ public class ShardReindexJob implements Tool {
         j.setMapOutputValueClass(Value.class);
         j.setMapperClass(ShardReindexMapper.class);
 
-        // see IngestJob
-        if (jobConfig.useCombiner) {
-            // setup the combiner context writer
-            j.getConfiguration().setBoolean(BulkIngestKeyDedupeCombiner.USING_COMBINER, true);
-            j.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
-            j.getConfiguration().setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
-            // set the combiner
-            j.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
-        } else {
-            j.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
-        }
+        configureContextWriters(j, jobConfig.useCombiner, jobConfig.reducers, jobConfig.workDir);
 
-        if (jobConfig.reducers == 0) {
-            j.getConfiguration().set(SpillingSortedContextWriter.WORK_DIR, jobConfig.workDir);
-            j.getConfiguration().setInt("shard" + TABLES_CONFIGS_TO_CACHE, 10000);
-            j.getConfiguration().setInt("shardIndex" + TABLES_CONFIGS_TO_CACHE, 10000);
-            j.getConfiguration().setInt("shardReverse" + TABLES_CONFIGS_TO_CACHE, 10000);
-            j.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, SpillingSortedContextWriter.class, ContextWriter.class);
-        } else {
+        if (jobConfig.reducers > 0) {
             // there are some special considerations for partitioning beyond what would normally be done for an ingest job
             // partitioning the shard table for ideal splits, may cause severely lopsided reducers since the shard table is the source of the input
             // this may create hotspots in the reducers copying data from all the map tasks. To prevent this case, for each shard configure the
@@ -359,8 +350,6 @@ public class ShardReindexJob implements Tool {
                     j.getConfiguration().setInt("shardedTables." + MAX_PARTITIONS, jobConfig.maxReducersPerShard);
                 }
             }
-
-            j.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
         }
 
         // setup a partitioner
@@ -368,8 +357,6 @@ public class ShardReindexJob implements Tool {
 
         // setup the reducer
         j.setReducerClass(BulkIngestKeyAggregatingReducer.class);
-        j.getConfiguration().setClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
-        j.getConfiguration().setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, true);
         j.setOutputKeyClass(BulkIngestKey.class);
         j.setOutputValueClass(Value.class);
 
@@ -383,6 +370,66 @@ public class ShardReindexJob implements Tool {
         this.accumuloClient.close();
 
         return j;
+    }
+
+    @SuppressWarnings("deprecation")
+    static void configureContextWriters(Job j, boolean useCombiner, int reducers, String workDir) {
+        Configuration jobConf = j.getConfiguration();
+        boolean legacy = jobConf.getBoolean(ContextWriter.LEGACY_CONTEXT_WRITERS, false);
+        if (legacy) {
+            if (useCombiner) {
+                jobConf.setBoolean(BulkIngestKeyDedupeCombiner.USING_COMBINER, true);
+                jobConf.setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
+                jobConf.setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
+                j.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
+            } else {
+                jobConf.setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
+            }
+            if (reducers == 0) {
+                jobConf.set(SpillingSortedContextWriter.WORK_DIR, workDir);
+                jobConf.setInt("shard" + TABLES_CONFIGS_TO_CACHE, 10000);
+                jobConf.setInt("shardIndex" + TABLES_CONFIGS_TO_CACHE, 10000);
+                jobConf.setInt("shardReverse" + TABLES_CONFIGS_TO_CACHE, 10000);
+                jobConf.setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, SpillingSortedContextWriter.class, ContextWriter.class);
+            } else {
+                jobConf.setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
+            }
+            jobConf.setClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
+            jobConf.setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, true);
+            return;
+        }
+
+        Class<? extends ContextWriter<?,?>> mapTail;
+        if (reducers == 0) {
+            jobConf.set(TieredSpillingSortedContextWriter.WORK_DIR, workDir);
+            String shardTable = jobConf.get(SHARD_TNAME, "shard");
+            String shardIndexTable = jobConf.get(SHARD_GIDX_TNAME, "shardIndex");
+            String shardReverseTable = jobConf.get(SHARD_GRIDX_TNAME, "shardReverseIndex");
+            jobConf.setInt(shardTable + AbstractCrossEventCombiningContextWriter.TABLES_TO_CACHE_SUFFIX, 10000);
+            jobConf.setInt(shardIndexTable + AbstractCrossEventCombiningContextWriter.TABLES_TO_CACHE_SUFFIX, 10000);
+            jobConf.setInt(shardReverseTable + AbstractCrossEventCombiningContextWriter.TABLES_TO_CACHE_SUFFIX, 10000);
+            jobConf.setBoolean(EventMapper.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, true);
+            mapTail = TieredSpillingSortedContextWriter.class;
+        } else {
+            mapTail = StreamingBulkContextWriter.class;
+        }
+
+        if (useCombiner) {
+            jobConf.setClass(EventMapper.CONTEXT_WRITER_CLASS, InlineCombiningContextWriter.class, ChainedContextWriter.class);
+            jobConf.set(InlineCombiningContextWriter.COMBINE_SCOPE, InlineCombiningContextWriter.CombineScope.ALL_TABLES.name());
+            jobConf.setClass(InlineCombiningContextWriter.CONTEXT_WRITER_CLASS, mapTail, ContextWriter.class);
+            if (reducers > 0) {
+                jobConf.setClass(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CLASS, StreamingBulkContextWriter.class, ContextWriter.class);
+                jobConf.setBoolean(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CHECK_CONSTRAINTS, false);
+                j.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
+            }
+        } else {
+            jobConf.setClass(EventMapper.CONTEXT_WRITER_CLASS, mapTail, ContextWriter.class);
+        }
+
+        jobConf.setClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, StreamingBulkContextWriter.class, ContextWriter.class);
+        jobConf.setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, true);
+        jobConf.setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CHECK_CONSTRAINTS, false);
     }
 
     private void validateMetadataFromFiOptions() {

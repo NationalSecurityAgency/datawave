@@ -29,7 +29,10 @@ import datawave.util.accumulo.RFileUtil;
  * ContextWriter that supports spilling data to a work dir as an rfile, then on cleanup reads and commits all rfiles to the context in sorted order. Spills will
  * be generated on every call to commit()/flush(). All spills will be read and rewritten to the context on cleanup(). Spills will be written to the
  * {@link #WORK_DIR}
+ *
+ * @deprecated Retained as-is for legacy fallback ({@code ingest.context.writer.legacy=true}). Use {@link TieredSpillingSortedContextWriter} instead.
  */
+@Deprecated
 public class SpillingSortedContextWriter extends AbstractContextWriter<BulkIngestKey,Value> {
     public static final String WORK_DIR = SpillingSortedContextWriter.class.getName() + ".workDir";
 

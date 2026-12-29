@@ -44,7 +44,10 @@ import datawave.ingest.mapreduce.job.RFileInputFormat;
 import datawave.ingest.mapreduce.job.SplitsFile;
 import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyDedupeCombiner;
 import datawave.ingest.mapreduce.job.writer.AbstractContextWriter;
+import datawave.ingest.mapreduce.job.writer.AbstractStreamingContextWriter;
+import datawave.ingest.mapreduce.job.writer.BulkContextWriter;
 import datawave.ingest.mapreduce.job.writer.ContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingBulkContextWriter;
 import datawave.ingest.mapreduce.partition.MultiTableRangePartitioner;
 import datawave.util.StringUtils;
 
@@ -123,7 +126,11 @@ public class RepartitionerJob implements Tool {
         j.setOutputValueClass(Value.class);
 
         if (jobConfig.combiner) {
+            boolean legacy = config.getBoolean(ContextWriter.LEGACY_CONTEXT_WRITERS, false);
             config.setBoolean(USING_COMBINER, true);
+            @SuppressWarnings("deprecation")
+            Class<? extends ContextWriter> combinerWriter = legacy ? BulkContextWriter.class : StreamingBulkContextWriter.class;
+            config.setClass(CONTEXT_WRITER_CLASS, combinerWriter, ContextWriter.class);
             j.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
         }
 
@@ -202,13 +209,18 @@ public class RepartitionerJob implements Tool {
     private static class BulkIngestKeyReducer extends Reducer<BulkIngestKey,Value,Key,Value> {
         private BulkIngestKeyDedupeCombiner<Key,Value> combiner = null;
 
+        @SuppressWarnings("deprecation")
         @Override
         protected void setup(Context context) throws IOException, InterruptedException {
             Configuration config = context.getConfiguration();
             if (config.getBoolean(USING_COMBINER, false)) {
                 combiner = new BulkIngestKeyDedupeCombiner<>();
-                config.setClass(CONTEXT_WRITER_CLASS, BulkIngestKeyStrippingContextWriter.class, ContextWriter.class);
-                combiner.setup(config);
+                Configuration reducerConf = new Configuration(config);
+                boolean legacy = reducerConf.getBoolean(ContextWriter.LEGACY_CONTEXT_WRITERS, false);
+                Class<? extends ContextWriter> strippingWriter = legacy ? BulkIngestKeyStrippingContextWriter.class
+                                : StreamingBulkIngestKeyStrippingContextWriter.class;
+                reducerConf.setClass(CONTEXT_WRITER_CLASS, strippingWriter, ContextWriter.class);
+                combiner.setup(reducerConf);
                 log.info("Using Combiner");
             }
         }
@@ -224,9 +236,33 @@ public class RepartitionerJob implements Tool {
                 }
             }
         }
+
+        @Override
+        protected void cleanup(Context context) throws IOException, InterruptedException {
+            if (combiner != null) {
+                combiner.finish(context);
+            }
+            super.cleanup(context);
+        }
     }
 
-    // strip off the BulkIngestKey applied for partitioning and combining
+    /**
+     * Streaming context writer that strips off the {@link BulkIngestKey} wrapper applied for partitioning and combining.
+     */
+    public static class StreamingBulkIngestKeyStrippingContextWriter extends AbstractStreamingContextWriter<Key,Value> {
+        @Override
+        protected void writeEntry(BulkIngestKey key, Value value, TaskInputOutputContext<?,?,Key,Value> context) throws IOException, InterruptedException {
+            context.write(key.getKey(), value);
+        }
+    }
+
+    /**
+     * Strip off the BulkIngestKey applied for partitioning and combining.
+     *
+     * @deprecated Retained as-is for legacy fallback ({@code ingest.context.writer.legacy=true}). Use {@link StreamingBulkIngestKeyStrippingContextWriter}
+     *             instead.
+     */
+    @Deprecated
     public static class BulkIngestKeyStrippingContextWriter extends AbstractContextWriter<Key,Value> {
         @Override
         protected void flush(Multimap<BulkIngestKey,Value> entries, TaskInputOutputContext<?,?,Key,Value> context) throws IOException, InterruptedException {

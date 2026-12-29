@@ -115,6 +115,20 @@ public class KeyValueCountingContextWriterTest {
         assertEquals("extension\u0000txt\u0000shard", qualifier(entry));
     }
 
+    @Test
+    public void shouldClearCountsOnRollback() throws Exception {
+        BulkIngestKey failedEntry = new BulkIngestKey(new Text("shard"), new Key("20160101_0", "fileIngest\0fileid1", ""));
+        kvContextWriter.write(failedEntry, new Value(), null);
+        kvContextWriter.rollback();
+
+        // After rollback, writeMetrics should not flush counts from the rolled-back write
+        kvContextWriter.writeMetrics(fileEvent, fileFields, handler);
+        kvContextWriter.cleanup(context);
+
+        Multimap<BulkIngestKey,Value> written = contextWriter.getWritten();
+        assertEquals(null, findByFamily(written, Metric.KV_PER_TABLE.toString()));
+    }
+
     private Map.Entry<BulkIngestKey,Value> findByFamily(Multimap<BulkIngestKey,Value> pairs, String exptectedFamily) {
         for (Map.Entry<BulkIngestKey,Value> entry : pairs.entries()) {
             if (exptectedFamily.equals(family(entry))) {

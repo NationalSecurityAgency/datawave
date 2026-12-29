@@ -96,12 +96,18 @@ import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyDedupeCombiner;
 import datawave.ingest.mapreduce.job.statsd.CounterStatsDClient;
 import datawave.ingest.mapreduce.job.statsd.CounterToStatsDConfiguration;
 import datawave.ingest.mapreduce.job.writer.AbstractContextWriter;
+import datawave.ingest.mapreduce.job.writer.AbstractCrossEventCombiningContextWriter;
 import datawave.ingest.mapreduce.job.writer.AggregatingContextWriter;
 import datawave.ingest.mapreduce.job.writer.BulkContextWriter;
 import datawave.ingest.mapreduce.job.writer.ChainedContextWriter;
 import datawave.ingest.mapreduce.job.writer.ContextWriter;
+import datawave.ingest.mapreduce.job.writer.CrossEventAggregatingContextWriter;
 import datawave.ingest.mapreduce.job.writer.DedupeContextWriter;
+import datawave.ingest.mapreduce.job.writer.EventStagingContextWriter;
+import datawave.ingest.mapreduce.job.writer.InlineCombiningContextWriter;
 import datawave.ingest.mapreduce.job.writer.LiveContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingBulkContextWriter;
+import datawave.ingest.mapreduce.job.writer.StreamingLiveContextWriter;
 import datawave.ingest.mapreduce.job.writer.TableCachingContextWriter;
 import datawave.ingest.mapreduce.partition.MultiTableRangePartitioner;
 import datawave.ingest.metric.IngestInput;
@@ -159,6 +165,7 @@ public class IngestJob implements Tool {
     protected boolean useMapOnly = false;
     protected boolean useCombiner = false;
     protected boolean useInlineCombiner = false;
+    protected boolean useLegacyContextWriters = false;
     protected boolean verboseCounters = false;
     protected boolean tableCounters = false;
     protected boolean fileNameCounters = true;
@@ -232,7 +239,7 @@ public class IngestJob implements Tool {
         System.out.println("                     [-flagFilePattern flagFilePattern]");
         System.out.println("                     [-outputMutations]");
         System.out.println("                     [-mapreduce.job.reduces=numReducers]");
-        System.out.println("                     [-disableSpeculativeExecution] [-mapOnly] [-useCombiner] [-useInlineCombiner]");
+        System.out.println("                     [-disableSpeculativeExecution] [-mapOnly] [-useCombiner] [-useInlineCombiner] [-useLegacyContextWriters]");
         System.out.println("                     [-verboseCounters]");
         System.out.println("                     [-tableCounters] [-contextWriterCounters] [-noFileNameCounters]");
         System.out.println("                     [-generateMapFileRowKeys]");
@@ -686,6 +693,8 @@ public class IngestJob implements Tool {
                 useCombiner = true;
             } else if (args[i].equals("-useInlineCombiner")) {
                 useInlineCombiner = true;
+            } else if (args[i].equals("-useLegacyContextWriters")) {
+                useLegacyContextWriters = true;
             } else if (args[i].equals("-pipelineId")) {
                 pipelineId = args[++i];
             } else if (args[i].equals("-markerFileReducePercentage")) {
@@ -900,114 +909,7 @@ public class IngestJob implements Tool {
         job.getConfiguration().setBoolean(AbstractContextWriter.CONTEXT_WRITER_COUNTERS, contextWriterCounters);
         job.getConfiguration().setBoolean(EventMapper.FILE_NAME_COUNTERS, fileNameCounters);
 
-        // if we are using the combiner, then ensure the flag is set
-        if (useCombiner || useInlineCombiner) {
-            job.getConfiguration().setBoolean(BulkIngestKeyDedupeCombiner.USING_COMBINER, true);
-            if (useCombiner && useInlineCombiner) {
-                log.warn("Using both an inline combiner AND a map-reduce combiner...perhaps only one is needed");
-            } else if (useCombiner) {
-                log.info("Using a combiner.  Consider using 'useInlineCombiner' instead");
-            } else {
-                log.info("Using an inline combiner");
-            }
-        }
-
-        // Setup the job output and reducer classes
-        if (outputMutations) {
-            job.setOutputKeyClass(Text.class);
-            job.setOutputValueClass(Mutation.class);
-
-            if (!useMapOnly) {
-                job.setMapOutputKeyClass(BulkIngestKey.class);
-                job.setMapOutputValueClass(Value.class);
-
-                if (useCombiner) {
-                    // Dedupe combiner will remove dupes and reset timestamps
-                    // Note: to guarantee the combiner runs we need the min combine splits to be 1
-                    job.getConfiguration().setInt("min.num.spills.for.combine", 1);
-                    job.getConfiguration().setClass(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
-                    job.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
-                }
-
-                if (useInlineCombiner) {
-                    // The dedupe context writer invokes the BulkIngestKeyDedupeCombiner.
-                    // We are running the DedupeContextWriter in the context writer stream instead of using a combiner for performance reasons
-                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
-                    job.getConfiguration().setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
-                } else {
-                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
-                }
-                job.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
-
-                // Aggregating reducer will remove dupes for each reduce task and reset the reset timestamps
-                // The reducer will take care of translating from BulkIngestKeys to Mutations by using the LiveContextWriter
-                job.getConfiguration().setClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, LiveContextWriter.class, ContextWriter.class);
-                job.getConfiguration().setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
-                job.setReducerClass(BulkIngestKeyAggregatingReducer.class);
-            } else {
-                job.setMapOutputKeyClass(Text.class);
-                job.setMapOutputValueClass(Mutation.class);
-
-                // The dedupe context writer invokes the BulkIngestKeyDedupeCombiner, and the aggregating context writer
-                // invokes the BulkIngestKeyAggregatingReducer. The LiveContextWriter will take care of translating from BulkIngestKeys to Mutations
-                job.getConfiguration().setBoolean(EventMapper.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
-
-                if (useCombiner || useInlineCombiner) {
-                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
-                    job.getConfiguration().setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
-                } else {
-                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
-                }
-
-                job.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, AggregatingContextWriter.class, ContextWriter.class);
-                job.getConfiguration().setClass(AggregatingContextWriter.CONTEXT_WRITER_CLASS, LiveContextWriter.class, ContextWriter.class);
-            }
-
-        } else {
-            job.setMapOutputKeyClass(BulkIngestKey.class);
-            job.setMapOutputValueClass(Value.class);
-            job.setOutputKeyClass(BulkIngestKey.class);
-            job.setOutputValueClass(Value.class);
-
-            if (!useMapOnly) {
-                if (useCombiner) {
-                    // Dedupe combiner will remove dupes and reset timestamps
-                    // Note: to guarantee the combiner runs we need the min combine splits to be 1
-                    job.getConfiguration().setInt("min.num.spills.for.combine", 1);
-                    job.getConfiguration().setClass(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
-                    job.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
-                }
-
-                if (useInlineCombiner) {
-                    // The dedupe context writer invokes the BulkIngestKeyDedupeCombiner.
-                    // We are running the DedupeContextWriter in the context writer stream instead of using a combiner for performance reasons
-                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
-                    job.getConfiguration().setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
-                } else {
-                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
-                }
-                job.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
-
-                // Aggregating reducer will remove dupes for each reduce task and reset the reset timestamps
-                job.getConfiguration().setClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
-                job.getConfiguration().setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
-                job.setReducerClass(BulkIngestKeyAggregatingReducer.class);
-            } else {
-                // The dedupe context writer invokes the BulkIngestKeyDedupeCombiner, and the aggregating context writer
-                // invokes the BulkIngestKeyAggregatingReducer. The LiveContextWriter will take care of translating from BulkIngestKeys to Mutations
-                job.getConfiguration().setBoolean(EventMapper.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
-
-                if (useCombiner || useInlineCombiner) {
-                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
-                    job.getConfiguration().setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
-                } else {
-                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
-                }
-
-                job.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, AggregatingContextWriter.class, ContextWriter.class);
-                job.getConfiguration().setClass(AggregatingContextWriter.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
-            }
-        }
+        configureContextWriters(job);
 
         // If only doing a map phase, then no reduce tasks to run
         if (useMapOnly) {
@@ -1058,6 +960,177 @@ public class IngestJob implements Tool {
             // this could return empty string, if the feature is enabled, but no entries in the metadata table
             // if it didn't throw RuntimeException, it found a valid cache file
             job.getConfiguration().set(NumShards.PREFETCHED_MULTIPLE_NUMSHARDS_CONFIGURATION, multipleNumShardsConfig == null ? "" : multipleNumShardsConfig);
+        }
+    }
+
+    /**
+     * Configure map/combiner/reducer output types and {@link ContextWriter} chains for the active job mode. Uses the two-tier + streaming writers by default,
+     * falling back to the deprecated legacy {@link AbstractContextWriter} chain when {@code -useLegacyContextWriters} or
+     * {@link ContextWriter#LEGACY_CONTEXT_WRITERS} is enabled.
+     *
+     * @param job
+     *            the MapReduce job to configure
+     */
+    protected void configureContextWriters(Job job) {
+        if (useMapOnly && !outputMutations) {
+            throw new IllegalArgumentException("Cannot do bulk ingest mapOnly (i.e. without the reduce phase). Bulk ingest requires sorted keys.");
+        }
+
+        Configuration jobConf = job.getConfiguration();
+        boolean legacy = useLegacyContextWriters || jobConf.getBoolean(ContextWriter.LEGACY_CONTEXT_WRITERS, false);
+        if (legacy) {
+            jobConf.setBoolean(ContextWriter.LEGACY_CONTEXT_WRITERS, true);
+            log.info("Using legacy ContextWriter implementations (" + ContextWriter.LEGACY_CONTEXT_WRITERS + "=true)");
+            configureLegacyContextWriters(job);
+        } else {
+            configureTieredContextWriters(job);
+        }
+    }
+
+    protected void configureTieredContextWriters(Job job) {
+        Configuration jobConf = job.getConfiguration();
+        boolean hasTableCacheConfig = AbstractCrossEventCombiningContextWriter.hasTableCacheConfiguration(jobConf);
+        boolean mapperChecksConstraints = EventMapper.class.isAssignableFrom(mapper);
+
+        if (outputMutations) {
+            job.setOutputKeyClass(Text.class);
+            job.setOutputValueClass(Mutation.class);
+        } else {
+            job.setOutputKeyClass(BulkIngestKey.class);
+            job.setOutputValueClass(Value.class);
+        }
+
+        if (!useMapOnly) {
+            job.setMapOutputKeyClass(BulkIngestKey.class);
+            job.setMapOutputValueClass(Value.class);
+
+            if (useCombiner && useInlineCombiner) {
+                log.warn("Using both an inline combiner AND a map-reduce combiner...perhaps only one is needed");
+            } else if (useCombiner) {
+                log.info("Using a combiner.  Consider using 'useInlineCombiner' instead");
+            } else if (useInlineCombiner) {
+                log.info("Using an inline combiner");
+            }
+
+            if (useCombiner) {
+                jobConf.setInt("min.num.spills.for.combine", 1);
+                jobConf.setClass(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CLASS, StreamingBulkContextWriter.class, ContextWriter.class);
+                jobConf.setBoolean(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CHECK_CONSTRAINTS, !mapperChecksConstraints);
+                job.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
+            }
+
+            // Tier 1 transactional event staging -> optional Tier 2 cross-event inline combiner -> StreamingBulkContextWriter
+            jobConf.setClass(EventMapper.CONTEXT_WRITER_CLASS, EventStagingContextWriter.class, ChainedContextWriter.class);
+            if (useInlineCombiner) {
+                jobConf.setClass(EventStagingContextWriter.CONTEXT_WRITER_CLASS, InlineCombiningContextWriter.class, ContextWriter.class);
+                jobConf.set(InlineCombiningContextWriter.COMBINE_SCOPE, InlineCombiningContextWriter.CombineScope.ALL_TABLES.name());
+                jobConf.setClass(InlineCombiningContextWriter.CONTEXT_WRITER_CLASS, StreamingBulkContextWriter.class, ContextWriter.class);
+            } else if (hasTableCacheConfig) {
+                jobConf.setClass(EventStagingContextWriter.CONTEXT_WRITER_CLASS, InlineCombiningContextWriter.class, ContextWriter.class);
+                jobConf.set(InlineCombiningContextWriter.COMBINE_SCOPE, InlineCombiningContextWriter.CombineScope.CACHED_TABLES_ONLY.name());
+                jobConf.setClass(InlineCombiningContextWriter.CONTEXT_WRITER_CLASS, StreamingBulkContextWriter.class, ContextWriter.class);
+            } else {
+                jobConf.setClass(EventStagingContextWriter.CONTEXT_WRITER_CLASS, StreamingBulkContextWriter.class, ContextWriter.class);
+            }
+
+            // Reducer writes directly via streaming sink (preserving sorted order without per-key commits)
+            Class<? extends ContextWriter<?,?>> reducerWriter = outputMutations ? StreamingLiveContextWriter.class : StreamingBulkContextWriter.class;
+            jobConf.setClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, reducerWriter, ContextWriter.class);
+            jobConf.setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
+            jobConf.setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CHECK_CONSTRAINTS, !mapperChecksConstraints);
+            job.setReducerClass(BulkIngestKeyAggregatingReducer.class);
+        } else {
+            // Live mapOnly: single Tier 2 CrossEventAggregatingContextWriter -> StreamingLiveContextWriter
+            job.setMapOutputKeyClass(Text.class);
+            job.setMapOutputValueClass(Mutation.class);
+            jobConf.setBoolean(EventMapper.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
+
+            if (useCombiner && !useInlineCombiner) {
+                log.warn("mapOnly mode runs inline aggregation; -useCombiner is handled by CrossEventAggregatingContextWriter");
+            }
+
+            jobConf.setClass(EventMapper.CONTEXT_WRITER_CLASS, EventStagingContextWriter.class, ChainedContextWriter.class);
+            jobConf.setClass(EventStagingContextWriter.CONTEXT_WRITER_CLASS, CrossEventAggregatingContextWriter.class, ContextWriter.class);
+            jobConf.setClass(CrossEventAggregatingContextWriter.CONTEXT_WRITER_CLASS, StreamingLiveContextWriter.class, ContextWriter.class);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    protected void configureLegacyContextWriters(Job job) {
+        if (useCombiner || useInlineCombiner) {
+            job.getConfiguration().setBoolean(BulkIngestKeyDedupeCombiner.USING_COMBINER, true);
+            if (useCombiner && useInlineCombiner) {
+                log.warn("Using both an inline combiner AND a map-reduce combiner...perhaps only one is needed");
+            } else if (useCombiner) {
+                log.info("Using a combiner.  Consider using 'useInlineCombiner' instead");
+            } else {
+                log.info("Using an inline combiner");
+            }
+        }
+
+        if (outputMutations) {
+            job.setOutputKeyClass(Text.class);
+            job.setOutputValueClass(Mutation.class);
+
+            if (!useMapOnly) {
+                job.setMapOutputKeyClass(BulkIngestKey.class);
+                job.setMapOutputValueClass(Value.class);
+
+                if (useCombiner) {
+                    job.getConfiguration().setInt("min.num.spills.for.combine", 1);
+                    job.getConfiguration().setClass(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
+                    job.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
+                }
+
+                if (useInlineCombiner) {
+                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
+                    job.getConfiguration().setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
+                } else {
+                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
+                }
+                job.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
+
+                job.getConfiguration().setClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, LiveContextWriter.class, ContextWriter.class);
+                job.getConfiguration().setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
+                job.setReducerClass(BulkIngestKeyAggregatingReducer.class);
+            } else {
+                job.setMapOutputKeyClass(Text.class);
+                job.setMapOutputValueClass(Mutation.class);
+                job.getConfiguration().setBoolean(EventMapper.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
+
+                if (useCombiner || useInlineCombiner) {
+                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
+                    job.getConfiguration().setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
+                } else {
+                    job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
+                }
+
+                job.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, AggregatingContextWriter.class, ContextWriter.class);
+                job.getConfiguration().setClass(AggregatingContextWriter.CONTEXT_WRITER_CLASS, LiveContextWriter.class, ContextWriter.class);
+            }
+        } else {
+            job.setMapOutputKeyClass(BulkIngestKey.class);
+            job.setMapOutputValueClass(Value.class);
+            job.setOutputKeyClass(BulkIngestKey.class);
+            job.setOutputValueClass(Value.class);
+
+            if (useCombiner) {
+                job.getConfiguration().setInt("min.num.spills.for.combine", 1);
+                job.getConfiguration().setClass(BulkIngestKeyDedupeCombiner.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
+                job.setCombinerClass(BulkIngestKeyDedupeCombiner.class);
+            }
+
+            if (useInlineCombiner) {
+                job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, DedupeContextWriter.class, ChainedContextWriter.class);
+                job.getConfiguration().setClass(DedupeContextWriter.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ContextWriter.class);
+            } else {
+                job.getConfiguration().setClass(EventMapper.CONTEXT_WRITER_CLASS, TableCachingContextWriter.class, ChainedContextWriter.class);
+            }
+            job.getConfiguration().setClass(TableCachingContextWriter.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
+
+            job.getConfiguration().setClass(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_CLASS, BulkContextWriter.class, ContextWriter.class);
+            job.getConfiguration().setBoolean(BulkIngestKeyAggregatingReducer.CONTEXT_WRITER_OUTPUT_TABLE_COUNTERS, tableCounters);
+            job.setReducerClass(BulkIngestKeyAggregatingReducer.class);
         }
     }
 

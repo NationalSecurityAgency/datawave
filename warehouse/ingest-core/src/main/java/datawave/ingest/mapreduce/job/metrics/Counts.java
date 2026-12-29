@@ -65,6 +65,21 @@ public class Counts<K> {
     }
 
     /**
+     * Discard all currently stored counts without flushing.
+     */
+    public void clear() {
+        flushLock.lock();
+        try {
+            if (!counts.isEmpty()) {
+                counts = mapMaker.makeMap();
+                numRecords.set(0);
+            }
+        } finally {
+            flushLock.unlock();
+        }
+    }
+
+    /**
      * Flush the currently stored counts with the given operation.
      *
      * @param flushOp

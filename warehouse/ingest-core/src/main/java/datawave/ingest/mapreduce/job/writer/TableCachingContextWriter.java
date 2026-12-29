@@ -24,7 +24,9 @@ import datawave.ingest.mapreduce.job.reduce.BulkIngestKeyDedupeCombiner;
  * aggregated as the entries are received. This cache will cache values across calls to commit, which means that entries are aggregated across events (see
  * EventMapper contextWriter commit calls).
  *
+ * @deprecated Retained as-is for legacy fallback ({@code ingest.context.writer.legacy=true}). Use {@link InlineCombiningContextWriter} instead.
  */
+@Deprecated
 public class TableCachingContextWriter extends AbstractContextWriter<BulkIngestKey,Value> implements ChainedContextWriter<BulkIngestKey,Value> {
 
     // THe property used for to configure the next writer in the chain

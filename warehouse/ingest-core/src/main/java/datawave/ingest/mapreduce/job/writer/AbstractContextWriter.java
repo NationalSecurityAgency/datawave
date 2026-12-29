@@ -29,7 +29,10 @@ import datawave.ingest.mapreduce.job.statsd.StatsDHelper;
  *            The output key
  * @param <OV>
  *            The output value
+ * @deprecated Retained as-is for legacy fallback ({@code ingest.context.writer.legacy=true}). New code should use {@link AbstractStreamingContextWriter},
+ *             {@link EventStagingContextWriter}, {@link InlineCombiningContextWriter}, or {@link CrossEventAggregatingContextWriter}.
  */
+@Deprecated
 public abstract class AbstractContextWriter<OK,OV> extends StatsDHelper implements ContextWriter<OK,OV> {
 
     public static final String CONTEXT_WRITER_COUNTERS = "context.writer.counters";
