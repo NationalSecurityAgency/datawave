@@ -1,251 +1,135 @@
 # Tablet Extent Checker
 
-This project contains a server utility tool for identifying tablets in a table that are candidates for compaction.
+Finds tablets whose files contain data outside the tablet's extent, and either prints the commands to compact them or compacts them for you.
 
-## Building the tool
+This happens because splitting a tablet does not rewrite its files. The new tablets keep referencing the original files, including rows that now belong to other tablets, until a compaction rewrites them.
 
-Building the tool is done with the following command. To run unit tests, omit `-DskipTests`.
+## Quick start
 
 ```bash
-$ mvn clean install -DskipTests
+# Build (requires JDK 17)
+mvn clean install -DskipTests
+
+# Install
+cp target/check-tablet-extents.jar "$ACCUMULO_HOME/lib/"
+
+# List recommended compactions for a table. This does not change anything.
+accumulo table check-tablets -t myTable
 ```
 
-This will create the executable jar `target/check-tablet-extents.jar`.
+## Build
 
-## Running the tool
-
-Copy the jar to the Accumulo lib folder:
+Run Maven from this directory with JDK 17:
 
 ```bash
-$ cp path/to/check-tablet-extents.jar $ACCUMULO_HOME/lib
+mvn clean install -DskipTests
 ```
 
-Then use the following command:
+This creates `target/check-tablet-extents.jar`. Leave out `-DskipTests` to run the tests, which start a small local Accumulo cluster and take a few minutes.
+
+## Install
+
+Copy the jar to Accumulo's `lib` directory on the host where you will run the tool:
 
 ```bash
-$ accumulo check-tablets <options>
+cp target/check-tablet-extents.jar "$ACCUMULO_HOME/lib/"
 ```
 
-or
+The tool connects using the `accumulo.properties` file on Accumulo's classpath. To use a different file, pass its `file://` URL:
 
 ```bash
-$ accumulo datawave.TabletExtentChecker <options>
+ACCUMULO_JAVA_OPTS="-Daccumulo.properties=file:///path/to/accumulo.properties" \
+    accumulo table check-tablets -t myTable
 ```
 
-
-Use the `--help` option to list all available options:
+## Run
 
 ```bash
-$ accumulo check-tablets -h
+accumulo table check-tablets -t <table> [options]
 ```
 
-or
+You can also run it by class name: `accumulo datawave.TabletExtentChecker -t <table> [options]`.
 
-```bash
-$ accumulo datawave.TabletExtentChecker -h
-```
+### Options
 
-Output:
+| Option | Description |
+|---|---|
+| `-t`, `--table` | **Required.** The table to check. |
+| `-b`, `--begin` | Start row of the range to check (exclusive). Defaults to the start of the table. |
+| `-e`, `--end` | End row of the range to check (inclusive). Defaults to the end of the table. |
+| `-m`, `--merge`, `--merge-extents` | Combine neighboring tablets into a single compaction range. |
+| `-c`, `--compact` | Compact the tablets instead of printing commands. |
+| `-d`, `--debug` | Also print the tablet extent and the first and last row of each file examined. |
+| `-q`, `--quiet` | Print only errors. |
+| `-o <key>=<value>` | Override an `accumulo.properties` setting. Can be repeated. |
+| `-h`, `--help` | Show the help. |
 
-```bash
-Usage: TabletExtentChecker [options]
-  Options:
-    -b, --begin
-      The starting row (exclusive) of the range of tablets to scan
-    -c, --compact
-      Compact the tablets
-      Default: false
-    -d, --debug
-      Display tool debug info
-      Default: false
-    -e, --end
-      The ending row (inclusive) of the range of tablets to scan
-    -h, -?, --help, -help
+### What to know before using them
 
-    -m, --merge, --merge-extents
-      Merges suggested compaction ranges for neighboring compactable tablets
-      Default: false
-    -p, -props, --props
-      Sets path to accumulo.properties.The classpath will be searched if this
-      property is not set
-  * -t, --table
-      The table name
-    -o
-      Overrides configuration set in accumulo.properties (but NOT system-wide
-      config set in Zookeeper). Expected format: -o <key>=<value>
-      Default: []
-```
+- **`--compact` starts immediately.** There is no confirmation prompt. Run the tool without it first to see what would be compacted.
+- `--compact` waits for each compaction to finish before starting the next, so it can take a long time on large tables.
+- `--merge-extents` means fewer, larger compactions. If every tablet needs compaction, the result is one compaction of the whole table.
+- `--begin` and `--end` select whole tablets. Any tablet that overlaps the range is checked, so a recommended compaction can extend past the rows you gave.
+- `--quiet` also hides the recommended commands and `--debug` output, so it is mainly useful with `--compact`. Accumulo's own log messages still appear.
 
+## Examples
 
-The tool will list a set of recommended compaction commands if it finds any tablets that require compaction. 
-For example, given a table `chop_test` that has tablets with data outside the tablet extents for the following extents:
+These examples use a table named `chop_test`, split at `2500`, `5000` and `7500`, where every tablet needs compaction. Accumulo's log messages are left out of the output.
 
-- Start: null, End: "2500"
-- Start: "2500", End: "5000"
-- Start: "5000", End: "7500"
-- Start: "7500", End: null
+### List recommended compactions
 
-
-You can expect the following output:
-```bash
-$ accumulo check-tablets -p $ACCUMULO_HOME/conf/accumulo.properties -t chop_test
-2026-07-10T09:17:10,431 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.ZStandardCodec
-2026-07-10T09:17:10,433 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.LzoCodec
-2026-07-10T09:17:10,434 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.BZip2Codec
-2026-07-10T09:17:10,436 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.accumulo.core.file.rfile.bcfile.IdentityCodec
-2026-07-10T09:17:10,437 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.Lz4Codec
-2026-07-10T09:17:10,438 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.SnappyCodec
-2026-07-10T09:17:10,439 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-2026-07-10T09:17:10,441 [compress.CodecPool] INFO : Got brand-new compressor [.identity]
-2026-07-10T09:17:10,658 [zlib.ZlibFactory] INFO : Successfully loaded & initialized native-zlib library
-2026-07-10T09:17:10,658 [compress.CodecPool] INFO : Got brand-new decompressor [.deflate]
-2026-07-10T09:17:10,659 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-Extent: 1;2500<
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1;5000;2500
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1;7500;5000
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1<;7500
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
+```console
+$ accumulo table check-tablets -t chop_test
 compact -t chop_test -e 2500
 compact -t chop_test -b 2500 -e 5000
 compact -t chop_test -b 5000 -e 7500
 compact -t chop_test -b 7500
-2026-07-10T09:17:10,709 [metrics.MetricsInfoImpl] INFO : micrometer metrics enabled: false
-2026-07-10T09:17:10,709 [metrics.MetricsInfoImpl] INFO : Closing metrics registry
 ```
-The tool recommended multiple compaction ranges for the table.
 
+Run the commands you want in the Accumulo shell, or use `--compact` to have the tool do it.
 
-If the option `--merge-extents` is specified, neighboring compactable tablet extents will be merged within the recommended compaction commands
-```bash
-accumulo check-tablets -p $ACCUMULO_HOME/conf/accumulo.properties -t chop_test --merge-extents
-2026-07-10T09:42:21,296 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.accumulo.core.file.rfile.bcfile.IdentityCodec
-2026-07-10T09:42:21,307 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.BZip2Codec
-2026-07-10T09:42:21,308 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.LzoCodec
-2026-07-10T09:42:21,309 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-2026-07-10T09:42:21,311 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.ZStandardCodec
-2026-07-10T09:42:21,312 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.SnappyCodec
-2026-07-10T09:42:21,313 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.Lz4Codec
-2026-07-10T09:42:21,316 [compress.CodecPool] INFO : Got brand-new compressor [.identity]
-2026-07-10T09:42:21,527 [zlib.ZlibFactory] INFO : Successfully loaded & initialized native-zlib library
-2026-07-10T09:42:21,527 [compress.CodecPool] INFO : Got brand-new decompressor [.deflate]
-2026-07-10T09:42:21,528 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-Extent: 1;2500<
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1;5000;2500
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1;7500;5000
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1<;7500
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
+### Combine neighboring tablets
+
+```console
+$ accumulo table check-tablets -t chop_test --merge-extents
 compact -t chop_test
-2026-07-10T09:42:21,578 [metrics.MetricsInfoImpl] INFO : micrometer metrics enabled: false
-2026-07-10T09:42:21,578 [metrics.MetricsInfoImpl] INFO : Closing metrics registry
 ```
-The compaction ranges with contiguous tablets have been combined. The tool recommended one command, `compact -t chop_test` which will compact the entire chop_test table.
 
+### Check part of a table
 
-If the options `-b 2500` and `-e 7500` are specified, only the suggestions for the rows ranging from 2500 to 7500 will be displayed:
-```bash
-accumulo check-tablets -p $ACCUMULO_HOME/conf/accumulo.properties -t chop_test -b 2500 -e 7500
-2026-07-10T09:46:22,218 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.accumulo.core.file.rfile.bcfile.IdentityCodec
-2026-07-10T09:46:22,231 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.BZip2Codec
-2026-07-10T09:46:22,233 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-2026-07-10T09:46:22,234 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.LzoCodec
-2026-07-10T09:46:22,238 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.Lz4Codec
-2026-07-10T09:46:22,240 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.SnappyCodec
-2026-07-10T09:46:22,243 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.ZStandardCodec
-2026-07-10T09:46:22,248 [compress.CodecPool] INFO : Got brand-new compressor [.identity]
-2026-07-10T09:46:22,461 [zlib.ZlibFactory] INFO : Successfully loaded & initialized native-zlib library
-2026-07-10T09:46:22,461 [compress.CodecPool] INFO : Got brand-new decompressor [.deflate]
-2026-07-10T09:46:22,461 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-Extent: 1;5000;2500
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1;7500;5000
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
+```console
+$ accumulo table check-tablets -t chop_test -b 2500 -e 7500
 compact -t chop_test -b 2500 -e 5000
 compact -t chop_test -b 5000 -e 7500
-2026-07-10T09:46:22,487 [metrics.MetricsInfoImpl] INFO : micrometer metrics enabled: false
-2026-07-10T09:46:22,487 [metrics.MetricsInfoImpl] INFO : Closing metrics registry
 ```
-If the --merge-extent option was used as well, the tool would have combined the extents and suggested: `compact -t chop_test -b 2500 -e 7500`.
 
+### Compact the tablets
 
-If the option `--compact` is specified, the tablets would be compacted automatically:
-```bash
-accumulo check-tablets -p $ACCUMULO_HOME/conf/accumulo.properties -t chop_test -c
-2026-07-10T10:03:56,040 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.LzoCodec
-2026-07-10T10:03:56,042 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.BZip2Codec
-2026-07-10T10:03:56,043 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.SnappyCodec
-2026-07-10T10:03:56,045 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.Lz4Codec
-2026-07-10T10:03:56,046 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.accumulo.core.file.rfile.bcfile.IdentityCodec
-2026-07-10T10:03:56,047 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.ZStandardCodec
-2026-07-10T10:03:56,048 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-2026-07-10T10:03:56,050 [compress.CodecPool] INFO : Got brand-new compressor [.identity]
-2026-07-10T10:03:56,266 [zlib.ZlibFactory] INFO : Successfully loaded & initialized native-zlib library
-2026-07-10T10:03:56,266 [compress.CodecPool] INFO : Got brand-new decompressor [.deflate]
-2026-07-10T10:03:56,266 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-Extent: 1;2500<
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1;5000;2500
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1;7500;5000
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
-Extent: 1<;7500
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
+In this output, `null` means the start or end of the table.
+
+```console
+$ accumulo table check-tablets -t chop_test --compact
 Compacting range from null-2500
 Compacting range from 2500-5000
 Compacting range from 5000-7500
 Compacting range from 7500-null
-2026-07-10T10:03:59,007 [metrics.MetricsInfoImpl] INFO : micrometer metrics enabled: false
-2026-07-10T10:03:59,007 [metrics.MetricsInfoImpl] INFO : Closing metrics registry
 ```
 
+Run the tool again to confirm that nothing is left to compact:
 
-We can verify that the compaction was successful by running the tool again:
-```bash
-accumulo check-tablets -p $ACCUMULO_HOME/conf/accumulo.properties -t chop_test
-2026-07-10T10:08:17,880 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-2026-07-10T10:08:17,892 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.LzoCodec
-2026-07-10T10:08:17,893 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.SnappyCodec
-2026-07-10T10:08:17,895 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.accumulo.core.file.rfile.bcfile.IdentityCodec
-2026-07-10T10:08:17,895 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.ZStandardCodec
-2026-07-10T10:08:17,896 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.BZip2Codec
-2026-07-10T10:08:17,898 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.Lz4Codec
-2026-07-10T10:08:17,900 [compress.CodecPool] INFO : Got brand-new compressor [.identity]
-2026-07-10T10:08:18,123 [zlib.ZlibFactory] INFO : Successfully loaded & initialized native-zlib library
-2026-07-10T10:08:18,123 [compress.CodecPool] INFO : Got brand-new decompressor [.deflate]
-2026-07-10T10:08:18,124 [bcfile.CompressionAlgorithm] INFO : Trying to load codec class org.apache.hadoop.io.compress.DefaultCodec
-Extent: 1;2500<
-First key: 0000 cf:cq [] 1783674529729 false
-Last key: 2500 cf:cq [] 1783674529729 false
-Extent: 1;5000;2500
-First key: 2501 cf:cq [] 1783674529729 false
-Last key: 5000 cf:cq [] 1783674529729 false
-Extent: 1;7500;5000
-First key: 5001 cf:cq [] 1783674529729 false
-Last key: 7500 cf:cq [] 1783674529729 false
-Extent: 1<;7500
-First key: 7501 cf:cq [] 1783674529729 false
-Last key: 9999 cf:cq [] 1783674529729 false
+```console
+$ accumulo table check-tablets -t chop_test
 No candidates suitable for compaction.
-2026-07-10T10:08:18,191 [metrics.MetricsInfoImpl] INFO : micrometer metrics enabled: false
-2026-07-10T10:08:18,191 [metrics.MetricsInfoImpl] INFO : Closing metrics registry
 ```
-We can see that the tablets now only contain rows within their respective extents, and the tool outputs a message that there are no compactable tablets.
+
+### See why a tablet was recommended
+
+```console
+$ accumulo table check-tablets -t chop_test -b 2500 -e 5000 --debug
+Extent: 1;5000;2500
+First row: 0000
+Last row: 9999
+compact -t chop_test -b 2500 -e 5000
+```
+
+Extents are shown as `<table id>;<end row>;<previous end row>`. This tablet covers rows after `2500` up to `5000`, but its file contains rows `0000` to `9999`, so it needs compaction. The tool stops checking a tablet at the first file with data outside its extent, so not every file may be listed.
