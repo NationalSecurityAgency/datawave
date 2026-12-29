@@ -2,20 +2,17 @@ package datawave;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
-import org.apache.accumulo.core.cli.ConfigOpts;
+import org.apache.accumulo.core.cli.ServerOpts;
 import org.apache.accumulo.core.client.AccumuloException;
 import org.apache.accumulo.core.client.AccumuloSecurityException;
 import org.apache.accumulo.core.client.TableNotFoundException;
 import org.apache.accumulo.core.client.admin.TableOperations;
 import org.apache.accumulo.core.clientImpl.ClientContext;
 import org.apache.accumulo.core.conf.ConfigurationCopy;
-import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.TableId;
 import org.apache.accumulo.core.dataImpl.KeyExtent;
 import org.apache.accumulo.core.file.FileOperations;
@@ -24,11 +21,14 @@ import org.apache.accumulo.core.metadata.StoredTabletFile;
 import org.apache.accumulo.core.metadata.schema.TabletMetadata;
 import org.apache.accumulo.core.metadata.schema.TabletsMetadata;
 import org.apache.accumulo.core.spi.crypto.NoCryptoServiceFactory;
+import org.apache.accumulo.core.util.RowRangeUtil;
 import org.apache.accumulo.server.ServerContext;
+import org.apache.accumulo.start.spi.CommandGroup;
+import org.apache.accumulo.start.spi.CommandGroups;
 import org.apache.accumulo.start.spi.KeywordExecutable;
-import org.apache.accumulo.tserver.tablet.Tablet;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.Text;
 
 import com.beust.jcommander.IStringConverter;
@@ -54,10 +54,10 @@ public final class TabletExtentChecker implements KeywordExecutable {
     }
 
     /**
-     * Represents a set of options that can parsed and used via {@link TabletExtentChecker#execute(String[])}. ConfigOpts provides getSiteConfiguration() to be
-     * used to create ServerContext
+     * Represents a set of options that can be parsed and used via {@link TabletExtentChecker#execute(String[])}. ServerOpts provides getSiteConfiguration() to
+     * be used to create ServerContext
      */
-    public static class Opts extends ConfigOpts {
+    public static class Opts extends ServerOpts {
         @Parameter(names = {"-t", "--table"}, description = "The table name", required = true)
         public String tableName = null;
 
@@ -76,11 +76,18 @@ public final class TabletExtentChecker implements KeywordExecutable {
         @Parameter(names = {"-d", "--debug"}, description = "Display tool debug info")
         public boolean debug = false;
 
+        @Parameter(names = {"-q", "--quiet"}, description = "Quiet output - only shows errors")
+        public boolean quiet = false;
+
         /**
-         * Parse the given arguments array and populate this {@link Opts}.
+         * Parse the given arguments array and populate this {@link Opts}. Prints the usage and exits if the arguments are invalid or help is requested.
          *
+         * @param programName
+         *            unused, the usage always displays the simple name of {@link TabletExtentChecker}
          * @param args
-         *            the arguments to parse.
+         *            the arguments to parse
+         * @param others
+         *            unused
          */
         @Override
         public void parseArgs(String programName, String[] args, Object... others) {
@@ -101,13 +108,20 @@ public final class TabletExtentChecker implements KeywordExecutable {
         }
     }
 
-
     /**
-     * @return the keyword to use this tool on the command line using $ accumulo {keyword}
+     * @return the keyword to use this tool on the command line.
      */
     @Override
     public String keyword() {
         return "check-tablets";
+    }
+
+    /**
+     * @return the command group this tool is listed under on the command line
+     */
+    @Override
+    public CommandGroup commandGroup() {
+        return CommandGroups.TABLE;
     }
 
     /**
@@ -123,217 +137,217 @@ public final class TabletExtentChecker implements KeywordExecutable {
     }
 
     /**
-     * Parses the user-provided arguments and prints out recommended ranges for compaction.
+     * Parses the user-provided arguments and either prints out recommended compaction commands, or compacts the tablets if {@code --compact} was specified.
      *
      * @param args
      *            the arguments
      * @throws AccumuloException
-     *             if an error occurs while connecting to Accumulo
+     *             if an error occurs while communicating with Accumulo
      * @throws TableNotFoundException
      *             if the specified table does not exist
      * @throws IOException
-     *             if an error occurs while reading the client properties file
+     *             if an error occurs while reading the tablets' files
+     * @throws AccumuloSecurityException
+     *             if the user does not have permission to compact the table
      */
     @Override
     public void execute(String[] args) throws AccumuloException, TableNotFoundException, IOException, AccumuloSecurityException {
-        // Parse the arguments.
         Opts opts = new Opts();
-
         opts.parseArgs(TabletExtentChecker.class.getName(), args);
-
-        try (ServerContext context = new ServerContext(opts.getSiteConfiguration())) {
-            // Fetch the recommended tablet ranges to compact.
-            checkTablets(context, opts);
-        }
+        new CompactionFinder(opts).run();
     }
 
     /**
-     *
-     * @param context
-     *             the context to use when connecting to Accumulo
-     * @param opts
-     *             the Opts object providing options to configure the tool
-     * @throws AccumuloException
-     *             if an error occurs while connecting to Accumulo
-     * @throws TableNotFoundException
-     *             if the specified table does not exist
-     * @throws IOException
-     *             if an error occurs while reading the client properties file
-     * @throws AccumuloSecurityException
-     *             if an error occurs during authentication
+     * Finds tablet extents that require compaction, and if directed, compacts them.
      */
-    public static void checkTablets(ClientContext context, Opts opts) throws AccumuloException, TableNotFoundException, IOException, AccumuloSecurityException {
-        List<Pair<Text,Text>> compactionExtents = findCompactableTablets(context, opts);
+    static class CompactionFinder {
 
-        // Print a message when compactionExtents is empty
-        if (compactionExtents.isEmpty()) {
-            System.out.println("No candidates suitable for compaction.");
-        } else {
-            for (Pair<Text,Text> pair : compactionExtents) {
-                Text startRow = pair.getLeft();
-                Text endRow = pair.getRight();
-                if (opts.compactTablets) {
-                    System.out.println("Compacting range from " + startRow + "-" + endRow);
-                    context.tableOperations().compact(opts.tableName, startRow, endRow, true, true);
-                } else {
-                    System.out.println("compact -t " + opts.tableName + formatArg("-b", startRow) + formatArg("-e", endRow));
+        /**
+         * The user-supplied options.
+         */
+        private final Opts opts;
+
+        CompactionFinder(Opts opts) {
+            this.opts = opts;
+        }
+
+        void run() throws TableNotFoundException, AccumuloException, AccumuloSecurityException, IOException {
+            try (ServerContext context = new ServerContext(opts.getSiteConfiguration())) {
+                List<Pair<Text,Text>> compactionExtents = findCompactableTablets(context);
+
+                if (compactionExtents.isEmpty()) {
+                    print("No candidates suitable for compaction.");
+                    return;
+                }
+
+                for (Pair<Text,Text> extent : compactionExtents) {
+                    compactOrRecommend(context, extent.getLeft(), extent.getRight());
                 }
             }
         }
-    }
 
-    /**
-     * Return the given value formatted as an argument snippet if the value is not null.
-     *
-     * @param arg
-     *            the argument option
-     * @param value
-     *            the value
-     * @return the formatted arg to value command snippet if the value is not null, otherwise returns an empty string
-     */
-    private static String formatArg(String arg, Text value) {
-        if (value == null) {
-            return "";
-        } else {
-            return " " + arg + " " + value;
+        /**
+         * Compacts the given range if {@code --compact} was specified, otherwise prints the command that would compact it.
+         *
+         * @param context
+         *            the context to use when connecting to Accumulo
+         * @param startRow
+         *            the starting row of the range
+         * @param endRow
+         *            the end row of the range
+         */
+        private void compactOrRecommend(ServerContext context, Text startRow, Text endRow)
+                        throws TableNotFoundException, AccumuloException, AccumuloSecurityException {
+            if (opts.compactTablets) {
+                print("Compacting range from " + startRow + "-" + endRow);
+                context.tableOperations().compact(opts.tableName, startRow, endRow, true, true);
+            } else {
+                print("compact -t " + opts.tableName + formatArg("-b", startRow) + formatArg("-e", endRow));
+            }
         }
-    }
 
-    /**
-     * Returns a list of pairs consisting of the extents of tablets that require compaction.
-     *
-     * @param context
-     *         the context to use when connecting to Accumulo
-     * @param opts
-     *         the Opts object providing options to configure the tool
-     * @return the list of tablet boundaries recommended for compaction
-     * @throws AccumuloException
-     *             if an error occurs while connecting to Accumulo
-     * @throws TableNotFoundException
-     *             if the specified table does not exist
-     * @throws IOException
-     *             if an error occurs while reading the client properties file
-     */
-    static List<Pair<Text,Text>> findCompactableTablets(ClientContext context, Opts opts) throws AccumuloException, TableNotFoundException, IOException {
-        List<Pair<Text,Text>> compactionExtents = new ArrayList<>();
+        /**
+         * Finds the tablets overlapping the user-provided range that have at least one file whose first or last row is outside the tablet's extent. If
+         * {@code --merge-extents} was specified, the extents of neighboring compactable tablets are merged.
+         *
+         * @param context
+         *            the context to use when connecting to Accumulo
+         * @return the ranges to compact in tablet order, as pairs of start row (exclusive) and end row (inclusive), where a null row is unbounded. Empty if no
+         *         tablets require compaction
+         */
+        List<Pair<Text,Text>> findCompactableTablets(ServerContext context) throws AccumuloException, TableNotFoundException, IOException {
+            List<Pair<Text,Text>> compactionExtents = new ArrayList<>();
 
-        TableId tableId = getTableId(context, opts.tableName);
-        // Fetch the metadata for all tablets in the given table whose extents overlap with the user provided range of tablets to scan.
-        try (TabletsMetadata tablets = context.getAmple().readTablets().forTable(tableId).overlapping(opts.beginRow, false, opts.endRow)
-                        .fetch(TabletMetadata.ColumnType.PREV_ROW, TabletMetadata.ColumnType.FILES).build()) {
-
-            // Tracks compaction ranges if we are merging extents.
-            boolean foundCompactableTablet = false;
-            Text compactionStart = null;
-            Text compactionEnd = null;
-
-            // Iterate over each tablet.
-            for (TabletMetadata tablet : tablets) {
-                // Determine whether the tablet needs compaction.
-                boolean tabletRequiresCompaction = tabletRequiresCompaction(context, opts.tableName, tablet, opts.debug);
-                KeyExtent extent = tablet.getExtent();
-
-                // The current tablet requires compaction.
-                if (tabletRequiresCompaction) {
-                    // If we are merging extents, update the current compaction start and end based on whether the previous tablet also required compaction.
-                    if (opts.mergeExtents) {
-                        // The previous tablet did not require compaction. Update the compaction range to reflect the current tablet.
-                        if (!foundCompactableTablet) {
-                            compactionStart = extent.prevEndRow();
-                            compactionEnd = extent.endRow();
-                            foundCompactableTablet = true;
-                        } else {
-                            // The previous tablet needs compaction, along with the current tablet. Update the end row.
-                            compactionEnd = extent.endRow();
-                        }
-                    } else {
+            TableId tableId = getTableId(context, opts.tableName);
+            ConfigurationCopy tableConf = new ConfigurationCopy(context.tableOperations().getConfiguration(opts.tableName));
+            // Fetch the metadata for all tablets in the given table whose extents overlap with the user provided range of tablets to scan.
+            try (TabletsMetadata tablets = context.getAmple().readTablets().forTable(tableId).overlapping(opts.beginRow, false, opts.endRow)
+                            .fetch(TabletMetadata.ColumnType.PREV_ROW, TabletMetadata.ColumnType.FILES).build()) {
+                for (TabletMetadata tablet : tablets) {
+                    if (tabletRequiresCompaction(context, tableConf, tablet)) {
+                        KeyExtent extent = tablet.getExtent();
                         compactionExtents.add(Pair.of(extent.prevEndRow(), extent.endRow()));
                     }
-                    // The current tablet does not require compaction.
+                }
+            }
+            return opts.mergeExtents ? mergeContiguousExtents(compactionExtents) : compactionExtents;
+        }
+
+        /**
+         * Merges neighboring extents, i.e. those where the end row of one is the start row of the next. The extents must be in tablet order.
+         *
+         * @param extents
+         *            the tablet extents
+         */
+        private static List<Pair<Text,Text>> mergeContiguousExtents(List<Pair<Text,Text>> extents) {
+            List<Pair<Text,Text>> merged = new ArrayList<>();
+            for (Pair<Text,Text> extent : extents) {
+                int last = merged.size() - 1;
+                // The end row is only null for the last tablet in the table, which is never followed by another extent.
+                if (last >= 0 && merged.get(last).getRight().equals(extent.getLeft())) {
+                    merged.set(last, Pair.of(merged.get(last).getLeft(), extent.getRight()));
                 } else {
-                    // We are merging tablet extents, and the previous tablet requires compaction.
-                    if (opts.mergeExtents && foundCompactableTablet) {
-                        // Add a new recommended compaction range and reset our compaction boundaries.
-                        compactionExtents.add(Pair.of(compactionStart, compactionEnd));
-                        compactionStart = null;
-                        compactionEnd = null;
-                        foundCompactableTablet = false;
-                    }
+                    merged.add(extent);
                 }
             }
-            // Handle case where last tablet needs compaction when we are merging extents.
-            if (opts.mergeExtents && foundCompactableTablet) {
-                compactionExtents.add(Pair.of(compactionStart, compactionEnd));
-            }
+            return merged;
         }
-        return compactionExtents;
-    }
 
-    /**
-     * Return the table ID for the given table
-     *
-     * @param context
-     *            the context to use when connecting to Accumulo
-     * @param tableName
-     *            the table name
-     * @return the table ID
-     */
-    private static TableId getTableId(ClientContext context, String tableName) {
-        TableOperations tableOperations = context.tableOperations();
-        if (tableOperations.exists(tableName)) {
-            return TableId.of(tableOperations.tableIdMap().get(tableName));
-        } else {
-            throw new IllegalArgumentException("Table " + tableName + " does not exist");
-        }
-    }
-
-    /**
-     * Return whether the given tablet requires compaction. This method represents a merging of the functions
-     * {@link org.apache.accumulo.tserver.tablet.CompactableUtils#getFirstAndLastKeys(Tablet, Set)} and
-     * {@link org.apache.accumulo.tserver.tablet.CompactableUtils#findChopFiles(KeyExtent, Map, Collection)} that is designed to return true as soon as we find
-     * an RFile that is empty, or whose first or last keys fall outside the tablet's extent.
-     *
-     * @param context
-     *            the context to use when connecting to Accumulo
-     * @param tableName
-     *            the tablet name
-     * @param tablet
-     *            the tablet metadata
-     * @param debug
-     *            the flag to control logging of this tool
-     * @return true if the tablet requires compaction, or false
-     */
-    private static boolean tabletRequiresCompaction(ClientContext context, String tableName, TabletMetadata tablet, boolean debug)
-                    throws AccumuloException, TableNotFoundException, IOException {
-        // Fetch the list of RFiles for the tablet.
-        ConfigurationCopy tableConf = new ConfigurationCopy(context.tableOperations().getConfiguration(tableName));
-        KeyExtent extent = tablet.getExtent();
-        Set<StoredTabletFile> allFiles = new HashSet<>(tablet.getFiles());
-        final FileOperations fileFactory = FileOperations.getInstance();
-
-        // Examine each file and determine whether any of them would be cleaned up/optimized by a compaction.
-        for (StoredTabletFile file : allFiles) {
-            FileSystem ns = FileSystem.get(file.getPath().toUri(), context.getHadoopConf());
-            try (FileSKVIterator openReader = fileFactory.newReaderBuilder().forFile(file.getPathStr(), ns, ns.getConf(), NoCryptoServiceFactory.NONE)
-                            .withTableConfiguration(tableConf).seekToBeginning().build()) {
-                Key first = openReader.getFirstKey();
-                Key last = openReader.getLastKey();
-
-                if (debug) {
-                    System.out.println("Extent: " + extent);
-                    System.out.println("First key: " + first);
-                    System.out.println("Last key: " + last);
-                }
-
-                // A tablet requires a compaction if any of the following are true:
-                // - The first key is outside the tablet's extent.
-                // - The last key is outside the tablet's extent.
-
-                if ((first != null && !extent.contains(first.getRow())) || (last != null && !extent.contains(last.getRow()))) {
+        /**
+         * Returns whether the given tablet requires compaction.
+         *
+         * @return true if the tablet requires compaction or false otherwise
+         */
+        private boolean tabletRequiresCompaction(ServerContext context, ConfigurationCopy tableConf, TabletMetadata tablet) throws IOException {
+            // A tablet may reference the same file multiple times with different fenced ranges. Only the distinct paths are needed.
+            Set<Path> allFiles = tablet.getFiles().stream().map(StoredTabletFile::getPath).collect(Collectors.toSet());
+            for (Path file : allFiles) {
+                if (hasRowsOutsideExtent(context, tableConf, file, tablet.getExtent())) {
                     return true;
                 }
             }
+            return false;
         }
-        return false;
+
+        /**
+         * Return whether the first or last row of the given file is outside the given extent.
+         */
+        private boolean hasRowsOutsideExtent(ServerContext context, ConfigurationCopy tableConf, Path file, KeyExtent extent) throws IOException {
+            FileSystem ns = FileSystem.get(file.toUri(), context.getHadoopConf());
+            try (FileSKVIterator openReader = FileOperations.getInstance().newReaderBuilder()
+                            .forFile(StoredTabletFile.of(file), ns, ns.getConf(), NoCryptoServiceFactory.NONE).withTableConfiguration(tableConf)
+                            .seekToBeginning().build()) {
+
+                FileSKVIterator.FileRange fileRange = openReader.getFileRange();
+                if (fileRange.empty) {
+                    return false;
+                }
+
+                Text first = fileRange.rowRange.getStartKey().getRow();
+                // The end key of a file's row range is exclusive, and is the last row with a zero byte appended.
+                Text last = new Text(RowRangeUtil.stripZeroTail(fileRange.rowRange.getEndKey().getRowData()).toArray());
+
+                debug("Extent: " + extent);
+                debug("First row: " + first);
+                debug("Last row: " + last);
+
+                return !extent.contains(first) || !extent.contains(last);
+            }
+        }
+
+        /**
+         * Return the given value formatted as an argument snippet if the value is not null.
+         *
+         * @param arg
+         *            the argument option
+         * @param value
+         *            the value
+         * @return the formatted arg to value command snippet if the value is not null, otherwise returns an empty string
+         */
+        private static String formatArg(String arg, Text value) {
+            return value == null ? "" : " " + arg + " " + value;
+        }
+
+        /**
+         * Return the table ID for the given table
+         *
+         * @param context
+         *            the context to use when connecting to Accumulo
+         * @param tableName
+         *            the table name
+         * @return the table ID
+         */
+        private static TableId getTableId(ClientContext context, String tableName) {
+            TableOperations tableOperations = context.tableOperations();
+            if (tableOperations.exists(tableName)) {
+                return TableId.of(tableOperations.tableIdMap().get(tableName));
+            } else {
+                throw new IllegalArgumentException("Table " + tableName + " does not exist");
+            }
+        }
+
+        /**
+         * Print the given message to the console if {@code --quiet} was not specified.
+         *
+         * @param message
+         *            the message
+         */
+        void print(String message) {
+            if (!opts.quiet) {
+                System.out.println(message);
+            }
+        }
+
+        /**
+         * Print the given message to the console if {@code --debug} was specified and {@code --quiet} was not.
+         *
+         * @param message
+         *            the message
+         */
+        void debug(String message) {
+            if (!opts.quiet && opts.debug) {
+                System.out.println(message);
+            }
+        }
     }
 }
