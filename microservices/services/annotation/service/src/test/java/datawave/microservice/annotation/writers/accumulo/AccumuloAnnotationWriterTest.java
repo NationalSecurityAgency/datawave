@@ -5,7 +5,6 @@ import static datawave.annotation.test.v1.AnnotationAssertions.assertAnnotations
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Collection;
@@ -38,7 +37,6 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.accumulo.inmemory.InMemoryInstance;
-import datawave.annotation.data.AnnotationUpdateException;
 import datawave.annotation.data.v1.AccumuloAnnotationSerializer;
 import datawave.annotation.data.v1.AccumuloAnnotationSourceSerializer;
 import datawave.annotation.data.v1.AnnotationDataAccess;
@@ -243,8 +241,9 @@ public class AccumuloAnnotationWriterTest {
         }
     }
 
+    /** Tests that an update is persisted with its reference even when the target annotation is absent. */
     @Test
-    public void testAnnotationWriterUpdateTargetNotFound() throws Exception {
+    public void testAnnotationWriterUpdateSucceedsWhenTargetIsMissing() throws Exception {
         AccumuloClient accumuloClient = accumuloConnectionFactory.getClient(AccumuloAnnotationWriter.USER_DN, AccumuloAnnotationWriter.EMPTY_PROXY_SERVERS,
                         AccumuloConnectionFactory.Priority.NORMAL, trackingMap);
         try {
@@ -252,10 +251,18 @@ public class AccumuloAnnotationWriterTest {
             accumuloClient.tableOperations().deleteRows(annotationSourceTableName, null, null);
 
             Annotation partialAnnotation = AnnotationTestDataUtil.generateTestAnnotation();
-            Annotation update = AnnotationUtils.injectUpdateReference(partialAnnotation, "nonexistentAnnotationId");
+            String targetAnnotationId = "nonexistentAnnotationId";
+            Annotation update = AnnotationUtils.injectUpdateReference(partialAnnotation, targetAnnotationId);
+            AnnotationDataAccess dao = accumuloAnnotationWriter.getDataAccess();
+            assertTrue(dao.getAnnotation(update.getShard(), update.getDataType(), update.getUid(), targetAnnotationId).isEmpty());
 
-            assertThrows(AnnotationUpdateException.class, () -> accumuloAnnotationWriter.write(update),
-                            "expected an update referencing a nonexistent target annotation id to fail");
+            Annotation writtenUpdate = accumuloAnnotationWriter.write(update).orElseThrow();
+            assertEquals(targetAnnotationId, writtenUpdate.getMetadataMap().get(AnnotationUtils.UPDATE_REFERENCE));
+
+            Annotation storedUpdate = dao
+                            .getAnnotation(writtenUpdate.getShard(), writtenUpdate.getDataType(), writtenUpdate.getUid(), writtenUpdate.getAnnotationId())
+                            .orElseThrow();
+            assertAnnotationsEqual(writtenUpdate, storedUpdate);
         } finally {
             accumuloConnectionFactory.returnClient(accumuloClient);
         }

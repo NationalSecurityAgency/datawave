@@ -119,6 +119,13 @@ public class AccumuloAnnotationWriter implements AnnotationWriter, AutoCloseable
         returnClientQuietly(connectionFactory, accumuloClient);
     }
 
+    /**
+     * Persists an annotation and its source in the truthmark tables, preserving any update reference without looking up its target.
+     *
+     * @param annotation
+     *            the annotation and source to persist
+     * @return the saved annotation with its source and generated ids, or an empty result if either write returns empty
+     */
     @Override
     public Optional<Annotation> write(Annotation annotation) {
         String annotationId = annotation.getAnnotationId();
@@ -152,8 +159,7 @@ public class AccumuloAnnotationWriter implements AnnotationWriter, AutoCloseable
             // let the data access layer assign the annotation identifier.
             Annotation finalAnnotation = annotation.toBuilder().clearAnnotationId().clearSegments().addAllSegments(writtenSegments).build();
 
-            // if this annotation carries a reference to another annotation it is updating, delegate to updateAnnotation so that the target
-            // annotation's existence is verified and the linkage is preserved. Otherwise, treat this as a new annotation.
+            // Preserve the update linkage without requiring the target annotation to exist in the writer's truthmark table.
             String updateTargetId = annotation.getMetadataMap().get(AnnotationUtils.UPDATE_REFERENCE);
             Optional<Annotation> result = StringUtils.isNotBlank(updateTargetId) ? annotationDataAccess.updateAnnotation(updateTargetId, finalAnnotation)
                             : annotationDataAccess.addAnnotation(finalAnnotation);

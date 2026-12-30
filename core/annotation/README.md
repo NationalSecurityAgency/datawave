@@ -2,6 +2,14 @@
 
 Provides a generic method to annotate portions of data stored in Datawave.
 
+## Annotation Updates
+
+`AnnotationDataAccess.updateAnnotation(targetAnnotationId, annotation)` saves a new annotation with
+`AnnotationUtils.UPDATE_REFERENCE` metadata linking it to the target id. It leaves the original annotation intact.
+The DAO does not look up the target or require it to exist in the table being written. This allows an update stored
+in `truthmark` to reference an annotation stored in `annotation`. Validation, id generation, and id conflict checks
+for the new annotation still apply through `addAnnotation`.
+
 ## Annotation Table Structure
 
 Annotations are encoded in Accumulo as follows.

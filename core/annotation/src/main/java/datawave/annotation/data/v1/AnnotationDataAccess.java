@@ -428,12 +428,12 @@ public class AnnotationDataAccess implements AnnotationReader, AnnotationWriter 
     /**
      * Writes a new annotation version that references an annotation id.
      * <p>
-     * This implementation logs a warning if {@code targetAnnotationId} does not exist for the document identified by the replacement annotation. It then
-     * injects an update reference into the replacement annotation and delegates to {@link #addAnnotation(Annotation)}. The original annotation remains stored;
-     * this method does not overwrite or delete it.
+     * This implementation injects an update reference into the replacement annotation and delegates to {@link #addAnnotation(Annotation)} without looking up
+     * {@code targetAnnotationId} or requiring it to exist in this store. Validation and id conflict checks for the new annotation still apply. The original
+     * annotation remains stored; this method does not overwrite or delete it.
      *
      * @param targetAnnotationId
-     *            the identifier for the existing annotation being updated
+     *            the identifier of the annotation referenced by the update
      * @param annotation
      *            the replacement annotation data to save as a new version
      * @return the saved update annotation, including generated annotation and segment ids
@@ -447,12 +447,6 @@ public class AnnotationDataAccess implements AnnotationReader, AnnotationWriter 
         String shard = annotation.getShard();
         String datatype = annotation.getDataType();
         String uid = annotation.getUid();
-
-        Optional<Annotation> targetAnnotation = getAnnotation(shard, datatype, uid, targetAnnotationId);
-        if (targetAnnotation.isEmpty()) {
-            log.warn("Unable to find annotation to update for document: " + shard + "/" + datatype + "/" + uid + " with referenced annotation id: "
-                            + targetAnnotationId);
-        }
 
         Annotation referenceAnnotation = AnnotationUtils.injectUpdateReference(annotation, targetAnnotationId);
 

@@ -65,6 +65,11 @@ health, discovery, scaling, file storage, and cutover.
 
 Users must possess the **AnnotationWriter** role to access the `POST` and `PUT` endpoints.
 
+The `PUT` endpoint checks that the target annotation is visible through federated reads before accepting the update.
+The Accumulo writer then saves the new version in `truthmark`, preserving the `AnnotationUtils.UPDATE_REFERENCE`
+metadata without looking up the target again. The target can reside in either `annotation` or `truthmark`;
+direct writer calls also accept references to targets absent from the writer's table. The original annotation is retained.
+
 * See [AnnotationControllerV1] class for details
 
 ### Successful response rewriting
