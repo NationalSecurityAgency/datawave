@@ -5,14 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
-import java.util.Collection;
 import java.util.Map;
-import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.apache.accumulo.core.data.Key;
 import org.apache.accumulo.core.data.Value;
@@ -22,6 +23,9 @@ import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.TaskInputOutputContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.LinkedListMultimap;
@@ -34,7 +38,6 @@ import datawave.data.hash.UID;
 import datawave.ingest.config.RawRecordContainerImpl;
 import datawave.ingest.data.RawRecordContainer;
 import datawave.ingest.data.TypeRegistry;
-import datawave.ingest.data.config.NormalizedContentInterface;
 import datawave.ingest.mapreduce.job.BulkIngestKey;
 import datawave.ingest.mapreduce.job.writer.AbstractContextWriter;
 import datawave.ingest.test.StandaloneTaskAttemptContext;
@@ -121,46 +124,68 @@ public class AnnotationHelperTest {
         assertArrayEquals(expectedTablePrioritiesWithTest, annotationHelper.getAnnotationTableLoaderPriorities(new int[] {1}));
     }
 
-    @Test
-    public void testProcess() throws IOException, InterruptedException, ParseException {
-        // create test event record wrapper with minimum set of fields required for creating annotation mutations
-        RawRecordContainer event = new EventWithShardId("20251107_1");
+    @ParameterizedTest
+    @MethodSource("engineRoutingCases")
+    public void testProcessEngineRouting(String configuredEngine, boolean expectTruthmark) throws IOException, InterruptedException, ParseException {
+        AnnotationHelper helper = createRoutingHelper(configuredEngine);
+        RawRecordContainer event = createRoutingEvent();
 
-        long time = new SimpleDateFormat("yyyyMMdd").parse("20251107").getTime();
-        event.setDataType(TypeRegistry.getType("annotation"));
-        event.setTimestamp(time);
-        event.setVisibility(new ColumnVisibility("TEST_VISIBILITY"));
-        event.setId(UID.parse("a.b.c"));
-        event.setRawData(new byte[0]);
-
-        // no fields are required
-        HashMultimap<String,NormalizedContentInterface> fields = HashMultimap.create();
-
-        annotationHelper.process(event, contextWriter, ctx, statusReporter, event.getId(), event.getVisibility().flatten(), event.getShardId().getBytes(),
-                        ClassLoader.getSystemResource("input/singleAnnotation.json").openStream().readAllBytes());
+        helper.process(event, contextWriter, ctx, statusReporter, event.getId(), event.getVisibility().flatten(), event.getShardId().getBytes(),
+                        event.getRawData());
         contextWriter.commit(ctx);
 
-        BulkIngestKey expectedKey = new BulkIngestKey(new Text("datawave.annotation"),
-                        new Key("20251107_1", "myannotation\0a.b.c\0testAnnotationType", "BAB72CC7\0seg\0testSegmentId1", "TEST_VISIBILITY", time));
+        assertAnnotationWrites(contextWriter.getCache(), event.getTimestamp(), expectTruthmark);
+    }
 
-        BulkIngestKey expectedSourceKey = new BulkIngestKey(new Text("datawave.annotationSource"),
-                        new Key("F1A0463C207B3778B472B506F3F8351A", "d", "testEngine\u00006.7\u0000testAnalyticHash", new ColumnVisibility("PRIVATE"), time));
+    @ParameterizedTest
+    @MethodSource("engineRoutingCases")
+    public void testProcessBulkEngineRouting(String configuredEngine, boolean expectTruthmark) throws IOException, ParseException {
+        AnnotationHelper helper = createRoutingHelper(configuredEngine);
+        RawRecordContainer event = createRoutingEvent();
 
-        assertFalse(contextWriter.getCache().get(expectedSourceKey).isEmpty());
+        Multimap<BulkIngestKey,Value> writes = helper.processBulk(event.getRawData(), event, HashMultimap.create());
 
-        // the first segment value should be protobuf that can be parsed by Segment class
-        Collection<Value> result = contextWriter.getCache().get(expectedKey);
-        Optional<Value> firstValue = result.stream().findFirst();
-        if (firstValue.isPresent()) {
-            Value firstNestedValue = firstValue.get();
-            byte[] segmentBytes = firstNestedValue.get();
-            Segment segment = Segment.parseFrom(segmentBytes);
-            assertEquals("testSegmentId1", segment.getSegmentHash(),
-                            "BulkIngestKey structure could potentially change as annotation-core library gets updated.");
-        } else {
-            fail("BulkIngestKey does not have the expected value");
+        assertAnnotationWrites(writes, event.getTimestamp(), expectTruthmark);
+    }
+
+    private static Stream<Arguments> engineRoutingCases() {
+        return Stream.of(Arguments.of(null, false), Arguments.of("", false), Arguments.of("testEngine", true), Arguments.of("TestEngine", false),
+                        Arguments.of("test", false), Arguments.of("testEngine ", false));
+    }
+
+    private AnnotationHelper createRoutingHelper(String configuredEngine) {
+        Configuration routingConf = new Configuration(conf);
+        if (configuredEngine != null) {
+            routingConf.set(AnnotationHelper.TRUTHMARK_ENGINE, configuredEngine);
         }
+        routingConf.set(AnnotationHelper.TRUTHMARK_TNAME, "test.truthmark");
+        routingConf.set(AnnotationHelper.TRUTHMARK_SOURCE_TNAME, "test.truthmarkSource");
+        return new AnnotationHelper(routingConf);
+    }
 
+    private RawRecordContainer createRoutingEvent() throws IOException, ParseException {
+        RawRecordContainer event = new EventWithShardId("20251107_1");
+        event.setTimestamp(new SimpleDateFormat("yyyyMMdd").parse("20251107").getTime());
+        event.setDataType(TypeRegistry.getType("annotation"));
+        event.setVisibility(new ColumnVisibility("TEST_VISIBILITY"));
+        event.setId(UID.parse("a.b.c"));
+        try (InputStream in = ClassLoader.getSystemResourceAsStream("input/singleAnnotation.json")) {
+            event.setRawData(in.readAllBytes());
+        }
+        return event;
+    }
+
+    private void assertAnnotationWrites(Multimap<BulkIngestKey,Value> writes, long time, boolean expectTruthmark) throws IOException {
+        BulkIngestKey expectedKey = new BulkIngestKey(new Text(expectTruthmark ? "test.truthmark" : "datawave.annotation"),
+                        new Key("20251107_1", "myannotation\0a.b.c\0testAnnotationType", "BAB72CC7\0seg\0testSegmentId1", "TEST_VISIBILITY", time));
+        BulkIngestKey expectedSourceKey = new BulkIngestKey(new Text(expectTruthmark ? "test.truthmarkSource" : "datawave.annotationSource"),
+                        new Key("F1A0463C207B3778B472B506F3F8351A", "d", "testEngine\u00006.7\u0000testAnalyticHash", new ColumnVisibility("PRIVATE"), time));
+        assertEquals(Set.of(expectedKey.getTableName(), expectedSourceKey.getTableName()),
+                        writes.keySet().stream().map(BulkIngestKey::getTableName).collect(Collectors.toSet()));
+        assertTrue(writes.containsKey(expectedSourceKey));
+        assertTrue(writes.containsKey(expectedKey));
+        Segment segment = Segment.parseFrom(writes.get(expectedKey).iterator().next().get());
+        assertEquals("testSegmentId1", segment.getSegmentHash());
     }
 
     @Test
@@ -178,34 +203,6 @@ public class AnnotationHelperTest {
             annotationHelper.process(event, contextWriter, ctx, statusReporter, event.getId(), event.getVisibility().flatten(), event.getShardId().getBytes(),
                             ClassLoader.getSystemResource("input/singleAnnotationWithoutSource.json").openStream().readAllBytes());
         }, "annotation without source is no longer allowed");
-    }
-
-    @Test
-    public void testProcessBulk() throws IOException, ParseException {
-        // create test event record wrapper with minimum set of fields required for creating annotation mutations
-        RawRecordContainer event = new EventWithShardId("20251107_1");
-
-        long time = new SimpleDateFormat("yyyyMMdd").parse("20251107").getTime();
-        event.setDataType(TypeRegistry.getType("annotation"));
-        event.setTimestamp(time);
-        event.setVisibility(new ColumnVisibility("TEST_VISIBILITY"));
-        event.setId(UID.parse("a.b.c"));
-
-        // no fields are required
-        HashMultimap<String,NormalizedContentInterface> fields = HashMultimap.create();
-
-        // read the singleAnnotation.json and overlay the properties from the event to create BulkIngestKeys for datawave.annotation table
-        Multimap<BulkIngestKey,Value> bulkKeys = annotationHelper
-                        .processBulk(ClassLoader.getSystemResource("input/singleAnnotation.json").openStream().readAllBytes(), event, fields);
-
-        BulkIngestKey expectedKey = new BulkIngestKey(new Text("datawave.annotation"),
-                        new Key("20251107_1", "myannotation\0a.b.c\0testAnnotationType", "BAB72CC7\0seg\0testSegmentId1", "TEST_VISIBILITY", time));
-        // checking to make sure the first segment BulkIngestKey is created
-        assertTrue(bulkKeys.containsKey(expectedKey), "BulkIngestKey structure could potentially change as annotation-core library gets updated.");
-
-        // the first segment value should be protobuf that can be parsed by Segment class
-        Segment segment = Segment.parseFrom(bulkKeys.get(expectedKey).stream().findFirst().get().get());
-        assertEquals("testSegmentId1", segment.getSegmentHash(), "BulkIngestKey structure could potentially change as annotation-core library gets updated.");
     }
 
     @Test
