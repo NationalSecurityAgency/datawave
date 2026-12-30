@@ -380,7 +380,6 @@ public class QueryIterator extends QueryOptions implements YieldingKeyValueItera
             this.waitWindowObserver.start(this.queryId, this.yieldThresholdMs);
         }
         getActiveQueryLog().get(this.queryId).beginCall(this.originalRange, ActiveQuery.CallType.SEEK);
-        ActiveQueryLog.getInstance().get(getQueryId()).beginCall(this.originalRange, ActiveQuery.CallType.SEEK);
 
         try {
             if (!this.isIncludeGroupingContext() && (this.query.contains("grouping:") || this.query.contains("matchesInGroup")

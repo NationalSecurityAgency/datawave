@@ -1,12 +1,16 @@
 package datawave.query.iterator;
 
+import static datawave.query.iterator.QueryOptions.ACTIVE_QUERY_LOG_NAME;
 import static datawave.query.iterator.QueryOptions.DOC_AGGREGATION_THRESHOLD_MS;
+import static datawave.query.iterator.QueryOptions.END_TIME;
 import static datawave.query.iterator.QueryOptions.EVENT_FIELD_SEEK;
 import static datawave.query.iterator.QueryOptions.EVENT_NEXT_SEEK;
 import static datawave.query.iterator.QueryOptions.FI_FIELD_SEEK;
 import static datawave.query.iterator.QueryOptions.FI_NEXT_SEEK;
+import static datawave.query.iterator.QueryOptions.INDEX_ONLY_FIELDS;
 import static datawave.query.iterator.QueryOptions.QUERY;
 import static datawave.query.iterator.QueryOptions.SEEKING_EVENT_AGGREGATION;
+import static datawave.query.iterator.QueryOptions.START_TIME;
 import static datawave.query.iterator.QueryOptions.TERM_FREQUENCY_AGGREGATION_THRESHOLD_MS;
 import static datawave.query.iterator.QueryOptions.TF_FIELD_SEEK;
 import static datawave.query.iterator.QueryOptions.TF_NEXT_SEEK;
@@ -175,6 +179,21 @@ public class QueryOptionsTest {
         // expected state
         assertEquals(15000, options.getDocAggregationThresholdMs());
         assertEquals(10000, options.getTfAggregationThresholdMs());
+    }
+
+    @Test
+    public void testActiveQueryLogName() {
+        Map<String,String> optionsMap = new HashMap<>();
+        optionsMap.put(QUERY, "query option required to validate");
+        optionsMap.put(INDEX_ONLY_FIELDS, "");
+        optionsMap.put(START_TIME, "0");
+        optionsMap.put(END_TIME, "1");
+        optionsMap.put(ACTIVE_QUERY_LOG_NAME, "shard");
+
+        QueryOptions options = new QueryOptions();
+        assertTrue(options.validateOptions(optionsMap));
+
+        assertEquals("shard", options.getActiveQueryLogName());
     }
 
     @Test
