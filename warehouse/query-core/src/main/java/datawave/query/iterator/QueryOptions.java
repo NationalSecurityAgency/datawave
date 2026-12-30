@@ -1940,7 +1940,7 @@ public class QueryOptions implements OptionDescriber {
         }
 
         if (options.containsKey(ACTIVE_QUERY_LOG_NAME)) {
-            setActiveQueryLogName(activeQueryLogName);
+            setActiveQueryLogName(options.get(ACTIVE_QUERY_LOG_NAME));
         }
 
         if (options.containsKey(EXCERPT_FIELDS)) {
