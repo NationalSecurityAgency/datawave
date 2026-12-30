@@ -707,7 +707,9 @@ public class DefaultQueryPlanner extends QueryPlanner implements Cloneable {
         }
 
         addOption(cfg, QueryOptions.HIT_LIST, Boolean.toString(config.isHitList()), false);
-        addOption(cfg, QueryOptions.EXPLICIT_TERMS, QueryOptions.buildFieldStringFromSet(config.getExplicitTerms()), false);
+        if (!config.getExplicitTerms().isEmpty()) {
+            addOption(cfg, QueryOptions.EXPLICIT_TERMS, QueryOptions.buildJsonFromSet(config.getExplicitTerms()), false);
+        }
         addOption(cfg, QueryOptions.TERM_FREQUENCY_FIELDS, Joiner.on(',').join(config.getQueryTermFrequencyFields()), false);
         addOption(cfg, QueryOptions.TERM_FREQUENCIES_REQUIRED, Boolean.toString(config.isTermFrequenciesRequired()), false);
         addOption(cfg, QueryOptions.QUERY, newQueryString, false);

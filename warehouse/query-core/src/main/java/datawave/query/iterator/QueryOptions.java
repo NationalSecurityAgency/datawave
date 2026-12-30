@@ -1,5 +1,7 @@
 package datawave.query.iterator;
 
+import static org.apache.commons.lang.StringUtils.isBlank;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -40,6 +42,8 @@ import org.apache.log4j.Logger;
 import org.apache.zookeeper.server.quorum.QuorumPeerConfig.ConfigException;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.google.common.base.CharMatcher;
 import com.google.common.base.Function;
 import com.google.common.base.Predicate;
@@ -51,6 +55,9 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
 
+import datawave.core.common.jackson.NonBlankStringCollectionSerializer;
+import datawave.core.common.jackson.NonBlankStringSetDeserializer;
+import datawave.core.common.jackson.TypeReferences;
 import datawave.core.common.util.TypeFilter;
 import datawave.core.iterators.DatawaveFieldIndexCachingIteratorJexl.HdfsBackedControl;
 import datawave.core.iterators.filesystem.FileSystemCache;
@@ -1394,7 +1401,7 @@ public class QueryOptions implements OptionDescriber {
         options.put(GROUP_FIELDS_BATCH_SIZE, "group fields.batch.size");
         options.put(UNIQUE_FIELDS, "unique fields");
         options.put(HIT_LIST, "hit list");
-        options.put(EXPLICIT_TERMS, "comma-delimited list of the FIELD:value terms that were searched for explicitly in a query that contains a phrase");
+        options.put(EXPLICIT_TERMS, "JSON array of the FIELD:value terms that were searched for explicitly in a query that contains a phrase");
         options.put(NON_INDEXED_DATATYPES, "Normalizers to apply only at aggregation time");
         options.put(CONTAINS_INDEX_ONLY_TERMS, "Does the query being evaluated contain any terms which are index-only");
         options.put(ALLOW_FIELD_INDEX_EVALUATION,
@@ -1801,7 +1808,7 @@ public class QueryOptions implements OptionDescriber {
         }
 
         if (options.containsKey(EXPLICIT_TERMS)) {
-            this.setExplicitTerms(buildFieldSetFromString(options.get(EXPLICIT_TERMS)));
+            this.setExplicitTerms(buildSetFromJson(options.get(EXPLICIT_TERMS)));
         }
 
         if (options.containsKey(DATE_INDEX_TIME_TRAVEL)) {
@@ -2204,6 +2211,13 @@ public class QueryOptions implements OptionDescriber {
         return new String(Base64.encodeBase64(byteStream.toByteArray()));
     }
 
+    /**
+     * Serialize a collection to a comma-delimited list. If elements may contain commas, use {@link #buildJsonFromSet(Collection)} instead.
+     *
+     * @param fields
+     *            the fields
+     * @return the comma-delimited list
+     */
     public static String buildFieldStringFromSet(Collection<String> fields) {
         StringBuilder sb = new StringBuilder();
         for (String field : fields) {
@@ -2217,14 +2231,63 @@ public class QueryOptions implements OptionDescriber {
         return sb.toString();
     }
 
+    /**
+     * Deserialize a set from a comma-delimited list, skipping blank values.
+     *
+     * @param fieldStr
+     *            the comma-delimited list
+     * @return the new set
+     */
     public static Set<String> buildFieldSetFromString(String fieldStr) {
         Set<String> fields = new HashSet<>();
         for (String field : fieldStr.split(",")) {
-            if (!org.apache.commons.lang.StringUtils.isBlank(field)) {
+            if (!isBlank(field)) {
                 fields.add(field);
             }
         }
         return fields;
+    }
+
+    /**
+     * A {@link JsonMapper} that will skip null/blank String elements when de/serializing string collections.
+     */
+    // @formatter:off
+    private static final JsonMapper jsonMapper = JsonMapper.builder()
+                    .addModule(new SimpleModule()
+                                    .addSerializer(new NonBlankStringCollectionSerializer())
+                                    .addDeserializer(Set.class, new NonBlankStringSetDeserializer()))
+                    .build();
+    // @formatter:on
+
+    /**
+     * Serialize a collection to a JSON array, skipping null and blank elements. Unlike {@link #buildFieldStringFromSet(Collection)}, elements may contain
+     * commas.
+     *
+     * @param values
+     *            the values
+     * @return a JSON array
+     */
+    public static String buildJsonFromSet(Collection<String> values) {
+        try {
+            return jsonMapper.writeValueAsString(values);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("Failed to build JSON from set", e);
+        }
+    }
+
+    /**
+     * Deserialize a set from a JSON array created by {@link #buildJsonFromSet(Collection)}, skipping null and blank elements.
+     *
+     * @param json
+     *            a JSON array
+     * @return the values
+     */
+    public static Set<String> buildSetFromJson(String json) {
+        try {
+            return jsonMapper.readValue(json, TypeReferences.STRING_SET_TYPE);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("Failed to build set from JSON", e);
+        }
     }
 
     public static String buildIgnoredColumnFamiliesString(Collection<String> colFams) {

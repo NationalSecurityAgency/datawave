@@ -14,6 +14,7 @@ import static datawave.query.iterator.QueryOptions.TF_NEXT_SEEK;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -22,6 +23,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
@@ -50,19 +52,46 @@ public class QueryOptionsTest {
 
     @Test
     public void testExplicitTerms() {
-        Set<String> terms = Set.of("FIELD:a", "FIELD:b", "_ANYFIELD_:c:d");
+        Set<String> terms = Set.of("FIELD:a", "FIELD:b", "FIELD:e,f", "_ANYFIELD_:c:d");
         Map<String,String> optionsMap = new HashMap<>();
         optionsMap.put(QUERY, "FIELD == 'a'");
         optionsMap.put(QueryOptions.INDEX_ONLY_FIELDS, "");
         optionsMap.put(QueryOptions.INDEXED_FIELDS, "FIELD");
         optionsMap.put(QueryOptions.START_TIME, "0");
         optionsMap.put(QueryOptions.END_TIME, "1");
-        optionsMap.put(EXPLICIT_TERMS, QueryOptions.buildFieldStringFromSet(terms));
+        optionsMap.put(EXPLICIT_TERMS, QueryOptions.buildJsonFromSet(terms));
 
         QueryOptions options = new QueryOptions();
         assertTrue(options.getExplicitTerms().isEmpty());
         assertTrue(options.validateOptions(optionsMap));
         assertEquals(terms, options.getExplicitTerms());
+    }
+
+    @Test
+    public void testJsonSetRoundTrip() {
+        Set<String> values = Set.of("FIELD_A", "FIELD:a,b", "FIELD:c d", "FIELD:e\"f", "FIELD:g\\h", "FIELD:[i]", "FIELD:\u00e9");
+        assertEquals(values, QueryOptions.buildSetFromJson(QueryOptions.buildJsonFromSet(values)));
+    }
+
+    @Test
+    public void testJsonSetRoundTripWithoutValues() {
+        assertEquals(Set.of(), QueryOptions.buildSetFromJson(QueryOptions.buildJsonFromSet(Set.of())));
+    }
+
+    @Test
+    public void testJsonSetRoundTripSkipsNullAndBlankValues() {
+        String serialized = QueryOptions.buildJsonFromSet(Arrays.asList(null, "FIELD_A", "", " ", "FIELD_B"));
+        assertEquals(Set.of("FIELD_A", "FIELD_B"), QueryOptions.buildSetFromJson(serialized));
+    }
+
+    @Test
+    public void testBuildJsonFromSet() {
+        assertEquals("[\"FIELD:a,b\",\"FIELD:c\"]", QueryOptions.buildJsonFromSet(List.of("FIELD:a,b", "FIELD:c")));
+    }
+
+    @Test
+    public void testBuildSetFromInvalidJson() {
+        assertThrows(RuntimeException.class, () -> QueryOptions.buildSetFromJson("FIELD:a,FIELD:b"));
     }
 
     @Test
