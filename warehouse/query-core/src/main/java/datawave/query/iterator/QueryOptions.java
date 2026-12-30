@@ -486,6 +486,8 @@ public class QueryOptions implements OptionDescriber {
         this.queryId = other.queryId;
         this.scanId = other.scanId;
         this.disableEvaluation = other.disableEvaluation;
+        this.disableFiEval = other.disableFiEval;
+        this.sourceLimit = other.sourceLimit;
         this.disableIndexOnlyDocuments = other.disableIndexOnlyDocuments;
         this.typeMetadata = other.typeMetadata;
         this.typeMetadataAuthsKey = other.typeMetadataAuthsKey;
@@ -494,6 +496,7 @@ public class QueryOptions implements OptionDescriber {
         this.compositeSeekThreshold = other.compositeSeekThreshold;
         this.returnType = other.returnType;
         this.reducedResponse = other.reducedResponse;
+        this.arithmetic = other.arithmetic;
         this.fullTableScanOnly = other.fullTableScanOnly;
 
         this.projectResults = other.projectResults;
@@ -532,6 +535,8 @@ public class QueryOptions implements OptionDescriber {
         this.nonIndexedDataTypeMap = other.nonIndexedDataTypeMap;
 
         this.containsIndexOnlyTerms = other.containsIndexOnlyTerms;
+        this.mustUseFieldIndex = other.mustUseFieldIndex;
+        this.allowTermFrequencyLookup = other.allowTermFrequencyLookup;
 
         this.getDocumentKey = other.getDocumentKey;
         this.equality = other.equality;
@@ -541,6 +546,7 @@ public class QueryOptions implements OptionDescriber {
 
         this.ivaratorCacheDirConfigs = (other.ivaratorCacheDirConfigs == null) ? null : new ArrayList<>(other.ivaratorCacheDirConfigs);
         this.hdfsSiteConfigURLs = other.hdfsSiteConfigURLs;
+        this.zookeeperConfig = other.zookeeperConfig;
         this.ivaratorCacheBufferSize = other.ivaratorCacheBufferSize;
         this.uniqueCacheBufferSize = other.uniqueCacheBufferSize;
         this.ivaratorCacheScanPersistThreshold = other.ivaratorCacheScanPersistThreshold;
@@ -551,9 +557,12 @@ public class QueryOptions implements OptionDescriber {
         this.maxIvaratorSources = other.maxIvaratorSources;
         this.maxIvaratorSourceWait = other.maxIvaratorSourceWait;
         this.maxIvaratorResults = other.maxIvaratorResults;
+        this.ivaratorNumRetries = other.ivaratorNumRetries;
+        this.ivaratorPersistOptions = other.ivaratorPersistOptions;
 
         this.yieldThresholdMs = other.yieldThresholdMs;
         this.maxYields = other.maxYields;
+        this.resultTimeout = other.resultTimeout;
 
         this.compressResults = other.compressResults;
         this.limitFieldsMap = other.limitFieldsMap;
@@ -562,6 +571,7 @@ public class QueryOptions implements OptionDescriber {
         this.limitFieldsField = other.limitFieldsField;
         this.groupFields = other.groupFields;
         this.groupFieldsBatchSize = other.groupFieldsBatchSize;
+        this.uniqueFields = other.uniqueFields;
         this.hitsOnlySet = other.hitsOnlySet;
 
         this.compressedMappings = other.compressedMappings;
@@ -572,12 +582,17 @@ public class QueryOptions implements OptionDescriber {
         this.contentExpansionFields = other.contentExpansionFields;
 
         this.maxEvaluationPipelines = other.maxEvaluationPipelines;
+        this.maxPipelineCachedResults = other.maxPipelineCachedResults;
+        this.serialEvaluationPipeline = other.serialEvaluationPipeline;
 
         this.dateIndexTimeTravel = other.dateIndexTimeTravel;
 
         this.debugMultithreadedSources = other.debugMultithreadedSources;
 
         this.trackSizes = other.trackSizes;
+        this.collectTimingDetails = other.collectTimingDetails;
+        this.statsdHostAndPort = other.statsdHostAndPort;
+        this.statsdMaxQueueSize = other.statsdMaxQueueSize;
         this.activeQueryLogName = other.activeQueryLogName;
         this.excerptFields = other.excerptFields;
         this.excerptFieldsNoHitCallout = other.excerptFieldsNoHitCallout;
@@ -601,6 +616,7 @@ public class QueryOptions implements OptionDescriber {
         this.fieldCounts = other.fieldCounts;
         this.termCounts = other.termCounts;
         this.cardinality = other.cardinality;
+        this.cardinalityThreshold = other.cardinalityThreshold;
     }
 
     public String getQuery() {
