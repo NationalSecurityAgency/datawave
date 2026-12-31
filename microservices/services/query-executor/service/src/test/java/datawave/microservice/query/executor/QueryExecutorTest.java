@@ -29,7 +29,6 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.log4j.Logger;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -81,11 +80,9 @@ import datawave.microservice.querymetric.QueryMetricClient;
 import datawave.microservice.querymetric.QueryMetricFactory;
 import datawave.microservice.querymetric.QueryMetricFactoryImpl;
 import datawave.query.Constants;
-import datawave.query.testframework.AccumuloSetup;
 import datawave.query.testframework.CitiesDataType;
 import datawave.query.testframework.DataTypeHadoopConfig;
 import datawave.query.testframework.FieldConfig;
-import datawave.query.testframework.FileType;
 import datawave.query.testframework.GenericCityFields;
 import datawave.security.authorization.DatawaveUser;
 import datawave.security.authorization.SubjectIssuerDNPair;
@@ -96,13 +93,9 @@ public abstract class QueryExecutorTest {
     private static final Logger log = Logger.getLogger(QueryExecutorTest.class);
 
     private static DataTypeHadoopConfig dataType;
-    private static List<TestAccumuloSetup> dataToCleanup = new ArrayList<>();
 
     protected String userDN = "userDn";
     protected SubjectIssuerDNPair DN = SubjectIssuerDNPair.of(userDN, "issuerDn");
-
-    @Autowired
-    public TestAccumuloSetup accumuloSetup;
 
     @Autowired
     private QueryLogicFactory queryLogicFactory;
@@ -197,16 +190,6 @@ public abstract class QueryExecutorTest {
     @ActiveProfiles({"QueryStarterDefaults", "QueryStarterOverrides", "QueryExecutorTest", "use-kafka"})
     @ContextConfiguration(classes = QueryExecutorTestConfiguration.class)
     public static class KafkaQueryExecutorTest extends QueryExecutorTest {}
-
-    @AfterAll
-    public static void cleanupData() {
-        synchronized (dataToCleanup) {
-            for (TestAccumuloSetup setup : dataToCleanup) {
-                setup.after();
-            }
-            dataToCleanup.clear();
-        }
-    }
 
     @Test
     public void testCheckpointableQuery() throws Exception {
@@ -660,23 +643,6 @@ public abstract class QueryExecutorTest {
         return new DatawaveUserDetails(Collections.singleton(datawaveUser), datawaveUser.getCreationTime());
     }
 
-    public static class TestAccumuloSetup extends AccumuloSetup {
-
-        @Override
-        public void after() {
-            super.after();
-        }
-
-        @Override
-        public void before() {
-            try {
-                super.before();
-            } catch (Throwable throwable) {
-                throw new RuntimeException(throwable);
-            }
-        }
-    }
-
     @Configuration
     @Profile("QueryExecutorTest")
     @ComponentScan(basePackages = "datawave.microservice")
@@ -756,20 +722,8 @@ public abstract class QueryExecutorTest {
 
         @Bean
         @Primary
-        TestAccumuloSetup testAccumuloSetup() throws Exception {
-            TestAccumuloSetup accumuloSetup = new TestAccumuloSetup();
-            accumuloSetup.before();
-            accumuloSetup.setData(FileType.CSV, dataType);
-            synchronized (dataToCleanup) {
-                dataToCleanup.add(accumuloSetup);
-            }
-            return accumuloSetup;
-        }
-
-        @Bean
-        @Primary
-        public AccumuloClient testClient(TestAccumuloSetup accumuloSetup) throws Exception {
-            return accumuloSetup.loadTables(log);
+        public AccumuloClient testClient() throws Exception {
+            return QueryExecutorTestData.loadTables(dataType, log);
         }
 
         @Bean

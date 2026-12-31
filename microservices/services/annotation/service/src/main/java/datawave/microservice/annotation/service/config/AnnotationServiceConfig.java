@@ -2,12 +2,15 @@ package datawave.microservice.annotation.service.config;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.UnaryOperator;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.web.firewall.StrictHttpFirewall;
 
 import datawave.microservice.annotation.common.AnnotationSupplier;
@@ -53,5 +56,22 @@ public class AnnotationServiceConfig {
     @Bean(destroyMethod = "shutdown")
     public ExecutorService federatedReadExecutorService() {
         return Executors.newCachedThreadPool();
+    }
+
+    /**
+     * Returns a stateless, thread-safe rewriter that preserves the complete response when explicitly enabled.
+     */
+    @Bean("annotationResponseRewriter")
+    @ConditionalOnProperty(prefix = "annotation", name = "enable-noop-response-rewriter", havingValue = "true")
+    public UnaryOperator<ResponseEntity<?>> annotationResponseRewriter() {
+        return new NoopResponseRewriter();
+    }
+
+    /** Stateless, thread-safe rewriter that returns responses unchanged. */
+    static final class NoopResponseRewriter implements UnaryOperator<ResponseEntity<?>> {
+        @Override
+        public ResponseEntity<?> apply(ResponseEntity<?> response) {
+            return response;
+        }
     }
 }

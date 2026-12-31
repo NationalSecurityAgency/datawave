@@ -364,18 +364,14 @@ public class RunningQuery extends AbstractRunningQuery implements Runnable {
                         // if we got interrupted, then just return false
                         return false;
                     }
-                    if (resultsThreadException != null) {
-                        if (resultsThreadException instanceof RuntimeException) {
-                            throw (RuntimeException) resultsThreadException;
-                        } else {
-                            throw new RuntimeException(resultsThreadException);
-                        }
-                    }
+                    throwIfResultsWorkerFailed();
                     if (running.get() && (hasNext.get() == 0)) {
                         throw new TimeoutException("hasNext timed out");
                     }
                 }
                 if (hasNext.get() == 0) {
+                    // The worker may already have failed and exited between page requests, so we may not have waited.
+                    throwIfResultsWorkerFailed();
                     log.debug("hasNext returned false.  No more results");
                     return false;
                 } else {
@@ -389,6 +385,16 @@ public class RunningQuery extends AbstractRunningQuery implements Runnable {
             } else {
                 return false;
             }
+        }
+    }
+
+    private void throwIfResultsWorkerFailed() {
+        Exception failure = resultsThreadException;
+        if (failure instanceof RuntimeException) {
+            throw (RuntimeException) failure;
+        }
+        if (failure != null) {
+            throw new RuntimeException(failure);
         }
     }
 
@@ -419,10 +425,16 @@ public class RunningQuery extends AbstractRunningQuery implements Runnable {
                         return null;
                     }
                     if (running.get() && (gotNext.get() == 0)) {
+                        throwIfResultsWorkerFailed();
                         throw new TimeoutException("gotNext timed out");
                     }
                 }
-                return resultsThreadQueue.poll();
+                Object result = resultsThreadQueue.poll();
+                if (result == null) {
+                    // The worker can fail in next() after advertising an item, without ever queuing it.
+                    throwIfResultsWorkerFailed();
+                }
+                return result;
             }
         } else {
             Object o = iter.next();
@@ -626,6 +638,7 @@ public class RunningQuery extends AbstractRunningQuery implements Runnable {
                     hitShortCircuitForLongRunningQuery = true;
                 } else if (resultList.isEmpty()) {
                     log.warn("Query timed out waiting for next result");
+                    this.getMetric().setLifecycle(QueryMetric.Lifecycle.NEXTTIMEOUT);
                     terminateResultsThread();
                     throw new QueryException(DatawaveErrorCode.QUERY_TIMEOUT, "Query timed out waiting for next result");
                 }
@@ -689,6 +702,7 @@ public class RunningQuery extends AbstractRunningQuery implements Runnable {
                 currentTimeoutcount++;
                 if (timing != null && currentTimeoutcount == timing.getMaxLongRunningTimeoutRetries()) {
                     log.warn("Query timed out waiting for results for too many ( " + currentTimeoutcount + ") cycles.");
+                    this.getMetric().setLifecycle(QueryMetric.Lifecycle.NEXTTIMEOUT);
                     terminateResultsThread();
                     // this means that we have timed out waiting for a result too many times over the course of this query.
                     // In this case we need to fail the next call with a timeout
