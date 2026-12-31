@@ -12,12 +12,16 @@ import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.security.Authorizations;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.Message;
 
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
@@ -56,13 +60,15 @@ class AnnotationSplitDeliveryTest {
                         .withBean(AccumuloConnectionFactory.class, () -> writerFactory).withPropertyValues("spring.profiles.active=writer",
                                         "annotation.deployment.overlays.writer=true", "annotation.writers.accumulo.enabled=true",
                                         "annotation.writers.accumulo.health.enabled=true", "spring.cloud.bus.enabled=false");
+        // @formatter:off
         ApplicationContextRunner api = new ApplicationContextRunner()
                         .withUserConfiguration(AnnotationRoleConfiguration.class, AnnotationSerializerConfiguration.class, AnnotationServiceConfig.class,
-                                        AnnotationControllerV1.class, AccumuloAnnotationWriterConfig.class)
+                                        AnnotationControllerV1.class, AccumuloAnnotationWriterConfig.class, ResponseRewriterConfiguration.class)
                         .withBean(AccumuloConnectionFactory.class, () -> Mockito.mock(AccumuloConnectionFactory.class))
-                        .withBean(LookupService.class, () -> Mockito.mock(LookupService.class)).withPropertyValues("spring.profiles.active=api",
-                                        "annotation.deployment.overlays.api=true", "annotation.writers.accumulo.enabled=true",
+                        .withBean(LookupService.class, () -> Mockito.mock(LookupService.class))
+                        .withPropertyValues("spring.profiles.active=api", "annotation.deployment.overlays.api=true", "annotation.writers.accumulo.enabled=true",
                                         "annotation.annotation-ack-timeout-millis=2000", "annotation.retry.max-attempts=1", "spring.cloud.bus.enabled=false");
+        // @formatter:on
 
         try {
             writer.run(writerContext -> {
@@ -110,6 +116,14 @@ class AnnotationSplitDeliveryTest {
             Mockito.verify(writerFactory).returnClient(client);
         } finally {
             client.close();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class ResponseRewriterConfiguration {
+        @Bean("annotationResponseRewriter")
+        UnaryOperator<ResponseEntity<?>> annotationResponseRewriter() {
+            return UnaryOperator.identity();
         }
     }
 }

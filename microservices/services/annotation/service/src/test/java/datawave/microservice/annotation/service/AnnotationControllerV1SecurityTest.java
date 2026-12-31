@@ -7,12 +7,14 @@ import static org.mockito.Mockito.mock;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
+import java.util.function.UnaryOperator;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.method.configuration.EnableGlobalMethodSecurity;
@@ -44,6 +46,11 @@ class AnnotationControllerV1SecurityTest {
             return new AnnotationControllerV1(mock(AccumuloConnectionFactory.class), mock(LookupService.class), new AnnotationProperties(),
                             new DefaultTimestampTransformer(), new DefaultVisibilityTransformer(),
                             new AnnotationPublisher(new AnnotationSupplier(), new AnnotationProperties(), null), mock(ExecutorService.class));
+        }
+
+        @Bean("annotationResponseRewriter")
+        UnaryOperator<ResponseEntity<?>> annotationResponseRewriter() {
+            return UnaryOperator.identity();
         }
 
         @Bean

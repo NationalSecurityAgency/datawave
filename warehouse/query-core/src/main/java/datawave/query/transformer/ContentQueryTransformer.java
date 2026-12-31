@@ -88,8 +88,8 @@ public class ContentQueryTransformer extends BaseQueryLogicTransformer<Entry<Key
 
                     final String[] parts = value.split("/");
                     if (parts.length != 3) {
-                        throw new IllegalArgumentException("Query term does not specify all needed parts: " + query
-                                        + ". Each space-delimited term should be of the form 'DOCUMENT:shardId/datatype/eventUID!optionalIdentifier'.");
+                        throw new IllegalArgumentException(
+                                        "Each space-delimited term should be of the form 'DOCUMENT:shardId/datatype/eventUID!optionalIdentifier'.");
                     }
 
                     final String shardId = parts[0];
