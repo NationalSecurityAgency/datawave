@@ -16,23 +16,32 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.Charset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeSet;
 
+import org.apache.accumulo.core.iterators.WrappingIterator;
 import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
+import datawave.query.DocumentSerialization;
 import datawave.query.function.Equality;
 import datawave.query.function.PrefixEquality;
 import datawave.query.iterator.filter.EntryKeyIdentity;
@@ -286,6 +295,69 @@ public class QueryOptionsTest {
 
         assertEquals(initialString.length(), decompressOptions.length());
         assertEquals(initialString, decompressOptions);
+    }
+
+    /**
+     * The set of fields that do not need to be deep-copied.
+     */
+    private static final Set<String> NO_DEEP_COPY_FIELDS = Set.of("documentSerializer", "eventFilter", "fsCache", "statsdClient", "mapSerDe",
+                    "allowFieldIndexEvaluation");
+
+    /**
+     * Fails when a field is added to {@link QueryOptions} but not to {@link QueryOptions#deepCopy(QueryOptions)}. The fields listed in
+     * {@link #NO_DEEP_COPY_FIELDS} do not need to be copied: they are created on demand, are only used to parse the options, or are never read.
+     */
+    @Test
+    public void testDeepCopyCopiesAllOtherFields() throws Exception {
+        QueryOptions original = new QueryOptions();
+        QueryOptions copy = new QueryOptions();
+        List<Field> fields = new ArrayList<>();
+        for (Field field : QueryOptions.class.getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers()) && !Modifier.isFinal(field.getModifiers())) {
+                field.setAccessible(true);
+                field.set(original, differentValue(field, field.get(original)));
+                fields.add(field);
+            }
+        }
+
+        copy.deepCopy(original);
+
+        Set<String> notCopied = new TreeSet<>();
+        for (Field field : fields) {
+            if (!Objects.equals(field.get(original), field.get(copy))) {
+                notCopied.add(field.getName());
+            }
+        }
+
+        // Verify only the non-deep-copy fields were unaffected.
+        assertEquals(new TreeSet<>(NO_DEEP_COPY_FIELDS), notCopied);
+    }
+
+    /**
+     * Get a value for the field that is not equal to its default value
+     */
+    private static Object differentValue(Field field, Object defaultValue) {
+        Class<?> type = field.getType();
+        if (type == boolean.class || type == Boolean.class) {
+            return !((Boolean) defaultValue);
+        } else if (type == int.class) {
+            return ((Integer) defaultValue) ^ 1;
+        } else if (type == long.class) {
+            return ((Long) defaultValue) ^ 1L;
+        } else if (type == String.class) {
+            return "not the default";
+        } else if (type == Class.class) {
+            return WrappingIterator.class;
+        } else if (type == DocumentSerialization.ReturnType.class) {
+            return DocumentSerialization.ReturnType.tostring;
+        } else if (type == List.class) {
+            return List.of("not the default");
+        } else if (type == Set.class) {
+            return Set.of("not the default");
+        } else if (type == Map.class) {
+            return Map.of("not", "the default");
+        }
+        return Mockito.mock(type);
     }
 
     private static class WrappedQueryOptions extends QueryOptions {
