@@ -33,6 +33,8 @@ public class AnnotationProperties {
 
     private boolean enableInternalIdLookup;
 
+    private boolean enableNoopResponseRewriter = false;
+
     /**
      * Metadata keys to mask (remove) from annotation sources when injecting them into annotations. Mirrors the legacy
      * {@code AnnotationConfig.getMaskSourceMetadata()} default of {@code ["visibility"]}.
