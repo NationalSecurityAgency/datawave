@@ -16,7 +16,7 @@
         <url>https://github.com/NationalSecurityAgency/datawave</url>
     </scm>
     <properties>
-        <version.datawave>8.2.0</version.datawave>
+        <version.datawave>8.10.0</version.datawave>
     </properties>
     <dependencies>
         <dependency>
