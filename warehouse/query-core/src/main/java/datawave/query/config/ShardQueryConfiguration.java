@@ -306,6 +306,12 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
      * when <code>limitFieldsPreQueryEvaluation = true</code> this field will be used to record which fields were limited
      */
     private String limitFieldsField = null;
+
+    // The FIELD:value terms that were searched for explicitly, only populated when the query contains a phrase and an explicitly searched term, for example:
+    // `FIELD:"a b c" AND FIELD:a`
+    // This allows us to retain explicitly searched terms in HIT_TERM while filtering out singular terms that are included only due to being part of a phrase.
+    private Set<String> explicitTerms = Collections.emptySet();
+
     private boolean hitList = false;
     private boolean stripHitTermGroupingContext = false;
     private boolean dateIndexTimeTravel = false;
@@ -736,6 +742,7 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
         this.setMatchingFieldSets(null == other.getMatchingFieldSets() ? null : Sets.newHashSet(other.getMatchingFieldSets()));
         this.setLimitFieldsPreQueryEvaluation(other.isLimitFieldsPreQueryEvaluation());
         this.setLimitFieldsField(other.getLimitFieldsField());
+        this.setExplicitTerms(null == other.getExplicitTerms() ? null : Sets.newHashSet(other.getExplicitTerms()));
         this.setHitList(other.isHitList());
         this.setStripHitTermGroupingContext(other.isStripHitTermGroupingContext());
         this.setDateIndexTimeTravel(other.isDateIndexTimeTravel());
@@ -1951,6 +1958,14 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
 
     public void setLimitFieldsPreQueryEvaluation(boolean limitFieldsPreQueryEvaluation) {
         this.limitFieldsPreQueryEvaluation = limitFieldsPreQueryEvaluation;
+    }
+
+    public Set<String> getExplicitTerms() {
+        return explicitTerms;
+    }
+
+    public void setExplicitTerms(Set<String> explicitTerms) {
+        this.explicitTerms = explicitTerms;
     }
 
     public String getLimitFieldsField() {
@@ -3182,6 +3197,7 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
                 Objects.equals(getLimitFields(), that.getLimitFields()) &&
                 Objects.equals(getMatchingFieldSets(), that.getMatchingFieldSets()) &&
                 Objects.equals(getLimitFieldsField(), that.getLimitFieldsField()) &&
+                Objects.equals(getExplicitTerms(), that.getExplicitTerms()) &&
                 Objects.equals(getHierarchyFieldOptions(), that.getHierarchyFieldOptions()) &&
                 Objects.equals(getDocumentPermutations(), that.getDocumentPermutations()) &&
                 getReturnType() == that.getReturnType() &&
@@ -3355,6 +3371,7 @@ public class ShardQueryConfiguration extends GenericQueryConfiguration implement
                 getMatchingFieldSets(),
                 isLimitFieldsPreQueryEvaluation(),
                 getLimitFieldsField(),
+                getExplicitTerms(),
                 isHitList(),
                 isStripHitTermGroupingContext(),
                 isDateIndexTimeTravel(),

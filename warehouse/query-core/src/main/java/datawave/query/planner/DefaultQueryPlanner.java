@@ -120,6 +120,7 @@ import datawave.query.jexl.visitors.ExecutableDeterminationVisitor.STATE;
 import datawave.query.jexl.visitors.ExecutableExpansionVisitor;
 import datawave.query.jexl.visitors.ExpandCompositeTerms;
 import datawave.query.jexl.visitors.ExpandMultiNormalizedTerms;
+import datawave.query.jexl.visitors.ExplicitTermsVisitor;
 import datawave.query.jexl.visitors.FetchDataTypesVisitor;
 import datawave.query.jexl.visitors.FieldMissingFromSchemaVisitor;
 import datawave.query.jexl.visitors.FieldToFieldComparisonVisitor;
@@ -706,6 +707,9 @@ public class DefaultQueryPlanner extends QueryPlanner implements Cloneable {
         }
 
         addOption(cfg, QueryOptions.HIT_LIST, Boolean.toString(config.isHitList()), false);
+        if (!config.getExplicitTerms().isEmpty()) {
+            addOption(cfg, QueryOptions.EXPLICIT_TERMS, QueryOptions.buildJsonFromSet(config.getExplicitTerms()), false);
+        }
         addOption(cfg, QueryOptions.TERM_FREQUENCY_FIELDS, Joiner.on(',').join(config.getQueryTermFrequencyFields()), false);
         addOption(cfg, QueryOptions.TERM_FREQUENCIES_REQUIRED, Boolean.toString(config.isTermFrequenciesRequired()), false);
         addOption(cfg, QueryOptions.QUERY, newQueryString, false);
@@ -1098,6 +1102,9 @@ public class DefaultQueryPlanner extends QueryPlanner implements Cloneable {
             // apply the value-specific field mappings for GeoWave functions
             config.setQueryTree(timedApplyWhindexFieldMappings(timers, config.getQueryTree(), config, metadataHelper, settings));
         }
+
+        // Must happen before phrases are expanded into their individual words, otherwise explict terms cannot be told apart from terms expanded from phrases.
+        config.setExplicitTerms(getExplicitTerms(config.getQueryTree(), config, metadataHelper));
 
         if (!disableExpandIndexFunction) {
             // expand the index queries for the functions
@@ -1631,6 +1638,16 @@ public class DefaultQueryPlanner extends QueryPlanner implements Cloneable {
                     MetadataHelper metadataHelper) throws DatawaveQueryException {
         return visitorManager.timedVisit(timers, "Expand Function Index Queries",
                         () -> (FunctionIndexQueryExpansionVisitor.expandFunctions(config, metadataHelper, dateIndexHelper, script)));
+    }
+
+    /**
+     * Get the terms the user searched for explicitly, normalized the same way as the query. Only required for queries that contain a phrase.
+     */
+    private Set<String> getExplicitTerms(ASTJexlScript script, ShardQueryConfiguration config, MetadataHelper metadataHelper) {
+        if (TermOffsetPopulator.getContentFunctions(script).isEmpty()) {
+            return Collections.emptySet();
+        }
+        return ExplicitTermsVisitor.getTerms(ExpandMultiNormalizedTerms.expandTerms(config, metadataHelper, script));
     }
 
     protected ASTJexlScript timedApplyNodeTransformRules(QueryStopwatch timers, String timerStage, final ASTJexlScript script, ShardQueryConfiguration config,

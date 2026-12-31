@@ -52,6 +52,7 @@ public class QuerySpan {
         KeyAdjudicator,
         DocumentMetadata,
         LimitFields,
+        DeclutterHitTerms,
         RemoveGroupingContext
     };
 

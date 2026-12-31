@@ -68,6 +68,7 @@ import datawave.query.attributes.ValueTuple;
 import datawave.query.composite.CompositeMetadata;
 import datawave.query.function.Aggregation;
 import datawave.query.function.DataTypeAsField;
+import datawave.query.function.DeclutterHitTerms;
 import datawave.query.function.DocumentMetadata;
 import datawave.query.function.DocumentPermutation;
 import datawave.query.function.DocumentProjection;
@@ -99,6 +100,7 @@ import datawave.query.iterator.profile.SourceTrackingIterator;
 import datawave.query.iterator.waitwindow.WaitWindowObserver;
 import datawave.query.iterator.waitwindow.WaitWindowOverseerIterator;
 import datawave.query.jexl.DatawaveJexlContext;
+import datawave.query.jexl.HitListArithmetic;
 import datawave.query.jexl.StatefulArithmetic;
 import datawave.query.jexl.functions.FieldIndexAggregator;
 import datawave.query.jexl.functions.IdentityAggregator;
@@ -929,6 +931,16 @@ public class QueryIterator extends QueryOptions implements YieldingKeyValueItera
                 documents = Iterators.transform(documents, new EvaluationTrackingFunction<>(QuerySpan.Stage.LimitFields, trackingSpan, getLimitFields()));
             } else {
                 documents = Iterators.transform(documents, getLimitFields());
+            }
+        }
+
+        // Remove the individual words of a phrase from the hit terms. The words are required up to this point to generate excerpts and limit fields.
+        if (this.arithmetic instanceof HitListArithmetic) {
+            if (gatherTimingDetails()) {
+                documents = Iterators.transform(documents,
+                                new EvaluationTrackingFunction<>(QuerySpan.Stage.DeclutterHitTerms, trackingSpan, new DeclutterHitTerms(getExplicitTerms())));
+            } else {
+                documents = Iterators.transform(documents, new DeclutterHitTerms(getExplicitTerms()));
             }
         }
 

@@ -485,6 +485,10 @@ public class DatawaveInterpreter extends Interpreter {
 
         Set<String> values = jexlArgDescriptor.getHitTermValues();
         FunctionalSet<?> set = (FunctionalSet<?>) this.context.get(field);
+        if (set == null) {
+            // The phrase may have a hit on a field with context like FIELD.123, but the jexl context only contains base fields.
+            set = (FunctionalSet<?>) this.context.get(JexlASTHelper.removeGroupingContext(field));
+        }
         if (set != null) {
             for (ValueTuple tuple : set) {
                 if (values.contains(tuple.getNormalizedValue())) {

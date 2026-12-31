@@ -1,7 +1,11 @@
 package datawave.query;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.apache.accumulo.core.client.AccumuloClient;
 import org.apache.accumulo.core.security.Authorizations;
@@ -21,6 +25,10 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.accumulo.inmemory.InMemoryInstance;
 import datawave.data.type.LcType;
+import datawave.query.attributes.Attribute;
+import datawave.query.attributes.Attributes;
+import datawave.query.planner.DatePartitionedQueryPlanner;
+import datawave.query.planner.QueryPlanner;
 import datawave.query.tables.ShardQueryLogic;
 import datawave.query.util.AbstractIngest;
 import datawave.query.util.AbstractQueryTest;
@@ -171,7 +179,7 @@ public class TermFrequencyContextIT extends AbstractQueryTest {
         applyDocumentTransforms();
         expectPlan("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'to' && TF == 'the' && TF == 'park'");
         expectResultCount(1);
-        expectHitTermsRequiredAllOf("TF.123:to the park", "TF:to", "TF:the", "TF:park");
+        expectHitTermsRequiredAllOf("TF.123:to the park");
         planAndExecuteQuery();
     }
 
@@ -186,8 +194,118 @@ public class TermFrequencyContextIT extends AbstractQueryTest {
         applyDocumentTransforms();
         expectPlan("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'to' && TF == 'the' && TF == 'park'");
         expectResultCount(1);
-        expectHitTermsRequiredAllOf("TF:to the park", "TF:to", "TF:the", "TF:park");
+        expectHitTermsRequiredAllOf("TF:to the park");
         planAndExecuteQuery();
+    }
+
+    /**
+     * A word that is searched for explicitly is reported in addition to the phrase that contains it.
+     */
+    @Test
+    public void testPhraseAndExplicitWordHitTerm() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'park'");
+        // The explicit word cannot be told apart from the expanded words in the plan. Explicit terms are tracked separately and provided to the query iterator.
+        expectPlan("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'to' && TF == 'the' && TF == 'park'");
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("TF.123:to the park", "TF:park");
+        planAndExecuteQuery();
+    }
+
+    @Test
+    public void testPhraseAndExplicitWordHitTermWithLucene() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("TF:\"to the park\" AND TF:PARK");
+        givenParameter(QueryParameters.QUERY_SYNTAX, "LUCENE");
+        disableQueryPlanAssertion();
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("TF.123:to the park", "TF:park");
+        planAndExecuteQuery();
+    }
+
+    @Test
+    public void testPhraseOrExplicitWordHitTerm() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("ID == '3' && (content:phrase(TF, termOffsetMap, 'to', 'the', 'park') || TF == 'park')");
+        disableQueryPlanAssertion();
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("ID:3", "TF.123:to the park", "TF:park");
+        planAndExecuteQuery();
+    }
+
+    @Test
+    public void testPhraseAndExplicitUnfieldedWordHitTerm() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && _ANYFIELD_ == 'park'");
+        disableQueryPlanAssertion();
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("TF.123:to the park", "TF:park");
+        planAndExecuteQuery();
+    }
+
+    /**
+     * The partitioned planner plans a query in two passes. The second pass starts from an expanded phrase, and must use the explicit terms from the first.
+     */
+    @Test
+    public void testPhraseAndExplicitWordHitTermWithPartitionedPlanner() throws Exception {
+        QueryPlanner original = logic.getQueryPlanner();
+        try {
+            logic.setQueryPlanner(new DatePartitionedQueryPlanner());
+            givenDate(ingest.getDate());
+            givenQuery("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'park'");
+            disableQueryPlanAssertion();
+            expectResultCount(1);
+            expectHitTermsRequiredAllOf("TF.123:to the park", "TF:park");
+            planAndExecuteQuery();
+        } finally {
+            logic.setQueryPlanner(original);
+        }
+    }
+
+    /**
+     * Only the words of the phrase are removed. A word in the same field that is not part of the phrase, and a term in another field, are still reported.
+     */
+    @Test
+    public void testPhraseAndOtherTermsHitTerm() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && TF == 'ocean' && ID == '3'");
+        disableQueryPlanAssertion();
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("TF.123:to the park", "TF:ocean", "ID:3");
+        planAndExecuteQuery();
+    }
+
+    /**
+     * Words are only covered by a phrase that hit. The words 'park' and 'ocean' exist, but never next to each other.
+     */
+    @Test
+    public void testPhraseMissHitTerm() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("content:phrase(TF, termOffsetMap, 'park', 'ocean') || (TF == 'park' && TF == 'ocean')");
+        disableQueryPlanAssertion();
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("TF:park", "TF:ocean");
+        planAndExecuteQuery();
+    }
+
+    /**
+     * Limiting a field to its hits must still keep the words of the phrase in the document.
+     */
+    @Test
+    public void testPhraseWithLimitFields() throws Exception {
+        givenDate(ingest.getDate());
+        givenQuery("content:phrase(TF, termOffsetMap, 'to', 'the', 'park') && ID == '3'");
+        givenParameter(QueryParameters.LIMIT_FIELDS, "TF=-1");
+        disableQueryPlanAssertion();
+        expectResultCount(1);
+        expectHitTermsRequiredAllOf("TF.123:to the park", "ID:3");
+        planAndExecuteQuery();
+
+        Set<String> words = new HashSet<>();
+        for (Attribute<?> attribute : ((Attributes) results.iterator().next().get("TF")).getAttributes()) {
+            words.add(String.valueOf(attribute.getData()));
+        }
+        assertEquals(Set.of("to", "the", "park"), words);
     }
 
     @Test

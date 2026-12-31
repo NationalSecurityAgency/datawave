@@ -1,6 +1,7 @@
 package datawave.query.function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -9,8 +10,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.accumulo.core.data.Key;
+import org.apache.accumulo.core.security.ColumnVisibility;
 import org.junit.jupiter.api.Test;
 
 import com.google.common.collect.Maps;
@@ -190,6 +193,44 @@ public class JexlEvaluationTest {
         }
         assertEquals(5, attrs.size());
         assertTrue(foundPhrase);
+    }
+
+    /**
+     * Verify that when a phrase hits on a field with context, the hit term still retains its words and visibilities.
+     */
+    @Test
+    public void testContentPhraseFunctionWithFieldContext() {
+        String query = "TOKFIELD == 'red' && TOKFIELD == 'dog' && content:phrase(TOKFIELD, termOffsetMap, 'red', 'dog')";
+
+        Map<String,TermFrequencyList> map = new HashMap<>();
+        map.put("red", buildTfList("TOKFIELD.123", 1));
+        map.put("dog", buildTfList("TOKFIELD.123", 2));
+
+        DatawaveJexlContext context = new DatawaveJexlContext();
+        context.set(Constants.TERM_OFFSET_MAP_JEXL_VARIABLE_NAME, new TermOffsetMap(map));
+
+        Key docKey = new Key("shard", "datatype\0uid", "", "A", 1L);
+        Content red = new Content("red", docKey, true);
+        Content dog = new Content("dog", docKey, true);
+        Content cat = new Content("cat", docKey, true);
+
+        Document d = new Document();
+        d.put("TOKFIELD", red);
+        d.put("TOKFIELD", dog);
+        d.put("TOKFIELD", cat);
+        d.visit(Collections.singleton("TOKFIELD"), context);
+
+        assertEvaluation(query, docKey, d, context);
+
+        Content phrase = null;
+        for (Attribute<?> attr : ((Attributes) d.get("HIT_TERM")).getAttributes()) {
+            if (attr.getData().equals("TOKFIELD.123:red dog")) {
+                phrase = (Content) attr;
+            }
+        }
+        assertNotNull(phrase);
+        assertEquals(Set.of(red, dog), ((Attributes) phrase.getSource()).getAttributes());
+        assertEquals(new ColumnVisibility("A"), phrase.getColumnVisibility());
     }
 
     @Test

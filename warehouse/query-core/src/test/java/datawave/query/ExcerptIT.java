@@ -182,8 +182,8 @@ public class ExcerptIT extends AbstractQueryTest {
         // phrase query expands the plan to include independent field checks
         expectPlan("TF == 'b' && TF == 'c' && content:phrase(TF, termOffsetMap, 'b', 'c')");
         expectResultCount(1);
-        // b and c independently added to the hit term due to expanded query plan
-        expectHitTermsOptionalAnyOf("TF:b", "TF:c", "TF.234:b c");
+        // b and c are used to find excerpts, but only the phrase is returned as a hit term
+        expectHitTermsRequiredAllOf("TF.234:b c");
         // b first occurs in this excerpt, so it is returned
         expectExcerpt("x [b] y");
         // first match on the phrase, and also on c
@@ -202,7 +202,7 @@ public class ExcerptIT extends AbstractQueryTest {
         expectPlan("TF == 'x' && TF == 'b' && content:phrase(TF, termOffsetMap, 'x', 'b')");
         expectResultCount(1);
         // there are two phrase hits, and they both get populated
-        expectHitTermsOptionalAnyOf("TF:b", "TF:x", "TF.123:x b", "TF.456:x b");
+        expectHitTermsRequiredAllOf("TF.123:x b", "TF.456:x b");
 
         // this comes from .456
         expectExcerpt("c [x] [b]");
@@ -224,7 +224,7 @@ public class ExcerptIT extends AbstractQueryTest {
         expectPlan("TF == 'p' && TF == 't' && content:phrase(TF, termOffsetMap, 'p', 't')");
         expectResultCount(1);
         // there are two phrase hits, and they both get populated
-        expectHitTermsOptionalAnyOf("TF:p", "TF:t", "TF.567:p t");
+        expectHitTermsRequiredAllOf("TF.567:p t");
 
         // this isn't actually returned
         expectExcerpt("k k p [p] [t] k k");
@@ -240,7 +240,7 @@ public class ExcerptIT extends AbstractQueryTest {
         givenQuery("TF == 'a' && content:phrase(TF, termOffsetMap, 'b', 'c')");
         expectPlan("TF == 'a' && TF == 'b' && TF == 'c' && content:phrase(TF, termOffsetMap, 'b', 'c')");
         expectResultCount(1);
-        expectHitTermsOptionalAnyOf("TF:a", "TF:b", "TF:c", "TF.234:b c");
+        expectHitTermsRequiredAllOf("TF:a", "TF.234:b c");
         expectExcerpt("z [a]");
         expectExcerpt("x [b] y");
         expectExcerpt("0 [b] [c]");
