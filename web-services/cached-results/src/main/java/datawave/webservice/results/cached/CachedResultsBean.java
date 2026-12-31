@@ -382,7 +382,8 @@ public class CachedResultsBean {
         boolean tableCreated = false;
         boolean viewCreated = false;
         CachedRunningQuery crq = null;
-        boolean queryLockedException = false;
+        // true only if this call added queryId to loadingQueries, and is therefore responsible for removing it
+        boolean loadLockAcquired = false;
         int rowsPerBatch = cachedResultsConfiguration.getRowsPerBatch();
         try {
 
@@ -419,10 +420,9 @@ public class CachedResultsBean {
                 if (!CachedResultsBean.loadingQueries.add(queryId)) {
                     // if a different thread is using rq, we don't want to modify it in the finally block
                     rq = null;
-                    // this is used in the inside & outside finally block to bypass cleanup that would adversely affect the loading query
-                    queryLockedException = true;
                     throw new QueryException(DatawaveErrorCode.QUERY_LOCKED_ERROR);
                 }
+                loadLockAcquired = true;
 
                 rq.setActiveCall(true);
                 Query originalQuery = rq.getSettings();
@@ -750,7 +750,8 @@ public class CachedResultsBean {
             throw new DatawaveWebApplicationException(t, response, statusCode);
         } finally {
             DbUtils.closeQuietly(con, ps, null);
-            if (queryLockedException == false) {
+            // don't clean up after a different call that is still loading this query
+            if (loadLockAcquired) {
                 CachedResultsBean.loadingQueryMap.remove(queryId);
                 CachedResultsBean.loadingQueries.remove(queryId);
             }
