@@ -6,13 +6,16 @@ import static org.mockito.Mockito.mock;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.support.AmqpHeaders;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.config.annotation.method.configuration.EnableGlobalMethodSecurity;
 import org.springframework.security.core.context.SecurityContextHolder;
 
@@ -61,5 +64,10 @@ class AnnotationPublisherSecurityTest {
 
     @Configuration
     @EnableGlobalMethodSecurity(securedEnabled = true)
-    static class MethodSecurity {}
+    static class MethodSecurity {
+        @Bean("annotationResponseRewriter")
+        UnaryOperator<ResponseEntity<?>> annotationResponseRewriter() {
+            return UnaryOperator.identity();
+        }
+    }
 }

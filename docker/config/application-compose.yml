@@ -1,6 +1,9 @@
 # This template is for configuring your site-specific properties for all microservices.
 system.name: DOCKER-COMPOSE
 
+annotation:
+  enable-noop-response-rewriter: true
+
 server:
   ssl:
     trust-store: '/etc/pki/testCA.p12'

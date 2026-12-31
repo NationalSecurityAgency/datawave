@@ -47,6 +47,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import datawave.accumulo.inmemory.InMemoryAccumuloClient;
 import datawave.accumulo.inmemory.InMemoryInstance;
@@ -75,6 +76,8 @@ import datawave.security.authorization.DatawaveUser;
 import datawave.security.authorization.DatawaveUser.UserType;
 import datawave.security.authorization.SubjectIssuerDNPair;
 import datawave.security.util.DnProperties;
+import datawave.webservice.query.exception.DatawaveErrorCode;
+import datawave.webservice.query.exception.QueryException;
 import datawave.webservice.query.logic.TestQueryLogic;
 import datawave.webservice.query.logic.composite.CompositeQueryLogicTest;
 import datawave.webservice.query.result.event.DefaultEvent;
@@ -127,6 +130,49 @@ public class RunningQueryTest {
         URLClassLoader urlClassloader = new URLClassLoader(urlsArray, currentClassLoader);
         Thread.currentThread().setContextClassLoader(urlClassloader);
 
+    }
+
+    @ParameterizedTest(name = "records NEXTTIMEOUT on a terminal wait with intermediate pages enabled: {0}")
+    @ValueSource(booleans = {false, true})
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void terminalPageWaitPreservesNextTimeoutAfterClose(boolean allowIntermediateEmptyPages) throws Exception {
+        CountDownLatch workerStarted = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        Iterator<Object> input = mock(Iterator.class);
+        when(input.hasNext()).thenAnswer(invocation -> {
+            workerStarted.countDown();
+            releaseWorker.await();
+            return false;
+        });
+        TransformIterator<Object,Object> iterator = new TransformIterator<>(input, result -> result);
+        RunningQuery.RunningQueryTiming timing = mock(RunningQuery.RunningQueryTiming.class);
+        when(timing.getPageShortCircuitTimeoutMs()).thenAnswer(invocation -> {
+            assertTrue(workerStarted.await(5, TimeUnit.SECONDS));
+            return 0L;
+        });
+        when(timing.getMaxLongRunningTimeoutRetries()).thenReturn(2);
+        AccumuloConnectionFactory connectionFactory = mock(AccumuloConnectionFactory.class);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (AccumuloClient client = new InMemoryAccumuloClient("root", new InMemoryInstance("terminal page timeout"))) {
+            RunningQuery query = createAsyncQuery(client, executor, iterator, timing, allowIntermediateEmptyPages);
+            try {
+                if (allowIntermediateEmptyPages) {
+                    ResultsPage<?> page = query.next();
+                    assertEquals(ResultsPage.Status.PARTIAL, page.getStatus());
+                    assertTrue(page.getResults().isEmpty());
+                    assertEquals(BaseQueryMetric.Lifecycle.INITIALIZED, query.getMetric().getLifecycle());
+                }
+                QueryException exception = assertThrows(QueryException.class, query::next);
+                assertEquals(DatawaveErrorCode.QUERY_TIMEOUT.getErrorCode(), exception.getErrorCode());
+            } finally {
+                query.closeConnection(connectionFactory);
+            }
+            assertEquals(BaseQueryMetric.Lifecycle.NEXTTIMEOUT, query.getMetric().getLifecycle());
+        } finally {
+            releaseWorker.countDown();
+            executor.shutdownNow();
+        }
     }
 
     enum WorkerExit {
@@ -457,10 +503,15 @@ public class RunningQueryTest {
 
     private RunningQuery createAsyncQuery(AccumuloClient client, ExecutorService executor, TransformIterator<?,?> iterator,
                     RunningQuery.RunningQueryTiming timing) throws Exception {
+        return createAsyncQuery(client, executor, iterator, timing, true);
+    }
+
+    private RunningQuery createAsyncQuery(AccumuloClient client, ExecutorService executor, TransformIterator<?,?> iterator,
+                    RunningQuery.RunningQueryTiming timing, boolean allowIntermediateEmptyPages) throws Exception {
         QueryLogic<?> workerLogic = mock(QueryLogic.class);
         when(workerLogic.initialize(any(), any(), any())).thenReturn(new SampleGenericQueryConfiguration());
         doReturn(iterator).when(workerLogic).getTransformIterator(settings);
-        when(workerLogic.isIntermediateEmptyPagesEnabled()).thenReturn(true);
+        when(workerLogic.isIntermediateEmptyPagesEnabled()).thenReturn(allowIntermediateEmptyPages);
         when(workerLogic.getMaxPageSize()).thenReturn(10);
         when(workerLogic.getMaxWork()).thenReturn(-1L);
         when(workerLogic.getMaxResults()).thenReturn(-1L);
