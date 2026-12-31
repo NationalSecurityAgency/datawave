@@ -137,6 +137,11 @@ public class FieldIndexOnlyQueryIterator extends QueryIterator {
             }
         }
 
+        // Parse the seek threshold before building the datatype filter.
+        if (options.containsKey(FI_NEXT_SEEK)) {
+            setFiNextSeek(Integer.parseInt(options.get(FI_NEXT_SEEK)));
+        }
+
         if (options.containsKey(DATATYPE_FILTER)) {
             String filterCsv = options.get(DATATYPE_FILTER);
             if (filterCsv != null && !filterCsv.isEmpty()) {
